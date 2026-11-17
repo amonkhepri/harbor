@@ -445,6 +445,111 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun testCopyAffordancePresentForTextAndAbsentForDeletedPhotoAndFile() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, parent, false)
+		parent.addView(view)
+		var copiedItem: ConnectorConversationMessageItem? = null
+		val holder = ConnectorConversationAdapter.MessageViewHolder(
+			view,
+			onDeleteClicked = { },
+			onRetrySendClicked = null,
+			onFileClicked = null,
+			thumbnailManager = null,
+			onReplyClicked = { },
+			editsOwnText = false,
+			onReactClicked = null,
+			onCopyClicked = { copiedItem = it },
+		)
+		val incomingText = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "!room:example.org",
+			connectorMessageId = "\$1",
+			dateMillis = 1_000L,
+			isOutgoing = false,
+			text = "hello incoming",
+			type = ConnectorMessageType.TEXT,
+		)
+		holder.bind(incomingText)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		val incomingMenu = holder.latestPopupMenu!!.menu
+		val copyAction =
+			incomingMenu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY)
+		assertNotNull(copyAction)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_copy_text),
+			copyAction.title,
+		)
+		incomingMenu.performIdentifierAction(
+			ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			0,
+		)
+		assertEquals(incomingText, copiedItem)
+
+		val outgoingText = incomingText.copy(
+			connectorMessageId = "\$2",
+			isOutgoing = true,
+			text = "hello outgoing",
+		)
+		copiedItem = null
+		holder.bind(outgoingText)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		val outgoingMenu = holder.latestPopupMenu!!.menu
+		assertNotNull(
+			outgoingMenu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY),
+		)
+		outgoingMenu.performIdentifierAction(
+			ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			0,
+		)
+		assertEquals(outgoingText, copiedItem)
+
+		// Deleted: Copy absent
+		val deleted = incomingText.copy(type = ConnectorMessageType.DELETED)
+		holder.latestPopupMenu = null
+		holder.bind(deleted)
+		assertFalse(view.performLongClick())
+		assertNull(
+			holder.latestPopupMenu?.menu?.findItem(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			),
+		)
+
+		// Photo: Copy absent
+		val photo = outgoingText.copy(
+			type = ConnectorMessageType.PHOTO,
+			attachment = ConnectorAttachmentMetadata(fileName = "photo.jpg", size = 100),
+		)
+		holder.latestPopupMenu = null
+		holder.bind(photo)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		assertNull(
+			holder.latestPopupMenu!!.menu.findItem(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			),
+		)
+
+		// File: Copy absent
+		val file = outgoingText.copy(
+			type = ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(fileName = "doc.pdf", size = 200),
+		)
+		holder.latestPopupMenu = null
+		holder.bind(file)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		assertNull(
+			holder.latestPopupMenu!!.menu.findItem(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			),
+		)
+	}
+
+	@Test
 	fun testRetrySendAffordanceOnlyOnFailedOutgoingEchoes() {
 		val view = LayoutInflater.from(RuntimeEnvironment.getApplication())
 			.inflate(R.layout.list_item_connector_message, null)

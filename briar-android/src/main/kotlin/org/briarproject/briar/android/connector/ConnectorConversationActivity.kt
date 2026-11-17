@@ -2,8 +2,12 @@ package org.briarproject.briar.android.connector
 
 import android.app.Dialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
 import android.text.Editable
@@ -16,6 +20,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.ActionBar
@@ -387,6 +392,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			::onDeleteMessageClicked,
 			::onRetrySendClicked,
 			::onFileClicked,
+			onCopyClicked = ::onCopyMessageClicked,
 		)
 	private val activeDownloads = ConcurrentHashMap<String, AtomicBoolean>()
 	internal val ownedDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
@@ -1663,6 +1669,18 @@ class ConnectorConversationActivity : BriarActivity() {
 		sendButton.setText(
 			if (enabled) R.string.connector_conversation_send else R.string.connector_message_sending,
 		)
+	}
+
+	internal fun onCopyMessageClicked(
+		item: ConnectorConversationMessageItem,
+		sdkInt: Int = Build.VERSION.SDK_INT,
+	) {
+		if (item.type != ConnectorMessageType.TEXT) return
+		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, item.text))
+		if (sdkInt < 33) {
+			Toast.makeText(this, R.string.connector_conversation_text_copied_toast, Toast.LENGTH_SHORT).show()
+		}
 	}
 
 	private fun onDeleteMessageClicked(item: ConnectorConversationMessageItem) {

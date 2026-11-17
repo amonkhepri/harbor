@@ -186,6 +186,8 @@
 	<string name="connector_conversation_edit">Edit message</string>
 	<string name="connector_conversation_edit_save">Save</string>
 	<string name="connector_conversation_edit_failed">Message could not be edited</string>
+	<string name="connector_conversation_copy_text">Copy text</string>
+	<string name="connector_conversation_text_copied_toast">Text copied</string>
 	<string name="connector_conversation_react">React</string>
 	<string name="connector_conversation_reaction_failed">Reaction could not be added</string>
 	<string name="connector_conversation_reaction_remove_failed">Reaction could not be removed</string>

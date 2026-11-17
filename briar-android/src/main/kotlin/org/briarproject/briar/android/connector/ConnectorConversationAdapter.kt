@@ -33,6 +33,7 @@ internal class ConnectorConversationAdapter(
 	var editsOwnText: Boolean = false,
 	var onReactClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onLinkClicked: ((String) -> Unit)? = null,
+	var onCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
 
 	override fun getItemViewType(position: Int): Int = when (getItem(position)) {
@@ -57,6 +58,7 @@ internal class ConnectorConversationAdapter(
 			onReplyClicked,
 			editsOwnText,
 			onReactClicked,
+			onCopyClicked,
 		).apply {
 			onLinkClicked = this@ConnectorConversationAdapter.onLinkClicked
 		}
@@ -66,6 +68,7 @@ internal class ConnectorConversationAdapter(
 		when (val row = getItem(position)) {
 			is ConnectorConversationRow.Message -> (holder as MessageViewHolder).let {
 				it.onLinkClicked = onLinkClicked
+				it.onCopyClicked = onCopyClicked
 				it.bind(row.item)
 			}
 			is ConnectorConversationRow.DaySeparator ->
@@ -99,9 +102,12 @@ internal class ConnectorConversationAdapter(
 		private val onReplyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 		private val editsOwnText: Boolean = false,
 		private val onReactClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+		var onCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	) : RecyclerView.ViewHolder(itemView) {
 		constructor(itemView: View, onDeleteClicked: ((ConnectorConversationMessageItem) -> Unit)?) :
-			this(itemView, onDeleteClicked, null, null, null, null, false, null)
+			this(itemView, onDeleteClicked, null, null, null, null, false, null, null)
+
+		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		private val sender: TextView =
 			itemView.findViewById(R.id.connectorMessageSender)
@@ -128,6 +134,7 @@ internal class ConnectorConversationAdapter(
 		private var thumbnailCancellation: Cancellable? = null
 
 		fun recycle() {
+			latestPopupMenu = null
 			reactionChips.removeAllViews()
 			reactionChips.visibility = View.GONE
 			thumbnailCancellation?.cancel()
@@ -390,13 +397,19 @@ internal class ConnectorConversationAdapter(
 					item.localEchoStatus == null &&
 					item.type != ConnectorMessageType.DELETED &&
 					item.connectorMessageId.isNotBlank()
+				val canCopy = onCopyClicked != null && item.type == ConnectorMessageType.TEXT
 				val actionCount =
-					(if (canDelete) 1 else 0) + (if (canReply) 1 else 0) + (if (canReact) 1 else 0)
+					(if (canDelete) 1 else 0) +
+						(if (canReply) 1 else 0) +
+						(if (canReact) 1 else 0) +
+						(if (canCopy) 1 else 0)
 				when {
-					actionCount > 1 -> showMessageActions(item, canDelete, canReply, canReact)
+					actionCount > 1 ->
+						showMessageActions(item, canDelete, canReply, canReact, canCopy)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
 					canReact -> onReactClicked?.invoke(item)
+					canCopy -> onCopyClicked?.invoke(item)
 				}
 				actionCount > 0
 			}
@@ -420,18 +433,23 @@ internal class ConnectorConversationAdapter(
 				.show()
 		}
 
-		private fun showMessageActions(
+		internal fun showMessageActions(
 			item: ConnectorConversationMessageItem,
 			canDelete: Boolean,
 			canReply: Boolean,
 			canReact: Boolean,
-		) {
+			canCopy: Boolean = false,
+		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
+			latestPopupMenu = popup
 			if (canReact) {
 				popup.menu.add(Menu.NONE, ACTION_REACT, 0, R.string.connector_conversation_react)
 			}
 			if (canReply) {
 				popup.menu.add(Menu.NONE, ACTION_REPLY, 1, R.string.connector_conversation_reply)
+			}
+			if (canCopy) {
+				popup.menu.add(Menu.NONE, ACTION_COPY, 2, R.string.connector_conversation_copy_text)
 			}
 			if (canDelete) {
 				val ownAction = if (editsOwnText && item.type == ConnectorMessageType.TEXT) {
@@ -439,23 +457,26 @@ internal class ConnectorConversationAdapter(
 				} else {
 					R.string.delete
 				}
-				popup.menu.add(Menu.NONE, ACTION_OWN, 2, ownAction)
+				popup.menu.add(Menu.NONE, ACTION_OWN, 3, ownAction)
 			}
 			popup.setOnMenuItemClickListener { menuItem ->
 				when (menuItem.itemId) {
 					ACTION_REACT -> onReactClicked?.invoke(item)
 					ACTION_REPLY -> onReplyClicked?.invoke(item)
+					ACTION_COPY -> onCopyClicked?.invoke(item)
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
 				}
 				true
 			}
 			popup.show()
+			return popup
 		}
 
-		private companion object {
+		internal companion object {
 			const val ACTION_REPLY = 1
 			const val ACTION_OWN = 2
 			const val ACTION_REACT = 3
+			const val ACTION_COPY = 4
 		}
 	}
 
