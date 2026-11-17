@@ -889,6 +889,22 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
+	@Synchronized
+	override fun getRoomEncryption(roomId: String): Boolean? {
+		val client = loginClient ?: return null
+		var room: Any? = null
+		return try {
+			room = client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
+			room?.let(::readEncryptedFlag)
+		} catch (e: ReflectiveOperationException) {
+			null
+		} catch (e: LinkageError) {
+			null
+		} finally {
+			closeQuietly(room)
+		}
+	}
+
 	private fun toJoinedRoomSnapshot(room: Any): MatrixRoomSnapshot? = try {
 		val roomClass = room.javaClass
 		val isSpace = roomClass.getMethod("isSpace").invoke(room) as Boolean
@@ -908,6 +924,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				markedUnread,
 				readTopic(room),
 				isDirect = readDirectFlag(room),
+				isEncrypted = readEncryptedFlag(room),
 			)
 		}
 	} catch (e: InvocationTargetException) {
@@ -937,6 +954,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				topic = readTopic(room),
 				isInvited = true,
 				isDirect = readDirectFlag(room),
+				isEncrypted = readEncryptedFlag(room),
 			)
 		}
 	} catch (e: InvocationTargetException) {
@@ -950,6 +968,19 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	private fun readDirectFlag(room: Any): Boolean? = try {
 		invokeCloseableValue(room, "isDirect", emptyArray(), emptyArray(), {}) as? Boolean
 	} catch (e: Exception) {
+		null
+	} catch (e: LinkageError) {
+		null
+	}
+
+	/** Maps the SDK's tri-state encryption state; UNKNOWN or an unreadable state stays null. */
+	private fun readEncryptedFlag(room: Any): Boolean? = try {
+		when ((room.javaClass.getMethod("encryptionState").invoke(room) as? Enum<*>)?.name) {
+			"ENCRYPTED" -> true
+			"NOT_ENCRYPTED" -> false
+			else -> null
+		}
+	} catch (e: ReflectiveOperationException) {
 		null
 	} catch (e: LinkageError) {
 		null

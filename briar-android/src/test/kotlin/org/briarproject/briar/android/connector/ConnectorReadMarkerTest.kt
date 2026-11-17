@@ -454,6 +454,37 @@ class ConnectorReadMarkerTest {
 		work.removeAt(0).run()
 		assertEquals(2, connector.reads)
 		assertEquals(null, connector.getThreadTopic("room"))
+		assertEquals(null, connector.getThreadEncryption("room"))
+		assertEquals(null, requireNotNull(activity.supportActionBar).subtitle)
+	}
+
+	@Test fun refreshShowsEncryptionLabelBeforeTopicAndErrorsClearIt() {
+		var encrypted: Boolean? = true
+		var topic: String? = null
+		val connector = object : FakeConnector() {
+			override fun getThreadTopic(threadId: String) = topic
+
+			override fun getThreadEncryption(threadId: String) = encrypted
+		}
+		val activity = activity(connector)
+		val bar = requireNotNull(activity.supportActionBar)
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("Encrypted", bar.subtitle)
+		encrypted = false
+		topic = "Room\npurpose"
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("Not encrypted · Room purpose", bar.subtitle)
+		encrypted = null
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("Room purpose", bar.subtitle)
+		encrypted = true
+		connector.result = ConnectorMessageReadResult.LoadFailed
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals(null, bar.subtitle)
 	}
 
 	@Test fun refreshRebindsTopicAndErrorsClearIt() {

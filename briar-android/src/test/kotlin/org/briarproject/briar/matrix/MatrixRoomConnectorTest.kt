@@ -160,6 +160,30 @@ class MatrixRoomConnectorTest {
 	}
 
 	@Test
+	fun `encryption flag follows room snapshots and disappears without authorization`() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
+		val joined = listOf(
+			MatrixRoomSnapshot("!a", "Alpha", isEncrypted = true),
+			MatrixRoomSnapshot("!b", "Beta", isEncrypted = false),
+			MatrixRoomSnapshot("!c", "Gamma"),
+		)
+		val invited = listOf(MatrixRoomSnapshot("!d", "Delta", isInvited = true, isEncrypted = true))
+		val connector = connector(
+			roomSnapshotClient = FakeRoomSnapshotClient(joined, invited),
+			messageSnapshotClient = FakeMessageSnapshotClient(emptyList()),
+			authSession = auth,
+		)
+		val threads = connector.getRecentThreads(10)
+		for (room in joined + invited) {
+			assertEquals(room.isEncrypted, threads.first { it.threadId == room.roomId }.isEncrypted)
+			assertEquals(room.isEncrypted, connector.getThreadEncryption(room.roomId))
+		}
+		assertNull(connector.getThreadEncryption("!missing"))
+		auth.state = MatrixAuthState.CREDENTIAL_ENTRY
+		assertNull(connector.getThreadEncryption("!a"))
+	}
+
+	@Test
 	fun `getRecentThreads carries unread count from room snapshot`() {
 		val roomSnapshotClient = FakeRoomSnapshotClient(
 			listOf(
@@ -979,6 +1003,9 @@ class MatrixRoomConnectorTest {
 	) : MatrixRoomSnapshotClient {
 		override fun getRoomTopic(roomId: String): String? =
 			(snapshots + invitedSnapshots).firstOrNull { it.roomId == roomId }?.topic
+
+		override fun getRoomEncryption(roomId: String): Boolean? =
+			(snapshots + invitedSnapshots).firstOrNull { it.roomId == roomId }?.isEncrypted
 
 		var lastRequestedLimit: Int? = null
 			private set

@@ -70,6 +70,7 @@ class Room(
 	private val unreadMessagesCount: ULong? = null,
 	private val roomTopic: String? = null,
 	private val direct: Boolean? = null,
+	private val roomEncryptionState: EncryptionState? = null,
 ) {
 	fun id(): String = roomId
 	fun displayName(): String? = roomDisplayName
@@ -78,7 +79,7 @@ class Room(
 	fun topic(): String? = roomTopic
 	fun isSpace(): Boolean = space
 	fun membership(): Membership = roomMembership
-	fun encryptionState(): EncryptionState = FakeMatrixSdkState.encryptionState
+	fun encryptionState(): EncryptionState = roomEncryptionState ?: FakeMatrixSdkState.encryptionState
 
 	suspend fun roomInfo(): RoomInfo {
 		FakeMatrixSdkState.roomInfoCallCount++
@@ -846,6 +847,7 @@ class Client internal constructor(
 				fake.unreadMessagesCount,
 				fake.topic,
 				fake.isDirect,
+				fake.encryptionState,
 			)
 		}
 	} as List<Room>
@@ -861,6 +863,7 @@ class Client internal constructor(
 				fake.unreadMessagesCount,
 				fake.topic,
 				fake.isDirect,
+				fake.encryptionState,
 			)
 		}
 
@@ -1067,6 +1070,7 @@ data class FakeRoomSpec(
 	val unreadMessagesCount: ULong? = null,
 	val topic: String? = null,
 	val isDirect: Boolean? = null,
+	val encryptionState: EncryptionState? = null,
 )
 
 /** Test-only malformed runtime handle returned through `Client.rooms()`'s erased list type. */

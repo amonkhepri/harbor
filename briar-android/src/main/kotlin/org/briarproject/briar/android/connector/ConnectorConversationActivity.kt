@@ -338,8 +338,16 @@ class ConnectorConversationActivity : BriarActivity() {
 			imageSender: ConnectorImageSender?,
 		): Boolean = imageSender != null && connectorEnabled && authorized && hasValidThreadId(threadId)
 
-		internal fun bindTopic(actionBar: ActionBar?, topic: String?) {
-			actionBar?.subtitle = topicSubtitle(topic)
+		internal fun bindTopic(actionBar: ActionBar?, topic: String?, encryptionLabel: String? = null) {
+			actionBar?.subtitle = listOfNotNull(encryptionLabel, topicSubtitle(topic))
+				.joinToString(" · ").ifEmpty { null }
+		}
+
+		/** String resource for the room's encryption state, or null when it is unknown. */
+		internal fun encryptionLabelRes(isEncrypted: Boolean?): Int? = when (isEncrypted) {
+			true -> R.string.connector_conversation_encrypted
+			false -> R.string.connector_conversation_not_encrypted
+			null -> null
 		}
 
 		internal fun topicSubtitle(topic: String?): String? {
@@ -1005,7 +1013,12 @@ class ConnectorConversationActivity : BriarActivity() {
 						} catch (e: RuntimeException) {
 							null
 						}
-						showMessages(loadGeneration, state, EMPTY, topic)
+						val isEncrypted = try {
+							activeConnector.getThreadEncryption(threadId)
+						} catch (e: RuntimeException) {
+							null
+						}
+						showMessages(loadGeneration, state, EMPTY, topic, isEncrypted)
 						if (isInitialOpen || result.messages.isNotEmpty()) {
 							markThreadRead(loadGeneration)
 						}
@@ -1193,11 +1206,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		state: ConnectorConversationMessageListState,
 		availabilityState: ConnectorConversationAvailabilityState,
 		topic: String? = null,
+		isEncrypted: Boolean? = null,
 	) {
 		runOnUiThread {
 			try {
 				if (!loadOwner.owns(loadGeneration)) return@runOnUiThread
-				bindTopic(supportActionBar, topic)
+				bindTopic(supportActionBar, topic, encryptionLabelRes(isEncrypted)?.let(::getString))
 				automaticRefreshRunning = false
 				val next = if (availabilityState == EMPTY) {
 					messageState.reconcile(state.messages).copy(isLoading = false)
@@ -1679,7 +1693,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
 		clipboard.setPrimaryClip(ClipData.newPlainText(null, item.text))
 		if (sdkInt < 33) {
-			Toast.makeText(this, R.string.connector_conversation_text_copied_toast, Toast.LENGTH_SHORT).show()
+			Toast.makeText(
+				this,
+				R.string.connector_conversation_text_copied_toast,
+				Toast.LENGTH_SHORT,
+			).show()
 		}
 	}
 

@@ -37,6 +37,9 @@ interface MatrixRoomSnapshotClient {
 
 	/** Reads only the requested room's topic; null if unavailable or no session is retained. */
 	fun getRoomTopic(roomId: String): String? = null
+
+	/** Reads only the requested room's encryption flag; null if unknown or no session is retained. */
+	fun getRoomEncryption(roomId: String): Boolean? = null
 }
 
 data class MatrixRoomSnapshot(
@@ -47,4 +50,5 @@ data class MatrixRoomSnapshot(
 	val topic: String? = null,
 	val isInvited: Boolean = false,
 	val isDirect: Boolean? = null,
+	val isEncrypted: Boolean? = null,
 )

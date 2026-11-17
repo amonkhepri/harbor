@@ -475,6 +475,33 @@ class ReflectiveMatrixHomeserverDiscoveryClientTest {
 	}
 
 	@Test
+	fun `encryption flag maps encrypted plain and unknown rooms`() {
+		val client = newSessionClient()
+		assertNull(client.getRoomEncryption("!a:example.org"))
+		client.login("https://matrix.example.org", "alice", "swordfish")
+		val expected = mapOf(
+			org.matrix.rustcomponents.sdk.EncryptionState.ENCRYPTED to true,
+			org.matrix.rustcomponents.sdk.EncryptionState.NOT_ENCRYPTED to false,
+			org.matrix.rustcomponents.sdk.EncryptionState.UNKNOWN to null,
+		)
+		for ((state, flag) in expected) {
+			for (membership in listOf(Membership.JOINED, Membership.INVITED)) {
+				FakeMatrixSdkState.roomsToReturn = listOf(
+					FakeRoomSpec("!a:example.org", membership = membership, encryptionState = state),
+				)
+				val rooms = if (membership == Membership.JOINED) {
+					client.getJoinedRooms(10)
+				} else {
+					client.getInvitedRooms(10)
+				}
+				assertEquals(flag, rooms.single().isEncrypted)
+			}
+			assertEquals(flag, client.getRoomEncryption("!a:example.org"))
+		}
+		assertNull(client.getRoomEncryption("!missing:example.org"))
+	}
+
+	@Test
 	fun `getRoomTopic reads only the selected room and releases its handle`() {
 		val client = newSessionClient()
 		assertNull(client.getRoomTopic("!a:example.org"))
