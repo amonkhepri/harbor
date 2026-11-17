@@ -92,6 +92,20 @@ class ConnectorConversationAdapterTest {
 		assertEquals(View.GONE, senderView.visibility)
 		assertEquals("", senderView.text)
 
+		val incomingBlankSender = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$3b",
+			3_500L,
+			false,
+			"incoming with blank sender",
+			ConnectorMessageType.TEXT,
+			sender = "   ",
+		)
+		holder.bind(incomingBlankSender)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+
 		val outgoingWithName = ConnectorConversationMessageItem(
 			ConnectorSources.MATRIX,
 			"!room:example.org",

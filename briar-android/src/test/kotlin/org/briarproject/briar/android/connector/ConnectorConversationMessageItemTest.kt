@@ -471,6 +471,19 @@ class ConnectorConversationMessageItemTest {
 			),
 		)
 		assertEquals("Alice", items.single().sender)
+
+		val deletedItems = ConnectorConversationMessageItem.fromMessages(
+			listOf(
+				connectorMessage("1", 10, false, "msg", 1L).copy(
+					sender = "Alice",
+				),
+				connectorMessage("1", 10, false, "", 1L).copy(
+					type = ConnectorMessageType.DELETED,
+					sender = "Alice",
+				),
+			),
+		)
+		assertEquals("Alice", deletedItems.single().sender)
 	}
 
 	companion object {
