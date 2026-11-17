@@ -450,6 +450,29 @@ class ConnectorConversationMessageItemTest {
 		assertEquals(ConnectorMessageReceiptState.READ, items.single().receiptState)
 	}
 
+	@Test
+	fun testFromMessagesPreservesAndMergesSender() {
+		val message = connectorMessage("1", 10, false, "msg", 1L).copy(
+			sender = "Alice",
+		)
+		val item = ConnectorConversationMessageItem.from(message)
+		assertEquals("Alice", item.sender)
+		assertEquals("Alice", item.senderLabel)
+
+		val items = ConnectorConversationMessageItem.fromMessages(
+			listOf(
+				connectorMessage("1", 10, false, "msg", 1L).copy(
+					sender = "Alice",
+				),
+				connectorMessage("1", 10, false, "msg", 1L).copy(
+					isEdited = true,
+					sender = "Alice",
+				),
+			),
+		)
+		assertEquals("Alice", items.single().sender)
+	}
+
 	companion object {
 		private val CONNECTOR_SOURCE = ConnectorSource("sample", "Sample")
 	}

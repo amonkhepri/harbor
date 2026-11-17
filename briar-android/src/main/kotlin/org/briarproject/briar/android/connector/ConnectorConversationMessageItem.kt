@@ -28,7 +28,11 @@ data class ConnectorConversationMessageItem(
 	val downloadState: ConnectorDownloadState? = null,
 	val downloadedFile: File? = null,
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
+	val sender: String? = null,
 ) {
+	val senderLabel: String?
+		get() = sender
+
 	val stableId: String
 		get() = "${connectorSource.id}:$connectorThreadId:$connectorMessageId" +
 			if (localEchoStatus != null) ":local" else ""
@@ -91,6 +95,7 @@ data class ConnectorConversationMessageItem(
 				second.type == ConnectorMessageType.DELETED
 			) {
 				val deletedBase = if (second.type == ConnectorMessageType.DELETED) second else first
+				val sender = deletedBase.sender ?: second.sender ?: first.sender
 				return deletedBase.copy(
 					text = "",
 					type = ConnectorMessageType.DELETED,
@@ -100,6 +105,7 @@ data class ConnectorConversationMessageItem(
 					downloadState = null,
 					downloadedFile = null,
 					receiptState = receiptState,
+					sender = sender,
 				)
 			}
 			val base = when {
@@ -115,6 +121,7 @@ data class ConnectorConversationMessageItem(
 			val downloadState = second.downloadState ?: first.downloadState
 			val downloadedFile = second.downloadedFile ?: first.downloadedFile
 			val isReply = second.isReply || first.isReply
+			val sender = base.sender ?: second.sender ?: first.sender
 			return base.copy(
 				reactions = base.reactions,
 				attachment = attachment,
@@ -122,6 +129,7 @@ data class ConnectorConversationMessageItem(
 				downloadState = downloadState,
 				downloadedFile = downloadedFile,
 				receiptState = receiptState,
+				sender = sender,
 			)
 		}
 
@@ -139,6 +147,7 @@ data class ConnectorConversationMessageItem(
 				message.reactions,
 				attachment = message.attachment,
 				receiptState = message.receiptState,
+				sender = message.sender,
 			)
 	}
 }

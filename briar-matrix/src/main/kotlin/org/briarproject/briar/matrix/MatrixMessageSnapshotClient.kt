@@ -81,4 +81,8 @@ data class MatrixMessageSnapshot(
 	val attachment: ConnectorAttachmentMetadata? = null,
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
 	val hasPeerReceipt: Boolean = false,
-)
+	val senderDisplayName: String? = null,
+) {
+	val senderName: String?
+		get() = senderDisplayName
+}

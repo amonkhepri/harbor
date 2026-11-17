@@ -375,6 +375,7 @@ data class FakeTimelineEventSpec(
 	val redacted: Boolean = false,
 	val editable: Boolean = own,
 	val readReceipts: Map<String, Receipt> = emptyMap(),
+	val senderProfile: ProfileDetails? = null,
 ) {
 	fun toEventTimelineItem(): EventTimelineItem {
 		val content = if (redacted) {
@@ -390,8 +391,29 @@ data class FakeTimelineEventSpec(
 				),
 			)
 		}
-		return EventTimelineItem(identifier, sender, own, content, timestamp, editable, readReceipts)
+		return EventTimelineItem(
+			identifier,
+			sender,
+			own,
+			content,
+			timestamp,
+			editable,
+			readReceipts,
+			senderProfile,
+		)
 	}
+}
+
+sealed class ProfileDetails {
+	class Ready(
+		val displayName: String? = null,
+		val displayNameAmbiguous: Boolean = false,
+		val avatarUrl: String? = null,
+	) : ProfileDetails()
+
+	object Unavailable : ProfileDetails()
+	object Pending : ProfileDetails()
+	class Error(val message: String) : ProfileDetails()
 }
 
 sealed class EventOrTransactionId {
@@ -407,6 +429,7 @@ class EventTimelineItem(
 	val timestamp: ULong,
 	private val editable: Boolean = own,
 	val readReceipts: Map<String, Receipt> = emptyMap(),
+	val senderProfile: ProfileDetails? = null,
 ) {
 	fun isOwn(): Boolean = own
 	fun isEditable(): Boolean = editable

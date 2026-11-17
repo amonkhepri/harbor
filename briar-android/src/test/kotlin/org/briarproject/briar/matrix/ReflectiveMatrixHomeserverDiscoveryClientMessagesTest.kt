@@ -21,6 +21,7 @@ import org.matrix.rustcomponents.sdk.ImageInfo
 import org.matrix.rustcomponents.sdk.ImageMessageContent
 import org.matrix.rustcomponents.sdk.MediaSource
 import org.matrix.rustcomponents.sdk.MessageType
+import org.matrix.rustcomponents.sdk.ProfileDetails
 import org.matrix.rustcomponents.sdk.Reaction
 import org.matrix.rustcomponents.sdk.ReactionSenderData
 import org.matrix.rustcomponents.sdk.Receipt
@@ -1358,6 +1359,7 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		isReply: Boolean = false,
 		reactions: List<Reaction> = emptyList(),
 		readReceipts: Map<String, Receipt> = emptyMap(),
+		senderProfile: ProfileDetails? = null,
 	): TimelineItem = TimelineItem(
 		FakeTimelineEventSpec(
 			EventOrTransactionId.EventId(eventId),
@@ -1370,8 +1372,52 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 			isReply,
 			reactions,
 			readReceipts = readReceipts,
+			senderProfile = senderProfile,
 		),
 	)
+
+	@Test
+	fun `getRecentMessages maps sender profile display name to snapshot and handles blanks`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent(
+						"\$e1:example.org",
+						"with display name",
+						1_000uL,
+						senderProfile = ProfileDetails.Ready(displayName = "Alice In Wonderland"),
+					),
+					remoteEvent(
+						"\$e2:example.org",
+						"null display name",
+						2_000uL,
+						senderProfile = ProfileDetails.Ready(displayName = null),
+					),
+					remoteEvent(
+						"\$e3:example.org",
+						"blank display name",
+						3_000uL,
+						senderProfile = ProfileDetails.Ready(displayName = "   "),
+					),
+					remoteEvent(
+						"\$e4:example.org",
+						"pending profile",
+						4_000uL,
+						senderProfile = ProfileDetails.Pending,
+					),
+				),
+			),
+		)
+
+		val messages = client.getRecentMessages("!room:example.org", 4)!!
+		assertEquals(4, messages.size)
+		assertEquals("Alice In Wonderland", messages[0].senderDisplayName)
+		assertNull(messages[1].senderDisplayName)
+		assertNull(messages[2].senderDisplayName)
+		assertNull(messages[3].senderDisplayName)
+	}
 
 	private fun awaitCondition(timeoutMs: Long, condition: () -> Boolean) {
 		val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)

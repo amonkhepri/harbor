@@ -2463,6 +2463,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			second.type == ConnectorMessageType.DELETED
 		) {
 			val deletedBase = if (second.type == ConnectorMessageType.DELETED) second else first
+			val senderDisplayName =
+				deletedBase.senderDisplayName ?: first.senderDisplayName ?: second.senderDisplayName
 			return deletedBase.copy(
 				bodyText = "",
 				type = ConnectorMessageType.DELETED,
@@ -2471,6 +2473,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				reactions = emptyList(),
 				receiptState = receiptState,
 				hasPeerReceipt = hasPeerReceipt,
+				senderDisplayName = senderDisplayName,
 			)
 		}
 		val base = when {
@@ -2484,12 +2487,15 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			second.attachment ?: first.attachment
 		}
 		val isReply = second.isReply || first.isReply
+		val senderDisplayName =
+			base.senderDisplayName ?: first.senderDisplayName ?: second.senderDisplayName
 		return base.copy(
 			reactions = base.reactions,
 			attachment = attachment,
 			isReply = isReply,
 			receiptState = receiptState,
 			hasPeerReceipt = hasPeerReceipt,
+			senderDisplayName = senderDisplayName,
 		)
 	}
 
@@ -2899,6 +2905,18 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				null
 			}
 			val hasPeerReceipt = hasPeerReadReceipt(event, currentUserId)
+			val senderDisplayName = try {
+				val profile = eventClass.getMethod("getSenderProfile").invoke(event)
+				profile?.let { p ->
+					try {
+						(p.javaClass.getMethod("getDisplayName").invoke(p) as? String)?.takeIf { it.isNotBlank() }
+					} catch (_: Exception) {
+						null
+					}
+				}
+			} catch (_: Exception) {
+				null
+			}
 			// sdk-android:26.08.05 exposes Redacted as a payload-free singleton.
 			if (kind.javaClass.simpleName == "Redacted") {
 				val timestamp = eventClass.getMethod(TIMESTAMP_GETTER_NAME).invoke(event) as Long
@@ -2910,6 +2928,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					isOutgoing = eventClass.getMethod("isOwn").invoke(event) as Boolean,
 					type = ConnectorMessageType.DELETED,
 					hasPeerReceipt = hasPeerReceipt,
+					senderDisplayName = senderDisplayName,
 				)
 			}
 			if (kind.javaClass.simpleName != "Message") return null
@@ -2945,6 +2964,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				reactions = reactions,
 				attachment = attachment,
 				hasPeerReceipt = hasPeerReceipt,
+				senderDisplayName = senderDisplayName,
 			)
 		} finally {
 			destroyQuietly(event)

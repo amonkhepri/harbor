@@ -14,7 +14,11 @@ data class ConnectorMessage(
 	val reactions: List<ConnectorReactionSummary> = emptyList(),
 	val attachment: ConnectorAttachmentMetadata? = null,
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
-)
+	val sender: String? = null,
+) {
+	val senderLabel: String?
+		get() = sender
+}
 
 data class ConnectorReactionSummary(
 	val key: String,

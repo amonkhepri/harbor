@@ -304,6 +304,87 @@ class MatrixRoomConnectorTest {
 	}
 
 	@Test
+	fun `getRecentMessageReadResult maps sender display name, ID fallback, and outgoing null`() {
+		val incomingWithName = MatrixMessageSnapshot(
+			eventId = "\$1:example.org",
+			senderId = "@alice:example.org",
+			bodyText = "msg1",
+			originServerTimestampSeconds = 10L,
+			isOutgoing = false,
+			senderDisplayName = "Alice Wonderland",
+		)
+		val incomingWithoutName = MatrixMessageSnapshot(
+			eventId = "\$2:example.org",
+			senderId = "@bob:example.org",
+			bodyText = "msg2",
+			originServerTimestampSeconds = 20L,
+			isOutgoing = false,
+			senderDisplayName = null,
+		)
+		val incomingWithBlankName = MatrixMessageSnapshot(
+			eventId = "\$3:example.org",
+			senderId = "@charlie:example.org",
+			bodyText = "msg3",
+			originServerTimestampSeconds = 30L,
+			isOutgoing = false,
+			senderDisplayName = "   ",
+		)
+		val outgoingWithName = MatrixMessageSnapshot(
+			eventId = "\$4:example.org",
+			senderId = "@self:example.org",
+			bodyText = "msg4",
+			originServerTimestampSeconds = 40L,
+			isOutgoing = true,
+			senderDisplayName = "My Display Name",
+		)
+		val outgoingWithoutName = MatrixMessageSnapshot(
+			eventId = "\$5:example.org",
+			senderId = "@self:example.org",
+			bodyText = "msg5",
+			originServerTimestampSeconds = 50L,
+			isOutgoing = true,
+			senderDisplayName = null,
+		)
+
+		val connector = connector(
+			messageSnapshotClient = FakeMessageSnapshotClient(
+				listOf(
+					incomingWithName,
+					incomingWithoutName,
+					incomingWithBlankName,
+					outgoingWithName,
+					outgoingWithoutName,
+				),
+			),
+			authSession = FakeMatrixAuthSession(MatrixAuthState.READY),
+		)
+
+		val result = connector.getRecentMessageReadResult("!room:example.org", 10) as Success
+		val messages = result.messages
+		assertEquals(5, messages.size)
+
+		// 1. Display name used when present
+		assertEquals("Alice Wonderland", messages[0].sender)
+		assertEquals("Alice Wonderland", messages[0].senderLabel)
+
+		// 2. Sender ID fallback when display name is null
+		assertEquals("@bob:example.org", messages[1].sender)
+		assertEquals("@bob:example.org", messages[1].senderLabel)
+
+		// 3. Sender ID fallback when display name is blank
+		assertEquals("@charlie:example.org", messages[2].sender)
+		assertEquals("@charlie:example.org", messages[2].senderLabel)
+
+		// 4. Outgoing messages always have null sender even if display name is set
+		assertNull(messages[3].sender)
+		assertNull(messages[3].senderLabel)
+
+		// 5. Outgoing messages have null sender when display name is null
+		assertNull(messages[4].sender)
+		assertNull(messages[4].senderLabel)
+	}
+
+	@Test
 	fun `getRecentThreads fails closed without querying rooms or messages when not authorized`() {
 		val roomSnapshotClient = FakeRoomSnapshotClient(
 			listOf(MatrixRoomSnapshot("!a:example.org", "Alpha")),

@@ -44,6 +44,76 @@ import org.robolectric.shadows.ShadowDialog
 class ConnectorConversationAdapterTest {
 
 	@Test
+	fun senderBindingRendersLabelForIncomingAndHidesWhenNullOrOutgoing() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val senderView = view.findViewById<TextView>(R.id.connectorMessageSender)
+
+		val incomingWithName = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$1",
+			1_000L,
+			false,
+			"incoming with name",
+			ConnectorMessageType.TEXT,
+			sender = "Alice",
+		)
+		holder.bind(incomingWithName)
+		assertEquals(View.VISIBLE, senderView.visibility)
+		assertEquals("Alice", senderView.text)
+
+		val incomingWithIdFallback = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$2",
+			2_000L,
+			false,
+			"incoming with fallback id",
+			ConnectorMessageType.TEXT,
+			sender = "@bob:example.org",
+		)
+		holder.bind(incomingWithIdFallback)
+		assertEquals(View.VISIBLE, senderView.visibility)
+		assertEquals("@bob:example.org", senderView.text)
+
+		val incomingNullSender = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$3",
+			3_000L,
+			false,
+			"incoming with null sender",
+			ConnectorMessageType.TEXT,
+			sender = null,
+		)
+		holder.bind(incomingNullSender)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+
+		val outgoingWithName = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$4",
+			4_000L,
+			true,
+			"outgoing row",
+			ConnectorMessageType.TEXT,
+			sender = "Alice",
+		)
+		holder.bind(outgoingWithName)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+
+		holder.bind(incomingWithName)
+		assertEquals(View.VISIBLE, senderView.visibility)
+		holder.recycle()
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+	}
+
+	@Test
 	fun reactionLongPressShowsBoundedSendersAndRebindingClearsChips() {
 		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
 		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)

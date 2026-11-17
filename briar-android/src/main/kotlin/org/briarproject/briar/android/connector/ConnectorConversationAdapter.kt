@@ -103,6 +103,8 @@ internal class ConnectorConversationAdapter(
 		constructor(itemView: View, onDeleteClicked: ((ConnectorConversationMessageItem) -> Unit)?) :
 			this(itemView, onDeleteClicked, null, null, null, null, false, null)
 		var onLinkClicked: ((String) -> Unit)? = null
+		private val sender: TextView =
+			itemView.findViewById(R.id.connectorMessageSender)
 		private val text: TextView =
 			itemView.findViewById(R.id.connectorMessageText)
 		private val thumbnail: ImageView =
@@ -135,6 +137,8 @@ internal class ConnectorConversationAdapter(
 			onLinkClicked = null
 			thumbnail.setImageDrawable(null)
 			thumbnail.visibility = View.GONE
+			sender.text = ""
+			sender.visibility = View.GONE
 			text.movementMethod = null
 			text.isFocusable = false
 			text.isClickable = false
@@ -147,6 +151,15 @@ internal class ConnectorConversationAdapter(
 			thumbnailCancellation = null
 			boundThreadId = item.connectorThreadId
 			boundMessageId = item.connectorMessageId
+
+			val senderText = item.sender
+			if (!item.isOutgoing && !senderText.isNullOrBlank()) {
+				sender.text = senderText
+				sender.visibility = View.VISIBLE
+			} else {
+				sender.text = ""
+				sender.visibility = View.GONE
+			}
 
 			if (item.type == ConnectorMessageType.PHOTO) {
 				thumbnail.visibility = View.VISIBLE
@@ -486,10 +499,8 @@ internal class ConnectorConversationAdapter(
 }
 
 /** Lays reaction chips out in horizontal rows that wrap at the available width. */
-internal class ConnectorReactionFlowLayout(
-	context: Context,
-	attrs: AttributeSet? = null,
-) : ViewGroup(context, attrs) {
+internal class ConnectorReactionFlowLayout(context: Context, attrs: AttributeSet? = null) :
+	ViewGroup(context, attrs) {
 
 	override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
 		for (i in 0 until childCount) {
