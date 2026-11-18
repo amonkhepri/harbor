@@ -543,7 +543,8 @@ class ConnectorConversationAdapterTest {
 	fun testCopyAffordancePresentForTextAndAbsentForDeletedPhotoAndFile() {
 		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
 		val parent = FrameLayout(activity)
-		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, parent, false)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false)
 		parent.addView(view)
 		var copiedItem: ConnectorConversationMessageItem? = null
 		val holder = ConnectorConversationAdapter.MessageViewHolder(
@@ -642,6 +643,31 @@ class ConnectorConversationAdapterTest {
 				ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
 			),
 		)
+
+		// Emote: Copy present and delivers item with original unmodified body text
+		val emote = incomingText.copy(
+			connectorMessageId = "\$3",
+			text = "waves happily",
+			isEmote = true,
+			sender = "Alice",
+		)
+		copiedItem = null
+		holder.latestPopupMenu = null
+		holder.bind(emote)
+		val emoteTextView = view.findViewById<TextView>(R.id.connectorMessageText)
+		assertEquals("* Alice waves happily", emoteTextView.text.toString())
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		val emoteMenu = holder.latestPopupMenu!!.menu
+		assertNotNull(
+			emoteMenu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY),
+		)
+		emoteMenu.performIdentifierAction(
+			ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			0,
+		)
+		assertEquals(emote, copiedItem)
+		assertEquals("waves happily", copiedItem?.text)
 	}
 
 	@Test

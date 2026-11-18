@@ -1420,7 +1420,7 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 	}
 
 	@Test
-	fun `getRecentMessages maps Emote to text message with isEmote true and distinguishes Text and Notice`() {
+	fun `getRecentMessages maps Emote to text with isEmote true and distinguishes Text and Notice`() {
 		val client = loggedInClient()
 		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
 		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
