@@ -1419,6 +1419,95 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		assertNull(messages[3].senderDisplayName)
 	}
 
+	@Test
+	fun `getRecentMessages maps Emote to text message with isEmote true and distinguishes Text and Notice`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent(
+						"\$text:example.org",
+						"plain text",
+						1_000uL,
+						messageType = MessageType.Text(),
+						senderProfile = ProfileDetails.Ready("Alice"),
+					),
+					remoteEvent(
+						"\$notice:example.org",
+						"system notice",
+						2_000uL,
+						messageType = MessageType.Notice,
+						senderProfile = ProfileDetails.Ready("Bot"),
+					),
+					remoteEvent(
+						"\$emote:example.org",
+						"waves happily",
+						3_000uL,
+						messageType = MessageType.Emote,
+						senderProfile = ProfileDetails.Ready("Charlie"),
+					),
+				),
+			),
+		)
+
+		val messages = client.getRecentMessages("!room:example.org", 3)!!
+		assertEquals(3, messages.size)
+
+		assertEquals("\$text:example.org", messages[0].eventId)
+		assertEquals(ConnectorMessageType.TEXT, messages[0].type)
+		assertEquals("plain text", messages[0].bodyText)
+		assertEquals(false, messages[0].isEmote)
+		assertEquals(false, messages[0].isAction)
+		assertEquals("Alice", messages[0].senderDisplayName)
+
+		assertEquals("\$notice:example.org", messages[1].eventId)
+		assertEquals(ConnectorMessageType.TEXT, messages[1].type)
+		assertEquals("system notice", messages[1].bodyText)
+		assertEquals(false, messages[1].isEmote)
+		assertEquals(false, messages[1].isAction)
+		assertEquals("Bot", messages[1].senderDisplayName)
+
+		assertEquals("\$emote:example.org", messages[2].eventId)
+		assertEquals(ConnectorMessageType.TEXT, messages[2].type)
+		assertEquals("waves happily", messages[2].bodyText)
+		assertEquals(true, messages[2].isEmote)
+		assertEquals(true, messages[2].isAction)
+		assertEquals("Charlie", messages[2].senderDisplayName)
+	}
+
+	@Test
+	fun `deduplication preserves isEmote for emotes and clears on redaction`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val emoteEvent = remoteEvent(
+			"\$e1:example.org",
+			"waves",
+			1_000uL,
+			messageType = MessageType.Emote,
+			senderProfile = ProfileDetails.Ready("Alice"),
+		)
+		val redactedEvent = TimelineItem(
+			FakeTimelineEventSpec(
+				EventOrTransactionId.EventId("\$e1:example.org"),
+				"@alice:example.org",
+				null,
+				1_000uL,
+				redacted = true,
+			),
+		)
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(listOf(emoteEvent)),
+			TimelineDiff.Append(listOf(redactedEvent)),
+		)
+
+		val messages = client.getRecentMessages("!room:example.org", 1)!!
+		assertEquals(1, messages.size)
+		assertEquals(ConnectorMessageType.DELETED, messages[0].type)
+		assertEquals(false, messages[0].isEmote)
+		assertEquals("Alice", messages[0].senderDisplayName)
+	}
+
 	private fun awaitCondition(timeoutMs: Long, condition: () -> Boolean) {
 		val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
 		while (!condition() && System.nanoTime() < deadline) Thread.sleep(10L)

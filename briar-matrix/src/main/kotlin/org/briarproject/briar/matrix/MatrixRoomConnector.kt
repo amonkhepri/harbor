@@ -229,11 +229,12 @@ class MatrixRoomConnector @JvmOverloads constructor(
 					reactions = snapshot.reactions,
 					attachment = snapshot.attachment,
 					receiptState = snapshot.receiptState,
-					sender = if (snapshot.isOutgoing) {
+					sender = if (snapshot.isOutgoing && !snapshot.isEmote) {
 						null
 					} else {
 						snapshot.senderDisplayName?.takeIf { it.isNotBlank() } ?: snapshot.senderId
 					},
+					isEmote = snapshot.isEmote,
 				)
 			},
 		)

@@ -486,6 +486,48 @@ class ConnectorConversationMessageItemTest {
 		assertEquals("Alice", deletedItems.single().sender)
 	}
 
+	@Test
+	fun testFromMessagesPreservesAndMergesEmote() {
+		val message = connectorMessage("1", 10, false, "waves", 1L).copy(
+			sender = "Alice",
+			isEmote = true,
+		)
+		val item = ConnectorConversationMessageItem.from(message)
+		assertEquals(true, item.isEmote)
+		assertEquals(true, item.isAction)
+		assertEquals("Alice", item.sender)
+
+		val items = ConnectorConversationMessageItem.fromMessages(
+			listOf(
+				connectorMessage("1", 10, false, "waves", 1L).copy(
+					sender = "Alice",
+					isEmote = true,
+				),
+				connectorMessage("1", 10, false, "waves edited", 1L).copy(
+					isEdited = true,
+					sender = "Alice",
+					isEmote = true,
+				),
+			),
+		)
+		assertEquals(true, items.single().isEmote)
+
+		val deletedItems = ConnectorConversationMessageItem.fromMessages(
+			listOf(
+				connectorMessage("1", 10, false, "waves", 1L).copy(
+					sender = "Alice",
+					isEmote = true,
+				),
+				connectorMessage("1", 10, false, "", 1L).copy(
+					type = ConnectorMessageType.DELETED,
+					sender = "Alice",
+				),
+			),
+		)
+		assertEquals(false, deletedItems.single().isEmote)
+		assertEquals(ConnectorMessageType.DELETED, deletedItems.single().type)
+	}
+
 	companion object {
 		private val CONNECTOR_SOURCE = ConnectorSource("sample", "Sample")
 	}

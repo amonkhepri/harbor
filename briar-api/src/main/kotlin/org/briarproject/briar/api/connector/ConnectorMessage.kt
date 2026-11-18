@@ -15,9 +15,12 @@ data class ConnectorMessage(
 	val attachment: ConnectorAttachmentMetadata? = null,
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
 	val sender: String? = null,
+	val isEmote: Boolean = false,
 ) {
 	val senderLabel: String?
 		get() = sender
+	val isAction: Boolean
+		get() = isEmote
 }
 
 data class ConnectorReactionSummary(

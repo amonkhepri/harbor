@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.app.Activity
 import android.app.Application
+import android.graphics.Typeface
 import android.os.Looper
 import android.text.Spannable
 import android.text.style.URLSpan
@@ -125,6 +126,100 @@ class ConnectorConversationAdapterTest {
 		holder.recycle()
 		assertEquals(View.GONE, senderView.visibility)
 		assertEquals("", senderView.text)
+	}
+
+	@Test
+	fun emoteBindingRendersActorInActionLineWithItalicAndHidesSenderHeader() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val senderView = view.findViewById<TextView>(R.id.connectorMessageSender)
+		val textView = view.findViewById<TextView>(R.id.connectorMessageText)
+
+		// 1. Incoming emote with sender display name
+		val incomingEmoteWithName = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$1",
+			1_000L,
+			isOutgoing = false,
+			text = "waves",
+			type = ConnectorMessageType.TEXT,
+			sender = "Alice",
+			isEmote = true,
+		)
+		holder.bind(incomingEmoteWithName)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+		assertEquals("* Alice waves", textView.text.toString())
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+
+		// 2. Incoming emote with sender ID fallback
+		val incomingEmoteWithId = incomingEmoteWithName.copy(
+			connectorMessageId = "\$2",
+			sender = "@bob:example.org",
+			text = "smiles",
+		)
+		holder.bind(incomingEmoteWithId)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+		assertEquals("* @bob:example.org smiles", textView.text.toString())
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+
+		// 3. Incoming emote with null sender
+		val incomingEmoteNullSender = incomingEmoteWithName.copy(
+			connectorMessageId = "\$3",
+			sender = null,
+			text = "nods",
+		)
+		holder.bind(incomingEmoteNullSender)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+		assertEquals("* nods", textView.text.toString())
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+
+		// 4. Incoming emote with blank sender
+		val incomingEmoteBlankSender = incomingEmoteWithName.copy(
+			connectorMessageId = "\$3b",
+			sender = "   ",
+			text = "bows",
+		)
+		holder.bind(incomingEmoteBlankSender)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+		assertEquals("* bows", textView.text.toString())
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+
+		// 5. Outgoing emote
+		val outgoingEmote = incomingEmoteWithName.copy(
+			connectorMessageId = "\$4",
+			isOutgoing = true,
+			sender = "Alice",
+			text = "leaves",
+		)
+		holder.bind(outgoingEmote)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+		assertEquals("* Alice leaves", textView.text.toString())
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+
+		// 6. Normal text message is NOT italic and retains sender header
+		val normalText = incomingEmoteWithName.copy(
+			connectorMessageId = "\$5",
+			isEmote = false,
+			text = "hello world",
+		)
+		holder.bind(normalText)
+		assertEquals(View.VISIBLE, senderView.visibility)
+		assertEquals("Alice", senderView.text)
+		assertEquals("hello world", textView.text.toString())
+		assertEquals(Typeface.NORMAL, textView.typeface?.style ?: Typeface.NORMAL)
+
+		// 7. Recycling resets typeface to normal
+		holder.bind(incomingEmoteWithName)
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+		holder.recycle()
+		assertEquals(Typeface.NORMAL, textView.typeface?.style ?: Typeface.NORMAL)
 	}
 
 	@Test

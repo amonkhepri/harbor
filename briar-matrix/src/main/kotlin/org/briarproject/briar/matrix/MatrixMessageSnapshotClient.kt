@@ -82,7 +82,10 @@ data class MatrixMessageSnapshot(
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
 	val hasPeerReceipt: Boolean = false,
 	val senderDisplayName: String? = null,
+	val isEmote: Boolean = false,
 ) {
 	val senderName: String?
 		get() = senderDisplayName
+	val isAction: Boolean
+		get() = isEmote
 }

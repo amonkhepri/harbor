@@ -409,6 +409,43 @@ class MatrixRoomConnectorTest {
 	}
 
 	@Test
+	fun `getRecentMessageReadResult passes isEmote and preserves sender for emote`() {
+		val incomingEmote = MatrixMessageSnapshot(
+			eventId = "\$1:example.org",
+			senderId = "@alice:example.org",
+			bodyText = "waves",
+			originServerTimestampSeconds = 10L,
+			isOutgoing = false,
+			senderDisplayName = "Alice",
+			isEmote = true,
+		)
+		val outgoingEmote = MatrixMessageSnapshot(
+			eventId = "\$2:example.org",
+			senderId = "@self:example.org",
+			bodyText = "smiles",
+			originServerTimestampSeconds = 20L,
+			isOutgoing = true,
+			senderDisplayName = "Self",
+			isEmote = true,
+		)
+
+		val connector = connector(
+			messageSnapshotClient = FakeMessageSnapshotClient(listOf(incomingEmote, outgoingEmote)),
+			authSession = FakeMatrixAuthSession(MatrixAuthState.READY),
+		)
+
+		val result = connector.getRecentMessageReadResult("!room:example.org", 10) as Success
+		val messages = result.messages
+		assertEquals(2, messages.size)
+
+		assertTrue(messages[0].isEmote)
+		assertEquals("Alice", messages[0].sender)
+
+		assertTrue(messages[1].isEmote)
+		assertEquals("Self", messages[1].sender)
+	}
+
+	@Test
 	fun `getRecentThreads fails closed without querying rooms or messages when not authorized`() {
 		val roomSnapshotClient = FakeRoomSnapshotClient(
 			listOf(MatrixRoomSnapshot("!a:example.org", "Alpha")),

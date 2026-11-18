@@ -2505,6 +2505,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				receiptState = receiptState,
 				hasPeerReceipt = hasPeerReceipt,
 				senderDisplayName = senderDisplayName,
+				isEmote = false,
 			)
 		}
 		val base = when {
@@ -2520,6 +2521,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		val isReply = second.isReply || first.isReply
 		val senderDisplayName =
 			base.senderDisplayName ?: first.senderDisplayName ?: second.senderDisplayName
+		val isEmote = base.isEmote || first.isEmote || second.isEmote
 		return base.copy(
 			reactions = base.reactions,
 			attachment = attachment,
@@ -2527,6 +2529,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			receiptState = receiptState,
 			hasPeerReceipt = hasPeerReceipt,
 			senderDisplayName = senderDisplayName,
+			isEmote = isEmote,
 		)
 	}
 
@@ -2960,6 +2963,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					type = ConnectorMessageType.DELETED,
 					hasPeerReceipt = hasPeerReceipt,
 					senderDisplayName = senderDisplayName,
+					isEmote = false,
 				)
 			}
 			if (kind.javaClass.simpleName != "Message") return null
@@ -2979,6 +2983,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				rawTypeName
 			}
 			val attachment = readAttachmentMetadata(messageType)
+			val isEmote = typeName == "Emote"
 			MatrixMessageSnapshot(
 				eventId = identifier.javaClass.getMethod("getEventId").invoke(identifier) as String,
 				senderId = eventClass.getMethod("getSender").invoke(event) as String,
@@ -2996,6 +3001,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				attachment = attachment,
 				hasPeerReceipt = hasPeerReceipt,
 				senderDisplayName = senderDisplayName,
+				isEmote = isEmote,
 			)
 		} finally {
 			destroyQuietly(event)

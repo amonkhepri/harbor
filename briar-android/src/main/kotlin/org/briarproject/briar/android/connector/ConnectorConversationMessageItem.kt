@@ -29,9 +29,12 @@ data class ConnectorConversationMessageItem(
 	val downloadedFile: File? = null,
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
 	val sender: String? = null,
+	val isEmote: Boolean = false,
 ) {
 	val senderLabel: String?
 		get() = sender
+	val isAction: Boolean
+		get() = isEmote
 
 	val stableId: String
 		get() = "${connectorSource.id}:$connectorThreadId:$connectorMessageId" +
@@ -106,6 +109,7 @@ data class ConnectorConversationMessageItem(
 					downloadedFile = null,
 					receiptState = receiptState,
 					sender = sender,
+					isEmote = false,
 				)
 			}
 			val base = when {
@@ -122,6 +126,7 @@ data class ConnectorConversationMessageItem(
 			val downloadedFile = second.downloadedFile ?: first.downloadedFile
 			val isReply = second.isReply || first.isReply
 			val sender = base.sender ?: second.sender ?: first.sender
+			val isEmote = base.isEmote || first.isEmote || second.isEmote
 			return base.copy(
 				reactions = base.reactions,
 				attachment = attachment,
@@ -130,6 +135,7 @@ data class ConnectorConversationMessageItem(
 				downloadedFile = downloadedFile,
 				receiptState = receiptState,
 				sender = sender,
+				isEmote = isEmote,
 			)
 		}
 
@@ -148,6 +154,7 @@ data class ConnectorConversationMessageItem(
 				attachment = message.attachment,
 				receiptState = message.receiptState,
 				sender = message.sender,
+				isEmote = message.isEmote,
 			)
 	}
 }

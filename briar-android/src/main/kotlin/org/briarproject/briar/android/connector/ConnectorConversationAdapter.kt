@@ -1,6 +1,7 @@
 package org.briarproject.briar.android.connector
 
 import android.content.Context
+import android.graphics.Typeface
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -113,6 +114,7 @@ internal class ConnectorConversationAdapter(
 			itemView.findViewById(R.id.connectorMessageSender)
 		private val text: TextView =
 			itemView.findViewById(R.id.connectorMessageText)
+		private val defaultTypeface: Typeface? = text.typeface
 		private val thumbnail: ImageView =
 			itemView.findViewById(R.id.connectorMessageThumbnail)
 		private val direction: TextView =
@@ -151,6 +153,7 @@ internal class ConnectorConversationAdapter(
 			text.isClickable = false
 			text.isLongClickable = false
 			text.setOnLongClickListener(null)
+			text.typeface = defaultTypeface
 		}
 
 		fun bind(item: ConnectorConversationMessageItem) {
@@ -160,7 +163,7 @@ internal class ConnectorConversationAdapter(
 			boundMessageId = item.connectorMessageId
 
 			val senderText = item.sender
-			if (!item.isOutgoing && !senderText.isNullOrBlank()) {
+			if (!item.isOutgoing && !item.isEmote && !senderText.isNullOrBlank()) {
 				sender.text = senderText
 				sender.visibility = View.VISIBLE
 			} else {
@@ -211,7 +214,12 @@ internal class ConnectorConversationAdapter(
 				ConnectorMessageType.FILE -> safeFileName
 				ConnectorMessageType.DELETED ->
 					text.resources.getString(R.string.connector_message_deleted)
-				else -> item.text
+				else -> if (item.isEmote) {
+					val actor = item.senderLabel?.takeIf { it.isNotBlank() }
+					if (actor != null) "* $actor ${item.text}" else "* ${item.text}"
+				} else {
+					item.text
+				}
 			}
 			val replyText = if (item.isReply) {
 				text.resources.getString(R.string.connector_message_reply, messageText)
@@ -341,6 +349,11 @@ internal class ConnectorConversationAdapter(
 					)
 				}
 				text.visibility = View.VISIBLE
+			}
+			text.typeface = if (item.isEmote) {
+				Typeface.create(defaultTypeface, Typeface.ITALIC)
+			} else {
+				defaultTypeface
 			}
 			if (item.type == ConnectorMessageType.TEXT) {
 				ConnectorMessageLinks.linkify(text, onLinkClicked)

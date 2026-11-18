@@ -509,9 +509,13 @@ sealed class MessageType {
 	object Gallery : MessageType()
 	object Location : MessageType()
 	object Notice : MessageType()
-	object Emote : MessageType()
+	open class Emote(val content: EmoteMessageContent? = null) : MessageType() {
+		companion object : Emote(null)
+	}
 	object Other : MessageType()
 }
+
+class EmoteMessageContent(val body: String = "", val formatted: FormattedBody? = null)
 
 class FileMessageContent(
 	val filename: String,
