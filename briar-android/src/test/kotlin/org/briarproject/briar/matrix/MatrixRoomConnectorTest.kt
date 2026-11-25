@@ -3,6 +3,7 @@ package org.briarproject.briar.matrix
 import org.briarproject.bramble.api.system.Clock
 import org.briarproject.bramble.test.SettableClock
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.LoadFailed
@@ -90,6 +91,28 @@ class MatrixRoomConnectorTest {
 		auth.state = MatrixAuthState.READY
 		connector.prepareLeave("room")
 		assertEquals("room", preparedRoom)
+	}
+
+	@Test fun directChatRequiresAuthorizationAndDelegatesToClient() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.CREDENTIAL_ENTRY)
+		var preparedUser: String? = null
+		val rooms = object : MatrixRoomSnapshotClient by FakeRoomSnapshotClient(emptyList()) {
+			override fun prepareDirectChat(userId: String): PreparedDirectChat? {
+				preparedUser = userId
+				return object : PreparedDirectChat {
+					override fun isCurrent() = true
+					override fun start(): String? = "!created:example.org"
+				}
+			}
+		}
+		val connector = connector(authSession = auth, roomSnapshotClient = rooms)
+		assertNull(connector.prepareDirectChat("@bob:example.org"))
+		assertNull(preparedUser)
+		auth.state = MatrixAuthState.READY
+		val prepared = connector.prepareDirectChat("@bob:example.org")
+		org.junit.Assert.assertNotNull(prepared)
+		assertEquals("@bob:example.org", preparedUser)
+		assertEquals("!created:example.org", prepared!!.start())
 	}
 
 	@Test

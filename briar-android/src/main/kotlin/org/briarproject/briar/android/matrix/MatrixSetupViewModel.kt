@@ -41,6 +41,7 @@ internal data class MatrixSetupState(
 	val logoutFailed: Boolean = false,
 	val started: Boolean = false,
 	val roomJoined: Boolean = false,
+	val openedRoomId: String? = null,
 	val deviceTrustState: MatrixDeviceTrustState = MatrixDeviceTrustState.UNVERIFIED,
 	val verificationState: MatrixVerificationState = MatrixVerificationState.Idle,
 )
@@ -78,8 +79,31 @@ internal class MatrixSetupViewModel(
 
 	fun joinRoom(identifier: String) {
 		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
+		val trimmed = identifier.trim()
+		if (trimmed.startsWith("@")) {
+			val directChat = session.prepareDirectChat(trimmed)
+			if (directChat == null) {
+				val previous = state.value ?: MatrixSetupState()
+				mutableState.value = previous.copy(actionFailed = true)
+				return
+			}
+			var createdRoomId: String? = null
+			runAction(joiningRoom = false, openingRoomId = { createdRoomId }) {
+				val roomId = directChat.invoke()
+				checkNotNull(roomId)
+				createdRoomId = roomId
+			}
+			return
+		}
 		val join = session.prepareJoinRoom(identifier)
 		runAction(joiningRoom = true) { check(join?.invoke() == true) }
+	}
+
+	fun clearOpenedRoom() {
+		val current = mutableState.value ?: return
+		if (current.openedRoomId != null) {
+			mutableState.value = current.copy(openedRoomId = null)
+		}
 	}
 
 	fun startVerification(timeoutMs: Long = 60_000L) {
@@ -212,12 +236,19 @@ internal class MatrixSetupViewModel(
 		reconcileLogoutFailure: Boolean = false,
 		startingSession: Boolean = false,
 		joiningRoom: Boolean = false,
+		openingRoomId: (() -> String?)? = null,
 		action: () -> Unit,
 	) {
 		if (!enabled || state.value?.busy == true) return
 		val previous = state.value ?: MatrixSetupState()
 		mutableState.value =
-			previous.copy(busy = true, actionFailed = false, logoutFailed = false, roomJoined = false)
+			previous.copy(
+				busy = true,
+				actionFailed = false,
+				logoutFailed = false,
+				roomJoined = false,
+				openedRoomId = null,
+			)
 		try {
 			executor.execute {
 				val result = try {
@@ -232,6 +263,7 @@ internal class MatrixSetupViewModel(
 						session.getSnapshot(),
 						started = true,
 						roomJoined = joiningRoom,
+						openedRoomId = openingRoomId?.invoke(),
 						deviceTrustState = if (reconcileLogoutFailure) {
 							MatrixDeviceTrustState.UNVERIFIED
 						} else if (current.deviceTrustState == MatrixDeviceTrustState.VERIFIED) {

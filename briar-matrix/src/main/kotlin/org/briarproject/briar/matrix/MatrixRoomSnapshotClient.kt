@@ -13,6 +13,10 @@ interface MatrixRoomSnapshotClient {
 
 	fun prepareJoinRoom(identifier: String): (() -> Boolean)? = null
 
+	fun prepareDirectChat(
+		userId: String,
+	): org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat? = null
+
 	fun prepareAcceptInvitation(
 		roomId: String,
 	): org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter.PreparedAccept? = null

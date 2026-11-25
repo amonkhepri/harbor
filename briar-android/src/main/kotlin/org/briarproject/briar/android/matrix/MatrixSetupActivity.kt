@@ -17,6 +17,8 @@ import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
+import org.briarproject.briar.android.connector.ConnectorConversationActivity
+import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixDeviceTrustState
@@ -131,6 +133,21 @@ class MatrixSetupActivity : BriarActivity() {
 		joinRoom.visibility = signOut.visibility
 		roomIdentifier.isEnabled = !state.busy
 		joinRoom.isEnabled = !state.busy
+		if (state.roomJoined) {
+			roomIdentifier.text.clear()
+		}
+		val openRoom = state.openedRoomId
+		if (openRoom != null) {
+			model.clearOpenedRoom()
+			roomIdentifier.text.clear()
+			startActivity(
+				ConnectorConversationActivity.intent(
+					this,
+					ConnectorSources.MATRIX_ID,
+					openRoom,
+				),
+			)
+		}
 		val canSubmit = step == MatrixSetupStep.HOMESERVER || credentialsVisible
 		submit.visibility = if (canSubmit) View.VISIBLE else View.GONE
 		submit.isEnabled = !state.busy

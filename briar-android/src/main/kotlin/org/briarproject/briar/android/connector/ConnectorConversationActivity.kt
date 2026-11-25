@@ -154,6 +154,17 @@ class ConnectorConversationActivity : BriarActivity() {
 		const val THREAD_ID = "connector.THREAD_ID"
 		const val THREAD_TITLE = "connector.THREAD_TITLE"
 
+		fun intent(
+			context: Context,
+			sourceId: String,
+			threadId: String,
+			threadTitle: String? = null,
+		): Intent = Intent(context, ConnectorConversationActivity::class.java).apply {
+			putExtra(SOURCE_ID, sourceId)
+			putExtra(THREAD_ID, threadId)
+			if (threadTitle != null) putExtra(THREAD_TITLE, threadTitle)
+		}
+
 		internal const val ATTACHMENTS_DIR_NAME = "matrix_attachments"
 		internal const val DEFAULT_MIME_TYPE = "application/octet-stream"
 		private val activeProcessDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())

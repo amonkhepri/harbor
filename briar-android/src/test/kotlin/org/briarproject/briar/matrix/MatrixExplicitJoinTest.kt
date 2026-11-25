@@ -6,6 +6,7 @@ import org.briarproject.briar.api.matrix.MatrixHomeserverDiscoveryClient.Discove
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -63,5 +64,65 @@ class MatrixExplicitJoinTest {
 		assertFalse(join())
 		assertEquals(0, FakeMatrixSdkState.joinCalls)
 		assertTrue(client.prepareJoinRoom("!disposable:example.org")!!())
+	}
+
+	@Test fun `account session exposes direct chat only while ready`() {
+		val discovery = object : MatrixHomeserverDiscoveryClient {
+			override fun discover(serverName: String) =
+				DiscoveryResult.Resolved("https://matrix.example.org")
+		}
+		val session = MatrixAuthSessionImpl(discovery, client)
+		assertNull(session.prepareDirectChat("@bob:example.org"))
+		session.start()
+		session.submitHomeserver("example.org")
+		session.submitCredentials("alice", "password")
+		assertEquals("!created:example.org", session.prepareDirectChat("@bob:example.org")!!())
+		val queued = session.prepareDirectChat("@carol:example.org")!!
+		session.logout()
+		assertNull(queued())
+		assertNull(session.prepareDirectChat("@bob:example.org"))
+	}
+
+	@Test fun `direct chat passes parameters to createRoom via FakeMatrixSdk`() {
+		login()
+		val direct = client.prepareDirectChat(" @bob:example.org ")!!
+		FakeMatrixSdkState.createRoomFails = true
+		assertNull(direct.start())
+		FakeMatrixSdkState.createRoomFails = false
+		val roomId = direct.start()
+		assertEquals("!created:example.org", roomId)
+		assertEquals(2, FakeMatrixSdkState.createRoomCalls)
+		val params = FakeMatrixSdkState.lastCreateRoomParameters
+		assertNotNull(params)
+		assertEquals(true, params!!.isDirect)
+		assertEquals(true, params.isEncrypted)
+		assertEquals(listOf("@bob:example.org"), params.invite)
+		assertEquals(org.matrix.rustcomponents.sdk.RoomPreset.TRUSTED_PRIVATE_CHAT, params.preset)
+		assertTrue(params.visibility is org.matrix.rustcomponents.sdk.RoomVisibility.Private)
+		assertEquals("!created:example.org", direct.start())
+		assertEquals(2, FakeMatrixSdkState.createRoomCalls)
+	}
+
+	@Test fun `invalid user IDs do not call SDK and queued direct chat cannot cross sessions`() {
+		login()
+		for (value in listOf(
+			"",
+			"bob",
+			"!room:example.org",
+			"#alias:example.org",
+			"@bob",
+			"@bob:",
+			"@:example.org",
+			"@a b:server",
+		)) {
+			assertNull(client.prepareDirectChat(value))
+		}
+		val direct = client.prepareDirectChat("@bob:example.org")!!
+		client.logout()
+		login()
+		assertNull(direct.start())
+		assertEquals(0, FakeMatrixSdkState.createRoomCalls)
+		assertNotNull(client.prepareDirectChat("@bob:example.org")!!.start())
+		assertEquals(1, FakeMatrixSdkState.createRoomCalls)
 	}
 }

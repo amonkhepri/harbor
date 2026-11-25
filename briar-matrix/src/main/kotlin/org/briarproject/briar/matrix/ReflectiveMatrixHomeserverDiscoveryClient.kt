@@ -13,6 +13,7 @@ import org.briarproject.briar.api.matrix.MatrixVerificationEmoji
 import org.briarproject.briar.api.matrix.MatrixVerificationSessionHandle
 import org.briarproject.briar.api.matrix.MatrixVerificationState
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorFileDownloader.DownloadResult
 import org.briarproject.briar.api.connector.ConnectorFileDownloader.FailureCause
@@ -1325,6 +1326,82 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				}
 			}
 		}
+	}
+
+	override fun prepareDirectChat(userId: String): PreparedDirectChat? {
+		val value = userId.trim()
+		if (!value.matches(Regex("@[^\\s:]+:[^\\s]+"))) return null
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		var createdRoomId: String? = null
+		return object : PreparedDirectChat {
+			override fun isCurrent(): Boolean =
+				synchronized(lifecycleLock) { activeGeneration === generation }
+
+			override fun start(): String? {
+				synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+					if (!isCurrent()) return null
+					if (createdRoomId != null) return createdRoomId
+					return try {
+						val client = loginClient ?: return null
+						val roomId = createDirectRoomReflective(client, value)
+						if (isCurrent()) {
+							createdRoomId = roomId
+							roomId
+						} else {
+							null
+						}
+					} catch (_: InterruptedException) {
+						Thread.currentThread().interrupt()
+						null
+					} catch (e: Exception) {
+						if (isUnauthorized(e)) handleSessionExpired()
+						null
+					} catch (_: LinkageError) {
+						null
+					}
+				}
+			}
+		}
+	}
+
+	private fun createDirectRoomReflective(client: Any, userId: String): String {
+		val createRoomParamsClass = Class.forName(CREATE_ROOM_PARAMETERS_CLASS_NAME)
+		val privateVisibility = try {
+			val privateClass = Class.forName(ROOM_VISIBILITY_PRIVATE_CLASS_NAME)
+			try {
+				privateClass.getField("INSTANCE").get(null)
+			} catch (_: NoSuchFieldException) {
+				privateClass.getConstructor().newInstance()
+			}
+		} catch (_: Exception) {
+			null
+		}
+		val presetClass = Class.forName(ROOM_PRESET_CLASS_NAME)
+		val preset = presetClass.getMethod("valueOf", String::class.java)
+			.invoke(null, "TRUSTED_PRIVATE_CHAT")
+		val constructor = createRoomParamsClass.constructors.first { it.parameterTypes.size == 13 }
+		val params = constructor.newInstance(
+			null, // name
+			null, // topic
+			true, // isEncrypted
+			true, // isDirect
+			privateVisibility,
+			preset,
+			listOf(userId), // invite
+			null, // avatar
+			null, // powerLevelContentOverride
+			null, // joinRuleOverride
+			null, // historyVisibilityOverride
+			null, // canonicalAlias
+			false, // isSpace
+		)
+		val roomId = invokeValue(
+			client,
+			"createRoom",
+			arrayOf(createRoomParamsClass),
+			arrayOf(params),
+		) as? String ?: throw SnapshotAdapterFailure()
+		return roomId
 	}
 
 	override fun getDeviceTrustState(): MatrixDeviceTrustState = synchronized(this) {
@@ -3729,6 +3806,41 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			?: throw SnapshotAdapterFailure()
 	}
 
+	private fun invokeValue(
+		target: Any,
+		methodName: String,
+		parameterTypes: Array<Class<*>>,
+		arguments: Array<Any?>,
+	): Any {
+		val method = target.javaClass.getMethod(
+			methodName,
+			*(parameterTypes + Continuation::class.java),
+		)
+		val outcome = AtomicReference<Result<Any?>>()
+		val latch = CountDownLatch(1)
+		val continuation = object : Continuation<Any?> {
+			override val context: CoroutineContext = EmptyCoroutineContext
+			override fun resumeWith(result: Result<Any?>) {
+				outcome.set(result)
+				latch.countDown()
+			}
+		}
+		val invokeResult = method.invoke(target, *(arguments + continuation))
+		if (invokeResult !== COROUTINE_SUSPENDED) {
+			return invokeResult ?: throw SnapshotAdapterFailure()
+		}
+		val completedInTime = try {
+			latch.await(discoveryTimeoutMs, TimeUnit.MILLISECONDS)
+		} catch (e: InterruptedException) {
+			throw e
+		}
+		if (!completedInTime) {
+			throw SnapshotAdapterFailure()
+		}
+		return (outcome.get() ?: throw SnapshotAdapterFailure()).getOrThrow()
+			?: throw SnapshotAdapterFailure()
+	}
+
 	private fun readHomeserverUrl(client: Any): String =
 		(client.javaClass.getMethod("homeserver").invoke(client) as? String)
 			?.takeIf { it.isNotEmpty() }
@@ -3796,6 +3908,14 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		const val SESSION_DELEGATE_FACTORY_CLASS_NAME =
 			"org.briarproject.briar.matrix.DirectMatrixClientSessionDelegateFactory"
 		const val TIMELINE_LISTENER_CLASS_NAME = "org.matrix.rustcomponents.sdk.TimelineListener"
+		const val CREATE_ROOM_PARAMETERS_CLASS_NAME =
+			"org.matrix.rustcomponents.sdk.CreateRoomParameters"
+		const val ROOM_VISIBILITY_CLASS_NAME =
+			"org.matrix.rustcomponents.sdk.RoomVisibility"
+		const val ROOM_VISIBILITY_PRIVATE_CLASS_NAME =
+			"org.matrix.rustcomponents.sdk.RoomVisibility\$Private"
+		const val ROOM_PRESET_CLASS_NAME =
+			"org.matrix.rustcomponents.sdk.RoomPreset"
 		const val TYPING_NOTIFICATIONS_LISTENER_CLASS_NAME =
 			"org.matrix.rustcomponents.sdk.TypingNotificationsListener"
 		const val FORMATTED_BODY_CLASS_NAME = "org.matrix.rustcomponents.sdk.FormattedBody"

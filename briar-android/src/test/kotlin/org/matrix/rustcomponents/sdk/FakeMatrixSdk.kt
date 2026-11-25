@@ -51,6 +51,44 @@ interface VerificationStateListener {
 
 enum class Membership { INVITED, JOINED, LEFT, KNOCKED, BANNED }
 
+open class RoomVisibility {
+	class Private : RoomVisibility() {
+		companion object {
+			@JvmField
+			val INSTANCE = Private()
+		}
+	}
+
+	class Public : RoomVisibility() {
+		companion object {
+			@JvmField
+			val INSTANCE = Public()
+		}
+	}
+}
+
+enum class RoomPreset {
+	PRIVATE_CHAT,
+	PUBLIC_CHAT,
+	TRUSTED_PRIVATE_CHAT,
+}
+
+class CreateRoomParameters(
+	val name: String? = null,
+	val topic: String? = null,
+	val isEncrypted: Boolean = true,
+	val isDirect: Boolean = false,
+	val visibility: RoomVisibility? = null,
+	val preset: RoomPreset = RoomPreset.TRUSTED_PRIVATE_CHAT,
+	val invite: List<String>? = null,
+	val avatar: String? = null,
+	val powerLevelContentOverride: Any? = null,
+	val joinRuleOverride: Any? = null,
+	val historyVisibilityOverride: Any? = null,
+	val canonicalAlias: String? = null,
+	val isSpace: Boolean = false,
+)
+
 enum class ReceiptType { READ, READ_PRIVATE, FULLY_READ }
 
 data class Receipt(val timestamp: ULong = 0uL)
@@ -832,6 +870,22 @@ class Client internal constructor(
 		return getRoom(id)!!
 	}
 
+	suspend fun createRoom(parameters: CreateRoomParameters): String {
+		FakeMatrixSdkState.createRoomCalls++
+		FakeMatrixSdkState.lastCreateRoomParameters = parameters
+		if (FakeMatrixSdkState.createRoomFails) {
+			throw ClientException.Generic(
+				"denied",
+				"private response",
+			)
+		}
+		val id = FakeMatrixSdkState.roomIdToReturnOnCreate ?: "!created:example.org"
+		FakeMatrixSdkState.roomsToReturn = listOf(
+			FakeRoomSpec(id, membership = Membership.JOINED, isDirect = parameters.isDirect),
+		)
+		return id
+	}
+
 	fun homeserver(): String? = homeserverUrl
 
 	/** Throws like the real SDK until a session exists from [login] or [restoreSession]. */
@@ -1317,6 +1371,10 @@ object FakeMatrixSdkState {
 	var joinCalls = 0
 	var joinFails = false
 	var onJoin: (() -> Unit)? = null
+	var createRoomCalls = 0
+	var lastCreateRoomParameters: CreateRoomParameters? = null
+	var createRoomFails = false
+	var roomIdToReturnOnCreate: String? = "!created:example.org"
 	var leaveCalls = 0
 	var leaveFails = false
 	val closedRoomHandles = mutableListOf<String>()
@@ -1520,6 +1578,10 @@ object FakeMatrixSdkState {
 		joinCalls = 0
 		joinFails = false
 		onJoin = null
+		createRoomCalls = 0
+		lastCreateRoomParameters = null
+		createRoomFails = false
+		roomIdToReturnOnCreate = "!created:example.org"
 		leaveCalls = 0
 		leaveFails = false
 		closedRoomHandles.clear()

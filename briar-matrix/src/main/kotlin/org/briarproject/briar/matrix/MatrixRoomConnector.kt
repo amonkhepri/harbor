@@ -82,6 +82,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorRoomLeaver,
 	ConnectorRoomInvitationAccepter,
 	ConnectorRoomInvitationDecliner,
+	org.briarproject.briar.api.connector.ConnectorDirectChatStarter,
 	ConnectorTypingSender,
 	ConnectorMessageDeleter,
 	ConnectorMessageEditor,
@@ -301,6 +302,11 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		threadId: String,
 	): ConnectorRoomInvitationDecliner.PreparedDecline? =
 		if (isAuthorized()) roomSnapshotClient.prepareDeclineInvitation(threadId) else null
+
+	override fun prepareDirectChat(
+		userId: String,
+	): org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat? =
+		if (isAuthorized()) roomSnapshotClient.prepareDirectChat(userId) else null
 
 	override fun prepareLeave(threadId: String): ConnectorRoomLeaver.PreparedLeave? =
 		if (isAuthorized()) messageSendClient.prepareLeave(threadId) else null

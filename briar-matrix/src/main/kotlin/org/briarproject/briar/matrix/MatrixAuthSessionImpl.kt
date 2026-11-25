@@ -114,6 +114,13 @@ class MatrixAuthSessionImpl(
 	}
 
 	@Synchronized
+	override fun prepareDirectChat(userId: String): (() -> String?)? {
+		if (getSnapshot().authState != MatrixAuthState.READY) return null
+		val starter = (loginClient as? MatrixRoomSnapshotClient)?.prepareDirectChat(userId) ?: return null
+		return { starter.start() }
+	}
+
+	@Synchronized
 	override fun getDeviceTrustState(): MatrixDeviceTrustState {
 		if (getSnapshot().authState != MatrixAuthState.READY) return MatrixDeviceTrustState.UNVERIFIED
 		return (loginClient as? MatrixDeviceVerificationClient)?.getDeviceTrustState()

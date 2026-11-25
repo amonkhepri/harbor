@@ -53,6 +53,17 @@ class MatrixSetupViewModelTest {
 			joins++
 			joinAllowed
 		}
+		var directChats = 0
+		var directChatRoomId: String? = "!direct:example.org"
+		override fun prepareDirectChat(userId: String): (() -> String?)? =
+			if (userId.startsWith("@") && !userId.contains("invalid")) {
+				{
+					directChats++
+					directChatRoomId
+				}
+			} else {
+				null
+			}
 		override fun getSnapshot(): Snapshot {
 			if (failSnapshot) error("sensitive snapshot response")
 			return current
@@ -713,5 +724,44 @@ class MatrixSetupViewModelTest {
 		assertTrue(model.state.value!!.roomJoined)
 		assertEquals(MatrixVerificationState.Verified, model.state.value!!.verificationState)
 		assertEquals(MatrixDeviceTrustState.VERIFIED, model.state.value!!.deviceTrustState)
+	}
+
+	@Test fun joinRoomWithUserIdStartsDirectChatAndSetsOpenedRoomId() {
+		val session = Session().apply { restored = true }
+		val bgQueue = QueueExecutor()
+		val mainQueue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, bgQueue, true, mainQueue)
+		model.start()
+		bgQueue.runNext()
+
+		model.joinRoom("@bob:example.org")
+		bgQueue.runNext()
+
+		assertEquals(1, session.directChats)
+		assertEquals("!direct:example.org", model.state.value!!.openedRoomId)
+		assertFalse(model.state.value!!.roomJoined)
+		assertFalse(model.state.value!!.actionFailed)
+
+		model.clearOpenedRoom()
+		assertNull(model.state.value!!.openedRoomId)
+	}
+
+	@Test fun joinRoomWithMalformedOrFailedUserIdSetsActionFailed() {
+		val session = Session().apply { restored = true }
+		val bgQueue = QueueExecutor()
+		val mainQueue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, bgQueue, true, mainQueue)
+		model.start()
+		bgQueue.runNext()
+
+		model.joinRoom("@invalid")
+		assertTrue(model.state.value!!.actionFailed)
+		assertNull(model.state.value!!.openedRoomId)
+
+		session.directChatRoomId = null
+		model.joinRoom("@bob:example.org")
+		bgQueue.runNext()
+		assertTrue(model.state.value!!.actionFailed)
+		assertNull(model.state.value!!.openedRoomId)
 	}
 }
