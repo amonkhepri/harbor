@@ -188,6 +188,10 @@
 	<string name="connector_conversation_edit_failed">Message could not be edited</string>
 	<string name="connector_conversation_copy_text">Copy text</string>
 	<string name="connector_conversation_text_copied_toast">Text copied</string>
+	<string name="connector_conversation_forward">Forward</string>
+	<string name="connector_forward_target_title">Forward to…</string>
+	<string name="connector_forward_confirm_message">Forward this message to %1$s?</string>
+	<string name="connector_forward_no_targets">No other Matrix rooms available</string>
 	<string name="connector_conversation_react">React</string>
 	<string name="connector_conversation_reaction_failed">Reaction could not be added</string>
 	<string name="connector_conversation_reaction_remove_failed">Reaction could not be removed</string>

@@ -80,6 +80,7 @@ import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorReplySender
 import org.briarproject.briar.api.connector.ConnectorTextSender
+import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.briarproject.nullsafety.MethodsNotNullByDefault
 import org.briarproject.nullsafety.ParametersNotNullByDefault
@@ -409,6 +410,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			::onRetrySendClicked,
 			::onFileClicked,
 			onCopyClicked = ::onCopyMessageClicked,
+			onForwardClicked = ::onForwardMessageClicked,
 		)
 	private val activeDownloads = ConcurrentHashMap<String, AtomicBoolean>()
 	internal val ownedDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
@@ -525,6 +527,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		reactionRemover = connector as? ConnectorReactionRemover
 		if (reactionSender != null || reactionRemover != null) adapter.onReactClicked = ::onReactClicked
 		adapter.editsOwnText = connector is ConnectorMessageEditor
+		if (connector?.source?.id == ConnectorSources.MATRIX_ID && textSender != null) {
+			adapter.onForwardClicked = ::onForwardMessageClicked
+		} else {
+			adapter.onForwardClicked = null
+		}
 		imageSender = connector as? ConnectorImageSender
 		fileSender = connector as? ConnectorFileSender
 		readMarker = connector as? ConnectorReadMarker
@@ -719,6 +726,11 @@ class ConnectorConversationActivity : BriarActivity() {
 				adapter.onReactClicked = ::onReactClicked
 			}
 			adapter.editsOwnText = connector is ConnectorMessageEditor
+			if (connector?.source?.id == ConnectorSources.MATRIX_ID && textSender != null) {
+				adapter.onForwardClicked = ::onForwardMessageClicked
+			} else {
+				adapter.onForwardClicked = null
+			}
 			imageSender = connector as? ConnectorImageSender
 			fileSender = connector as? ConnectorFileSender
 			readMarker = connector as? ConnectorReadMarker
@@ -958,6 +970,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		retryCoalescer.cancel()
 		resetActiveDownloads()
 		clearOwnedDownloads()
+		activeForwardDialog?.dismiss()
+		activeForwardDialog = null
+		forwardFailedSnackbar?.dismiss()
+		forwardFailedSnackbar = null
 		loadFailedSnackbar?.dismiss()
 		loadFailedSnackbar = null
 		lastLoadFailed = false
@@ -1770,6 +1786,102 @@ class ConnectorConversationActivity : BriarActivity() {
 				R.string.connector_conversation_text_copied_toast,
 				Toast.LENGTH_SHORT,
 			).show()
+		}
+	}
+
+	private var activeForwardDialog: AlertDialog? = null
+	private var forwardFailedSnackbar: Snackbar? = null
+
+	internal fun getForwardFailedSnackbar(): Snackbar? = forwardFailedSnackbar
+	internal fun getActiveForwardDialog(): AlertDialog? = activeForwardDialog
+
+	internal fun onForwardMessageClicked(item: ConnectorConversationMessageItem) {
+		if (item.type != ConnectorMessageType.TEXT) return
+		val activeConnector = connector ?: return
+		if (activeConnector.source.id != ConnectorSources.MATRIX_ID) return
+		val sender = textSender ?: return
+		if (!activeConnector.isEnabled() || !activeConnector.isAuthorized()) return
+		if (isFinishing || isDestroyed) return
+
+		val sourceRoomId = threadId
+		ioExecutor.execute {
+			val candidateThreads = try {
+				activeConnector.getRecentThreads(ConnectorForwardTargetPicker.ROOM_LIMIT)
+			} catch (e: RuntimeException) {
+				emptyList()
+			}
+			val targets = ConnectorForwardTargetPicker.filterTargets(
+				candidateThreads,
+				sourceRoomId,
+			)
+			runOnUiThread {
+				if (isFinishing || isDestroyed || threadId != sourceRoomId) return@runOnUiThread
+				if (targets.isEmpty()) {
+					if (::list.isInitialized) {
+						BriarSnackbarBuilder().make(
+							list,
+							R.string.connector_forward_no_targets,
+							Snackbar.LENGTH_LONG,
+						).show()
+					}
+					return@runOnUiThread
+				}
+				showForwardTargetPicker(item, sender, targets)
+			}
+		}
+	}
+
+	internal fun showForwardTargetPicker(
+		item: ConnectorConversationMessageItem,
+		sender: ConnectorTextSender,
+		targets: List<ConnectorThread>,
+	) {
+		activeForwardDialog?.dismiss()
+		activeForwardDialog = ConnectorForwardTargetPicker.showTargetPickerDialog(
+			this,
+			targets,
+			onTargetSelected = { target ->
+				showForwardConfirm(item, sender, target)
+			},
+		)
+	}
+
+	internal fun showForwardConfirm(
+		item: ConnectorConversationMessageItem,
+		sender: ConnectorTextSender,
+		target: ConnectorThread,
+	) {
+		activeForwardDialog?.dismiss()
+		activeForwardDialog = ConnectorForwardTargetPicker.showConfirmDialog(
+			this,
+			target,
+			onConfirm = {
+				sendForwardedMessage(item.text, sender, target.threadId)
+			},
+		)
+	}
+
+	internal fun sendForwardedMessage(
+		text: String,
+		sender: ConnectorTextSender,
+		targetThreadId: String,
+	) {
+		ioExecutor.execute {
+			val sent = try {
+				sender.sendText(targetThreadId, text)
+			} catch (e: RuntimeException) {
+				false
+			}
+			runOnUiThread {
+				if (isFinishing || isDestroyed) return@runOnUiThread
+				if (!sent && ::list.isInitialized) {
+					forwardFailedSnackbar = BriarSnackbarBuilder().make(
+						list,
+						R.string.connector_conversation_send_failed,
+						Snackbar.LENGTH_LONG,
+					).apply { show() }
+				}
+			}
 		}
 	}
 

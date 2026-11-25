@@ -671,6 +671,63 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun testForwardAffordancePresentForTextAndAbsentForDeletedPhotoAndFile() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false)
+		parent.addView(view)
+		var forwardedItem: ConnectorConversationMessageItem? = null
+		val holder = ConnectorConversationAdapter.MessageViewHolder(
+			view,
+			onDeleteClicked = { },
+			onReplyClicked = { },
+			onForwardClicked = { forwardedItem = it },
+		)
+		val incomingText = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "!room:example.org",
+			connectorMessageId = "\$1",
+			dateMillis = 1_000L,
+			isOutgoing = false,
+			text = "hello incoming",
+			type = ConnectorMessageType.TEXT,
+		)
+		holder.bind(incomingText)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		val actionForward = ConnectorConversationAdapter.MessageViewHolder.ACTION_FORWARD
+		val forwardAction = holder.latestPopupMenu!!.menu.findItem(actionForward)
+		assertNotNull(forwardAction)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_forward),
+			forwardAction.title,
+		)
+		holder.latestPopupMenu!!.menu.performIdentifierAction(actionForward, 0)
+		assertEquals(incomingText, forwardedItem)
+
+		val outgoingText = incomingText.copy(connectorMessageId = "\$2", isOutgoing = true)
+		forwardedItem = null
+		holder.bind(outgoingText)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu!!.menu.findItem(actionForward))
+		holder.latestPopupMenu!!.menu.performIdentifierAction(actionForward, 0)
+		assertEquals(outgoingText, forwardedItem)
+
+		// Deleted, Photo, File: Forward absent
+		for (nonText in listOf(
+			incomingText.copy(type = ConnectorMessageType.DELETED),
+			outgoingText.copy(type = ConnectorMessageType.PHOTO),
+			outgoingText.copy(type = ConnectorMessageType.FILE),
+		)) {
+			holder.latestPopupMenu = null
+			holder.bind(nonText)
+			view.performLongClick()
+			assertNull(holder.latestPopupMenu?.menu?.findItem(actionForward))
+		}
+	}
+
+	@Test
 	fun testRetrySendAffordanceOnlyOnFailedOutgoingEchoes() {
 		val view = LayoutInflater.from(RuntimeEnvironment.getApplication())
 			.inflate(R.layout.list_item_connector_message, null)
