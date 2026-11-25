@@ -129,6 +129,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 
 	/** Signals an SDK unknown/missing-token result; never logs the throwable or token. */
 	private fun handleSessionExpired() {
+		synchronized(this) { directChatAttempts.clear() }
 		onSessionExpiredListener?.invoke()
 	}
 
@@ -1328,6 +1329,26 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
+	private class DirectChatAttempt {
+		val latch = CountDownLatch(1)
+		val outcome = AtomicReference<Result<String>>()
+	}
+
+	private val directChatAttempts = mutableMapOf<Pair<Any, String>, DirectChatAttempt>()
+
+	/**
+	 * Prepares a direct chat with [userId].
+	 *
+	 * Note: Direct chat creation triggers the Matrix Rust SDK's createRoom with
+	 * [RoomPreset.TRUSTED_PRIVATE_CHAT], isDirect=true, and [RoomVisibility.Private].
+	 * If the SDK call times out after [discoveryTimeoutMs], the background creation
+	 * may still complete on the server. To prevent duplicate room creations on retry,
+	 * in-flight attempts for the same active session generation and target user ID
+	 * are retained: subsequent retries await the in-flight operation and reuse any
+	 * successfully created room instead of dispatching another createRoom call.
+	 * Only if the call genuinely fails with an error is the attempt evicted so the
+	 * user can retry.
+	 */
 	override fun prepareDirectChat(userId: String): PreparedDirectChat? {
 		val value = userId.trim()
 		if (!value.matches(Regex("@[^\\s:]+:[^\\s]+"))) return null
@@ -1338,33 +1359,87 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				synchronized(lifecycleLock) { activeGeneration === generation }
 
 			override fun start(): String? {
-				synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+				val key = Pair(generation, value)
+				val (attempt, isNew) = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
 					if (!isCurrent()) return null
 					if (createdRoomId != null) return createdRoomId
-					return try {
-						val client = loginClient ?: return null
-						val roomId = createDirectRoomReflective(client, value)
+					val client = loginClient ?: return null
+					val existing = directChatAttempts[key]
+					if (existing != null) {
+						val completedOutcome = existing.outcome.get()
+						if (completedOutcome != null) {
+							val completedRoom = completedOutcome.getOrNull()
+							if (completedRoom != null) {
+								createdRoomId = completedRoom
+								return completedRoom
+							}
+							val newAttempt = DirectChatAttempt()
+							directChatAttempts[key] = newAttempt
+							Pair(newAttempt, true)
+						} else {
+							Pair(existing, false)
+						}
+					} else {
+						val newAttempt = DirectChatAttempt()
+						directChatAttempts[key] = newAttempt
+						Pair(newAttempt, true)
+					}
+				}
+
+				if (isNew) {
+					try {
+						val client = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+							if (!isCurrent()) return null
+							loginClient
+						} ?: return null
+						createDirectRoomReflective(client, value, attempt)
+					} catch (e: Exception) {
+						val cause = (e as? InvocationTargetException)?.targetException ?: e
+						attempt.outcome.set(Result.failure(cause))
+						attempt.latch.countDown()
+					}
+				}
+
+				val completedInTime = try {
+					attempt.latch.await(discoveryTimeoutMs, TimeUnit.MILLISECONDS)
+				} catch (e: InterruptedException) {
+					Thread.currentThread().interrupt()
+					return null
+				}
+
+				if (!completedInTime) {
+					return null
+				}
+
+				val result = attempt.outcome.get() ?: return null
+				return result.fold(
+					onSuccess = { roomId ->
 						if (isCurrent()) {
 							createdRoomId = roomId
 							roomId
 						} else {
 							null
 						}
-					} catch (_: InterruptedException) {
-						Thread.currentThread().interrupt()
+					},
+					onFailure = { error ->
+						synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+							directChatAttempts.remove(key)
+						}
+						if (error is Exception && isUnauthorized(error)) {
+							handleSessionExpired()
+						}
 						null
-					} catch (e: Exception) {
-						if (isUnauthorized(e)) handleSessionExpired()
-						null
-					} catch (_: LinkageError) {
-						null
-					}
-				}
+					},
+				)
 			}
 		}
 	}
 
-	private fun createDirectRoomReflective(client: Any, userId: String): String {
+	private fun createDirectRoomReflective(
+		client: Any,
+		userId: String,
+		attempt: DirectChatAttempt,
+	) {
 		val createRoomParamsClass = Class.forName(CREATE_ROOM_PARAMETERS_CLASS_NAME)
 		val privateVisibility = try {
 			val privateClass = Class.forName(ROOM_VISIBILITY_PRIVATE_CLASS_NAME)
@@ -1395,13 +1470,31 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			null, // canonicalAlias
 			false, // isSpace
 		)
-		val roomId = invokeValue(
-			client,
+		val method = client.javaClass.getMethod(
 			"createRoom",
-			arrayOf(createRoomParamsClass),
-			arrayOf(params),
-		) as? String ?: throw SnapshotAdapterFailure()
-		return roomId
+			createRoomParamsClass,
+			Continuation::class.java,
+		)
+		val continuation = object : Continuation<Any?> {
+			override val context: CoroutineContext = EmptyCoroutineContext
+			override fun resumeWith(res: Result<Any?>) {
+				val mapped = res.mapCatching { r ->
+					(r as? String) ?: throw SnapshotAdapterFailure()
+				}
+				attempt.outcome.set(mapped)
+				attempt.latch.countDown()
+			}
+		}
+		val invokeResult = method.invoke(client, params, continuation)
+		if (invokeResult !== COROUTINE_SUSPENDED) {
+			val roomId = invokeResult as? String
+			if (roomId != null) {
+				attempt.outcome.set(Result.success(roomId))
+			} else {
+				attempt.outcome.set(Result.failure(SnapshotAdapterFailure()))
+			}
+			attempt.latch.countDown()
+		}
 	}
 
 	override fun getDeviceTrustState(): MatrixDeviceTrustState = synchronized(this) {
@@ -3561,6 +3654,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 
 	@Synchronized
 	override fun logout() {
+		directChatAttempts.clear()
 		val (detached, detachedTyping, detachedVerification) = synchronized(lifecycleLock) {
 			activeGeneration = null
 			typingLanes.clear()
@@ -3622,6 +3716,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 
 	@Synchronized
 	override fun close() {
+		directChatAttempts.clear()
 		val (detached, detachedTyping, detachedVerification) = synchronized(lifecycleLock) {
 			activeGeneration = null
 			typingLanes.clear()
@@ -3800,41 +3895,6 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			throw e
 		}
 		if (!completedInTime && claimed.compareAndSet(false, true)) {
-			throw SnapshotAdapterFailure()
-		}
-		return (outcome.get() ?: throw SnapshotAdapterFailure()).getOrThrow()
-			?: throw SnapshotAdapterFailure()
-	}
-
-	private fun invokeValue(
-		target: Any,
-		methodName: String,
-		parameterTypes: Array<Class<*>>,
-		arguments: Array<Any?>,
-	): Any {
-		val method = target.javaClass.getMethod(
-			methodName,
-			*(parameterTypes + Continuation::class.java),
-		)
-		val outcome = AtomicReference<Result<Any?>>()
-		val latch = CountDownLatch(1)
-		val continuation = object : Continuation<Any?> {
-			override val context: CoroutineContext = EmptyCoroutineContext
-			override fun resumeWith(result: Result<Any?>) {
-				outcome.set(result)
-				latch.countDown()
-			}
-		}
-		val invokeResult = method.invoke(target, *(arguments + continuation))
-		if (invokeResult !== COROUTINE_SUSPENDED) {
-			return invokeResult ?: throw SnapshotAdapterFailure()
-		}
-		val completedInTime = try {
-			latch.await(discoveryTimeoutMs, TimeUnit.MILLISECONDS)
-		} catch (e: InterruptedException) {
-			throw e
-		}
-		if (!completedInTime) {
 			throw SnapshotAdapterFailure()
 		}
 		return (outcome.get() ?: throw SnapshotAdapterFailure()).getOrThrow()

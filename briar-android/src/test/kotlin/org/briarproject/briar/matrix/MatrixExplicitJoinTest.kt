@@ -152,4 +152,30 @@ class MatrixExplicitJoinTest {
 		)
 		assertNull(session.prepareDirectChat("@bob:example.org"))
 	}
+
+	@Test fun `direct chat timing out reuses in-flight room creation and avoids duplicate rooms`() {
+		val shortTimeoutClient = ReflectiveMatrixHomeserverDiscoveryClient(discoveryTimeoutMs = 50L)
+		try {
+			assertEquals(NONE, shortTimeoutClient.login("https://matrix.example.org", "alice", "password"))
+			var sdkContinuation: kotlin.coroutines.Continuation<String>? = null
+			FakeMatrixSdkState.onCreateRoomContinuation = { cont ->
+				sdkContinuation = cont
+			}
+			val direct = shortTimeoutClient.prepareDirectChat("@bob:example.org")!!
+			val firstResult = direct.start()
+			assertNull(firstResult)
+			assertEquals(1, FakeMatrixSdkState.createRoomCalls)
+			assertNotNull(sdkContinuation)
+
+			// SDK now completes in background
+			sdkContinuation!!.resumeWith(Result.success("!delayed:example.org"))
+
+			val retryDirect = shortTimeoutClient.prepareDirectChat("@bob:example.org")!!
+			val retryResult = retryDirect.start()
+			assertEquals("!delayed:example.org", retryResult)
+			assertEquals(1, FakeMatrixSdkState.createRoomCalls)
+		} finally {
+			shortTimeoutClient.close()
+		}
+	}
 }

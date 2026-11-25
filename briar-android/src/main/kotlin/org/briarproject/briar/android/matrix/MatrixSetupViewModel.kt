@@ -38,6 +38,7 @@ internal data class MatrixSetupState(
 	val snapshot: MatrixAuthSession.Snapshot? = null,
 	val busy: Boolean = false,
 	val actionFailed: Boolean = false,
+	val directChatFailed: Boolean = false,
 	val logoutFailed: Boolean = false,
 	val started: Boolean = false,
 	val roomJoined: Boolean = false,
@@ -84,7 +85,7 @@ internal class MatrixSetupViewModel(
 			val directChat = session.prepareDirectChat(trimmed)
 			if (directChat == null) {
 				val previous = state.value ?: MatrixSetupState()
-				mutableState.value = previous.copy(actionFailed = true)
+				mutableState.value = previous.copy(actionFailed = true, directChatFailed = true)
 				return
 			}
 			var createdRoomId: String? = null
@@ -245,6 +246,7 @@ internal class MatrixSetupViewModel(
 			previous.copy(
 				busy = true,
 				actionFailed = false,
+				directChatFailed = false,
 				logoutFailed = false,
 				roomJoined = false,
 				openedRoomId = null,
@@ -295,9 +297,13 @@ internal class MatrixSetupViewModel(
 							deviceTrustState = MatrixDeviceTrustState.UNVERIFIED,
 							verificationState = MatrixVerificationState.Idle,
 						)
-						failureState(logoutFailState).copy(logoutFailed = true)
+						failureState(logoutFailState, directChatFailed = openingRoomId != null)
+							.copy(logoutFailed = true)
 					} else {
-						failureState(current.copy(started = stillStarted))
+						failureState(
+							current.copy(started = stillStarted),
+							directChatFailed = openingRoomId != null,
+						)
 					}
 				}
 				mutableState.postValue(result)
@@ -315,17 +321,23 @@ internal class MatrixSetupViewModel(
 			} else {
 				current.copy(started = stillStarted)
 			}
-			mutableState.value = failureState(stateToFail)
-				.copy(logoutFailed = reconcileLogoutFailure)
+			mutableState.value = failureState(
+				stateToFail,
+				directChatFailed = openingRoomId != null,
+			).copy(logoutFailed = reconcileLogoutFailure)
 		}
 	}
 
-	private fun failureState(previous: MatrixSetupState) = MatrixSetupState(
+	private fun failureState(
+		previous: MatrixSetupState,
+		directChatFailed: Boolean = false,
+	) = MatrixSetupState(
 		snapshot = previous.snapshot ?: MatrixAuthSession.Snapshot(
 			MatrixAuthState.CLOSED,
 			RecoverableErrorDetail.NONE,
 		),
 		actionFailed = true,
+		directChatFailed = directChatFailed,
 		started = previous.started,
 		deviceTrustState = previous.deviceTrustState,
 		verificationState = previous.verificationState,

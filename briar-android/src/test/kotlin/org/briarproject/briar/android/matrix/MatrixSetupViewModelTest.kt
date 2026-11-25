@@ -741,6 +741,7 @@ class MatrixSetupViewModelTest {
 		assertEquals("!direct:example.org", model.state.value!!.openedRoomId)
 		assertFalse(model.state.value!!.roomJoined)
 		assertFalse(model.state.value!!.actionFailed)
+		assertFalse(model.state.value!!.directChatFailed)
 
 		model.clearOpenedRoom()
 		assertNull(model.state.value!!.openedRoomId)
@@ -756,6 +757,7 @@ class MatrixSetupViewModelTest {
 
 		model.joinRoom("@invalid")
 		assertTrue(model.state.value!!.actionFailed)
+		assertTrue(model.state.value!!.directChatFailed)
 		assertNull(model.state.value!!.openedRoomId)
 		assertFalse(model.state.value!!.roomJoined)
 
@@ -763,6 +765,7 @@ class MatrixSetupViewModelTest {
 		model.joinRoom("@bob:example.org")
 		bgQueue.runNext()
 		assertTrue(model.state.value!!.actionFailed)
+		assertTrue(model.state.value!!.directChatFailed)
 		assertNull(model.state.value!!.openedRoomId)
 		assertFalse(model.state.value!!.roomJoined)
 	}

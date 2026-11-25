@@ -873,6 +873,16 @@ class Client internal constructor(
 	suspend fun createRoom(parameters: CreateRoomParameters): String {
 		FakeMatrixSdkState.createRoomCalls++
 		FakeMatrixSdkState.lastCreateRoomParameters = parameters
+		val onContinuation = FakeMatrixSdkState.onCreateRoomContinuation
+		if (onContinuation != null) {
+			return suspendCoroutine { continuation ->
+				onContinuation(continuation)
+			}
+		}
+		val custom = FakeMatrixSdkState.createRoomCustom
+		if (custom != null) {
+			return custom(parameters)
+		}
 		val error = FakeMatrixSdkState.createRoomError
 		if (error != null) throw error
 		if (FakeMatrixSdkState.createRoomFails) {
@@ -1377,6 +1387,8 @@ object FakeMatrixSdkState {
 	var lastCreateRoomParameters: CreateRoomParameters? = null
 	var createRoomFails = false
 	var createRoomError: Exception? = null
+	var createRoomCustom: (suspend (CreateRoomParameters) -> String)? = null
+	var onCreateRoomContinuation: ((kotlin.coroutines.Continuation<String>) -> Unit)? = null
 	var roomIdToReturnOnCreate: String? = "!created:example.org"
 	var leaveCalls = 0
 	var leaveFails = false
@@ -1585,6 +1597,8 @@ object FakeMatrixSdkState {
 		lastCreateRoomParameters = null
 		createRoomFails = false
 		createRoomError = null
+		createRoomCustom = null
+		onCreateRoomContinuation = null
 		roomIdToReturnOnCreate = "!created:example.org"
 		leaveCalls = 0
 		leaveFails = false

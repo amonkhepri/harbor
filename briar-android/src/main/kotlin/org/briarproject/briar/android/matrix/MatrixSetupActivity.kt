@@ -133,9 +133,6 @@ class MatrixSetupActivity : BriarActivity() {
 		joinRoom.visibility = signOut.visibility
 		roomIdentifier.isEnabled = !state.busy
 		joinRoom.isEnabled = !state.busy
-		if (state.roomJoined) {
-			roomIdentifier.text.clear()
-		}
 		val openRoom = state.openedRoomId
 		if (openRoom != null) {
 			model.clearOpenedRoom()
@@ -159,6 +156,8 @@ class MatrixSetupActivity : BriarActivity() {
 		val message = when {
 			state.busy -> R.string.matrix_working
 			state.logoutFailed -> R.string.matrix_sign_out_failed
+			state.directChatFailed && step == MatrixSetupStep.READY ->
+				R.string.matrix_direct_chat_failed
 			state.actionFailed && step == MatrixSetupStep.READY -> R.string.matrix_join_failed
 			state.roomJoined -> R.string.matrix_room_joined
 			step == MatrixSetupStep.READY -> R.string.matrix_ready
