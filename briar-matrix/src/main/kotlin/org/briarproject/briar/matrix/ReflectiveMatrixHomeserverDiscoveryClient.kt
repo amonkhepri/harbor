@@ -1346,8 +1346,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	 * in-flight attempts for the same active session generation and target user ID
 	 * are retained: subsequent retries await the in-flight operation and reuse any
 	 * successfully created room instead of dispatching another createRoom call.
-	 * Only if the call genuinely fails with an error is the attempt evicted so the
-	 * user can retry.
+	 * Once consumed by the caller, or if the call fails with an error, the attempt is
+	 * evicted from the pending attempts map so subsequent fresh chats or retries are
+	 * not bound to stale completed rooms.
 	 */
 	override fun prepareDirectChat(userId: String): PreparedDirectChat? {
 		val value = userId.trim()
@@ -1363,13 +1364,14 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				val (attempt, isNew) = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
 					if (!isCurrent()) return null
 					if (createdRoomId != null) return createdRoomId
-					val client = loginClient ?: return null
+					if (loginClient == null) return null
 					val existing = directChatAttempts[key]
 					if (existing != null) {
 						val completedOutcome = existing.outcome.get()
 						if (completedOutcome != null) {
 							val completedRoom = completedOutcome.getOrNull()
 							if (completedRoom != null) {
+								directChatAttempts.remove(key)
 								createdRoomId = completedRoom
 								return completedRoom
 							}
@@ -1414,6 +1416,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				val result = attempt.outcome.get() ?: return null
 				return result.fold(
 					onSuccess = { roomId ->
+						synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+							directChatAttempts.remove(key)
+						}
 						if (isCurrent()) {
 							createdRoomId = roomId
 							roomId
@@ -2001,6 +2006,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					room = client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
 						?: return@synchronized false
 					invokeUnit(room, "leave", emptyArray(), emptyArray())
+					directChatAttempts.entries.removeIf { it.value.outcome.get()?.getOrNull() == roomId }
 					isCurrent()
 				} catch (e: InterruptedException) {
 					Thread.currentThread().interrupt()

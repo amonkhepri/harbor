@@ -104,6 +104,12 @@ class MatrixExplicitJoinTest {
 		assertTrue(params.visibility is org.matrix.rustcomponents.sdk.RoomVisibility.Private)
 		assertEquals("!created:example.org", direct.start())
 		assertEquals(2, FakeMatrixSdkState.createRoomCalls)
+
+		FakeMatrixSdkState.roomIdToReturnOnCreate = "!created2:example.org"
+		val direct2 = client.prepareDirectChat("@bob:example.org")!!
+		val roomId2 = direct2.start()
+		assertEquals("!created2:example.org", roomId2)
+		assertEquals(3, FakeMatrixSdkState.createRoomCalls)
 	}
 
 	@Test fun `invalid user IDs do not call SDK and queued direct chat cannot cross sessions`() {
@@ -174,8 +180,32 @@ class MatrixExplicitJoinTest {
 			val retryResult = retryDirect.start()
 			assertEquals("!delayed:example.org", retryResult)
 			assertEquals(1, FakeMatrixSdkState.createRoomCalls)
+
+			// Consumed attempt is evicted so subsequent chat creations dispatch a fresh call
+			FakeMatrixSdkState.onCreateRoomContinuation = null
+			FakeMatrixSdkState.roomIdToReturnOnCreate = "!fresh:example.org"
+			val freshDirect = shortTimeoutClient.prepareDirectChat("@bob:example.org")!!
+			val freshResult = freshDirect.start()
+			assertEquals("!fresh:example.org", freshResult)
+			assertEquals(2, FakeMatrixSdkState.createRoomCalls)
 		} finally {
 			shortTimeoutClient.close()
 		}
+	}
+
+	@Test fun `leaving room evicts direct chat attempts and allows fresh chat`() {
+		login()
+		val direct = client.prepareDirectChat("@bob:example.org")!!
+		val roomId = direct.start()
+		assertEquals("!created:example.org", roomId)
+		assertEquals(1, FakeMatrixSdkState.createRoomCalls)
+
+		val leave = client.prepareLeave(roomId!!)!!
+		assertTrue(leave.leave())
+
+		FakeMatrixSdkState.roomIdToReturnOnCreate = "!fresh2:example.org"
+		val nextDirect = client.prepareDirectChat("@bob:example.org")!!
+		assertEquals("!fresh2:example.org", nextDirect.start())
+		assertEquals(2, FakeMatrixSdkState.createRoomCalls)
 	}
 }
