@@ -18,6 +18,22 @@ import java.util.TimeZone
 class ConnectorConversationMessageListStateTest {
 
 	@Test
+	fun unreadDividerAnchorsToInitialMessagesAcrossRefreshes() {
+		val messages = listOf(messageItem("1"), messageItem("2"), messageItem("3"))
+		assertNull(unreadAnchor(messages, 0))
+		assertEquals(messages[1].stableId, unreadAnchor(messages, 2))
+		assertEquals(messages[0].stableId, unreadAnchor(messages, 20))
+		val anchor = unreadAnchor(messages, 2)
+		val refreshed = listOf(messageItem("older")) + messages + messageItem("new")
+		val rows = refreshed.toTimelineRows(unreadAnchorId = anchor)
+		val divider = rows.indexOf(ConnectorConversationRow.NewMessages)
+		assertEquals(1, rows.count { it == ConnectorConversationRow.NewMessages })
+		assertEquals(ConnectorConversationRow.Message(messages[1]), rows[divider + 1])
+		assertFalse(messages.toTimelineRows(unreadAnchorId = unreadAnchor(messages, 0))
+			.contains(ConnectorConversationRow.NewMessages))
+	}
+
+	@Test
 	fun testTransientFailuresKeepPreviousMessages() {
 		val previousState = ConnectorConversationMessageListState(
 			messages = listOf(messageItem("1")),

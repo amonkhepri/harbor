@@ -39,7 +39,7 @@ internal class ConnectorConversationAdapter(
 
 	override fun getItemViewType(position: Int): Int = when (getItem(position)) {
 		is ConnectorConversationRow.Message -> VIEW_TYPE_MESSAGE
-		is ConnectorConversationRow.DaySeparator -> VIEW_TYPE_DAY_SEPARATOR
+		is ConnectorConversationRow.DaySeparator, ConnectorConversationRow.NewMessages -> VIEW_TYPE_DAY_SEPARATOR
 	}
 
 	override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
@@ -74,6 +74,8 @@ internal class ConnectorConversationAdapter(
 			}
 			is ConnectorConversationRow.DaySeparator ->
 				(holder as DaySeparatorViewHolder).bind(row.dayStartMillis)
+			ConnectorConversationRow.NewMessages ->
+				(holder as DaySeparatorViewHolder).bindNewMessages()
 		}
 	}
 
@@ -87,6 +89,10 @@ internal class ConnectorConversationAdapter(
 
 		init {
 			ViewCompat.setAccessibilityHeading(label, true)
+		}
+
+		fun bindNewMessages() {
+			label.setText(R.string.connector_new_messages)
 		}
 
 		fun bind(dayStartMillis: Long) {

@@ -290,6 +290,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val DEFAULT_IMAGE_FILE_EXTENSION = "jpg"
 		private const val STATE_PENDING_IMAGE = "pendingImage"
 		private const val STATE_FIND_VISIBLE = "findVisible"
+		private const val STATE_UNREAD_CAPTURED = "unreadCaptured"
+		private const val STATE_UNREAD_ANCHOR = "unreadAnchor"
 		private const val STATE_REPLY_TO_ID = "replyToId"
 		private const val STATE_REPLY_PREVIEW = "replyPreview"
 
@@ -429,6 +431,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var readMarker: ConnectorReadMarker? = null
 	private var thumbnailManager: ConnectorThumbnailManager? = null
 	private val readStateLock = Any()
+	@Volatile private var unreadCaptured = false
+	@Volatile private var unreadAnchorId: String? = null
 	private val unreadOwner = ConnectorConversationLoadOwner()
 	private val leaveOwner = ConnectorConversationLoadOwner()
 	private var leavePending = false
@@ -499,6 +503,8 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		val sourceId = intent.getStringExtra(SOURCE_ID)
 		threadId = intent.getStringExtra(THREAD_ID) ?: ""
+		unreadCaptured = state?.getBoolean(STATE_UNREAD_CAPTURED) == true
+		unreadAnchorId = state?.getString(STATE_UNREAD_ANCHOR)
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
 		imageUpload.restore(state?.getString(STATE_PENDING_IMAGE))
 		connector = connectorRegistry.connectors.firstOrNull { it.source.id == sourceId }
@@ -673,6 +679,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		val newThreadId = newIntent.getStringExtra(THREAD_ID) ?: ""
 		val newSourceId = newIntent.getStringExtra(SOURCE_ID)
 		if (newSourceId != connector?.source?.id || newThreadId != threadId) {
+			loadOwner.invalidate()
+			synchronized(readStateLock) {
+				unreadCaptured = false
+				unreadAnchorId = null
+			}
 			threadId = newThreadId
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
 			textSender = connector as? ConnectorTextSender
@@ -694,7 +705,6 @@ class ConnectorConversationActivity : BriarActivity() {
 				getString(R.string.connector_conversation_title, sourceName),
 			)
 			supportActionBar?.title = title
-			loadOwner.invalidate()
 			retryOwner.invalidate()
 			loadMessages(isInitialOpen = true)
 		}
@@ -712,6 +722,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		outState.putParcelable(STATE_LAYOUT_MANAGER, stateToSave)
 		outState.putString(STATE_PENDING_IMAGE, imageUpload.pendingImage)
 		outState.putBoolean(STATE_FIND_VISIBLE, findBar.visibility == View.VISIBLE)
+		outState.putBoolean(STATE_UNREAD_CAPTURED, unreadCaptured)
+		outState.putString(STATE_UNREAD_ANCHOR, unreadAnchorId)
 		replyTarget?.let {
 			outState.putString(STATE_REPLY_TO_ID, it.messageId)
 			outState.putString(STATE_REPLY_PREVIEW, it.preview)
@@ -1008,6 +1020,7 @@ class ConnectorConversationActivity : BriarActivity() {
 						val state = ConnectorConversationMessageListState(
 							ConnectorConversationMessageItem.fromMessages(result.messages),
 						)
+						captureUnreadAnchor(activeConnector, loadGeneration, state.messages)
 						val topic = try {
 							activeConnector.getThreadTopic(threadId)
 						} catch (e: RuntimeException) {
@@ -1057,6 +1070,26 @@ class ConnectorConversationActivity : BriarActivity() {
 					LOAD_FAILED,
 				)
 			}
+		}
+	}
+
+	private fun captureUnreadAnchor(
+		activeConnector: org.briarproject.briar.api.connector.ReadOnlyConnector,
+		generation: Long,
+		messages: List<ConnectorConversationMessageItem>,
+	) {
+		synchronized(readStateLock) {
+			if (unreadCaptured || !loadOwner.owns(generation)) return
+			val count = if (activeConnector.source.id == ConnectorSources.MATRIX_ID) {
+				try {
+					activeConnector.getRecentThreads(Int.MAX_VALUE)
+						.firstOrNull { it.threadId == threadId }?.unreadCount
+				} catch (e: RuntimeException) {
+					null
+				}
+			} else null
+			unreadAnchorId = unreadAnchor(messages, count)
+			unreadCaptured = true
 		}
 	}
 
@@ -1386,7 +1419,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun submitMessageState(state: ConnectorConversationMessageListState) {
 		list.setEmptyText(state.emptyText)
-		val rows = state.messages.toTimelineRows()
+		val rows = state.messages.toTimelineRows(unreadAnchorId = unreadAnchorId)
 		adapter.submitList(rows) {
 			if (!state.isLoading) list.showData()
 			val savedLayoutManagerState = layoutManagerState
@@ -1455,7 +1488,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun scrollToSelectedMatch() {
 		// Adapter positions include day separators, so map through the same row list.
-		val index = searchState.selectedRowIndex(messageState.messages.toTimelineRows())
+		val index = searchState.selectedRowIndex(messageState.messages.toTimelineRows(unreadAnchorId = unreadAnchorId))
 		if (index >= 0) list.scrollToPosition(index)
 	}
 

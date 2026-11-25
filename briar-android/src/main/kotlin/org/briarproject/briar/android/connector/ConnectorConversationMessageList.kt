@@ -216,6 +216,10 @@ internal sealed interface ConnectorConversationRow {
 		override val rowId: String get() = item.stableId
 	}
 
+	data object NewMessages : ConnectorConversationRow {
+		override val rowId: String get() = "new-messages"
+	}
+
 	/** [dayStartMillis] is local midnight, so the id stays stable when older same-day history is prepended. */
 	data class DaySeparator(val dayStartMillis: Long) : ConnectorConversationRow {
 		override val rowId: String get() = "day:$dayStartMillis"
@@ -228,6 +232,7 @@ internal sealed interface ConnectorConversationRow {
  */
 internal fun List<ConnectorConversationMessageItem>.toTimelineRows(
 	timeZone: TimeZone = TimeZone.getDefault(),
+	unreadAnchorId: String? = null,
 ): List<ConnectorConversationRow> {
 	if (isEmpty()) return emptyList()
 	val rows = ArrayList<ConnectorConversationRow>(size + 1)
@@ -241,6 +246,7 @@ internal fun List<ConnectorConversationMessageItem>.toTimelineRows(
 				currentDayStart = dayStart
 			}
 		}
+		if (item.stableId == unreadAnchorId) rows += ConnectorConversationRow.NewMessages
 		rows += ConnectorConversationRow.Message(item)
 	}
 	return rows
@@ -254,3 +260,7 @@ private fun Calendar.startOfDay(millis: Long): Long {
 	set(Calendar.MILLISECOND, 0)
 	return timeInMillis
 }
+
+internal fun unreadAnchor(messages: List<ConnectorConversationMessageItem>, count: Int?): String? =
+	if (count == null || count <= 0 || messages.isEmpty()) null
+	else messages[(messages.size - count).coerceAtLeast(0)].stableId
