@@ -48,12 +48,30 @@
 
 	</LinearLayout>
 
-	<org.briarproject.briar.android.view.BriarRecyclerView
-		android:id="@+id/connectorConversationList"
+	<FrameLayout
 		android:layout_width="match_parent"
 		android:layout_height="0dp"
-		android:layout_weight="1"
-		app:scrollToEnd="false" />
+		android:layout_weight="1">
+
+		<org.briarproject.briar.android.view.BriarRecyclerView
+			android:id="@+id/connectorConversationList"
+			android:layout_width="match_parent"
+			android:layout_height="match_parent"
+			app:scrollToEnd="false" />
+
+		<com.google.android.material.floatingactionbutton.FloatingActionButton
+			android:id="@+id/connectorConversationJumpToLatest"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:layout_gravity="bottom|end"
+			android:layout_margin="16dp"
+			android:contentDescription="@string/connector_conversation_jump_to_latest"
+			android:visibility="gone"
+			app:fabSize="mini"
+			app:srcCompat="@drawable/chevron_down_white"
+			app:useCompatPadding="true" />
+
+	</FrameLayout>
 
 	<TextView
 		android:id="@+id/connectorConversationTypingIndicator"

@@ -28,6 +28,7 @@ import androidx.core.content.FileProvider
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.snackbar.Snackbar
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.R
@@ -93,6 +94,11 @@ internal fun layoutManagerStateToSave(
 	pendingRestoreState: Parcelable?,
 	currentLayoutManagerState: Parcelable?,
 ): Parcelable? = pendingRestoreState ?: currentLayoutManagerState
+
+internal fun shouldShowJumpToLatest(lastVisibleItemPosition: Int, itemCount: Int): Boolean {
+	if (itemCount <= 0 || lastVisibleItemPosition < 0) return false
+	return lastVisibleItemPosition < itemCount - 1
+}
 
 internal class ConnectorConversationLoadOwner {
 	private val generation = AtomicLong()
@@ -415,6 +421,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	lateinit var ioExecutor: Executor
 
 	private lateinit var list: BriarRecyclerView
+	private lateinit var jumpToLatestButton: View
 	private lateinit var layoutManager: LinearLayoutManager
 	private var layoutManagerState: Parcelable? = null
 	private var connector: ReadOnlyConnector? = null
@@ -432,7 +439,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var thumbnailManager: ConnectorThumbnailManager? = null
 	private val readStateLock = Any()
 	private val unreadAnchorLock = Any()
+
 	@Volatile private var unreadCaptured = false
+
 	@Volatile private var unreadAnchorId: String? = null
 	private val unreadOwner = ConnectorConversationLoadOwner()
 	private val leaveOwner = ConnectorConversationLoadOwner()
@@ -544,6 +553,20 @@ class ConnectorConversationActivity : BriarActivity() {
 		list.setLayoutManager(layoutManager)
 		list.setAdapter(adapter)
 		list.findViewById<View>(R.id.emptyAction)?.setOnClickListener { retryRefresh() }
+		jumpToLatestButton = findViewById(R.id.connectorConversationJumpToLatest)
+		jumpToLatestButton.setOnClickListener {
+			val lastIndex = adapter.itemCount - 1
+			if (lastIndex >= 0) {
+				list.scrollToPosition(lastIndex)
+				jumpToLatestButton.visibility = View.GONE
+			}
+		}
+		list.recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+			override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+				super.onScrolled(recyclerView, dx, dy)
+				updateJumpToLatestVisibility()
+			}
+		})
 		typingIndicator = findViewById(R.id.connectorConversationTypingIndicator)
 
 		findBar = findViewById(R.id.connectorConversationFindBar)
@@ -1088,7 +1111,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			} catch (e: RuntimeException) {
 				null
 			}
-		} else null
+		} else {
+			null
+		}
 		synchronized(unreadAnchorLock) {
 			if (unreadCaptured || !loadOwner.owns(generation)) return
 			unreadAnchorId = unreadAnchor(messages, count)
@@ -1420,6 +1445,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private fun updateJumpToLatestVisibility() {
+		if (!::jumpToLatestButton.isInitialized) return
+		val lastVisible = layoutManager.findLastVisibleItemPosition()
+		val show = shouldShowJumpToLatest(lastVisible, adapter.itemCount)
+		jumpToLatestButton.visibility = if (show) View.VISIBLE else View.GONE
+	}
+
 	private fun submitMessageState(state: ConnectorConversationMessageListState) {
 		list.setEmptyText(state.emptyText)
 		val rows = state.messages.toTimelineRows(unreadAnchorId = unreadAnchorId)
@@ -1434,6 +1466,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			} else if (!list.recyclerView.canScrollVertically(1)) {
 				list.scrollToPosition(rows.lastIndex)
 			}
+			updateJumpToLatestVisibility()
+			list.recyclerView.post { updateJumpToLatestVisibility() }
 		}
 		if (state.isLoading && state.messages.isEmpty()) list.showProgressBar()
 		state.visibleStatusText?.takeIf {
@@ -1491,7 +1525,9 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun scrollToSelectedMatch() {
 		// Adapter positions include day separators, so map through the same row list.
-		val index = searchState.selectedRowIndex(messageState.messages.toTimelineRows(unreadAnchorId = unreadAnchorId))
+		val index = searchState.selectedRowIndex(
+			messageState.messages.toTimelineRows(unreadAnchorId = unreadAnchorId),
+		)
 		if (index >= 0) list.scrollToPosition(index)
 	}
 
