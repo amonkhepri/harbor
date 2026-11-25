@@ -9,6 +9,9 @@ interface ReadOnlyConnector {
 
 	fun getRecentThreads(limit: Int): List<ConnectorThread>
 
+	/** Unread count for one thread, or null when unavailable. */
+	fun getThreadUnreadCount(threadId: String): Int? = null
+
 	/** Optional metadata lookup without loading other threads' timelines. */
 	fun getThreadTopic(threadId: String): String? = null
 

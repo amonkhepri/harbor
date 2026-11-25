@@ -127,6 +127,12 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		null
 	}
 
+	override fun getThreadUnreadCount(threadId: String): Int? = if (isAuthorized()) {
+		roomSnapshotClient.getRoomUnreadCount(threadId)
+	} else {
+		null
+	}
+
 	override fun getThreadEncryption(threadId: String): Boolean? = if (isAuthorized()) {
 		roomSnapshotClient.getRoomEncryption(threadId)
 	} else {

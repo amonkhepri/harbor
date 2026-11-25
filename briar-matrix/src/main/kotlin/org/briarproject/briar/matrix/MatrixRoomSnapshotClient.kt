@@ -35,6 +35,9 @@ interface MatrixRoomSnapshotClient {
 	 */
 	fun getInvitedRooms(limit: Int): List<MatrixRoomSnapshot> = emptyList()
 
+	/** Reads only the requested room's unread count. */
+	fun getRoomUnreadCount(roomId: String): Int? = null
+
 	/** Reads only the requested room's topic; null if unavailable or no session is retained. */
 	fun getRoomTopic(roomId: String): String? = null
 

@@ -431,6 +431,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var readMarker: ConnectorReadMarker? = null
 	private var thumbnailManager: ConnectorThumbnailManager? = null
 	private val readStateLock = Any()
+	private val unreadAnchorLock = Any()
 	@Volatile private var unreadCaptured = false
 	@Volatile private var unreadAnchorId: String? = null
 	private val unreadOwner = ConnectorConversationLoadOwner()
@@ -679,8 +680,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		val newThreadId = newIntent.getStringExtra(THREAD_ID) ?: ""
 		val newSourceId = newIntent.getStringExtra(SOURCE_ID)
 		if (newSourceId != connector?.source?.id || newThreadId != threadId) {
-			loadOwner.invalidate()
-			synchronized(readStateLock) {
+			synchronized(unreadAnchorLock) {
+				loadOwner.invalidate()
 				unreadCaptured = false
 				unreadAnchorId = null
 			}
@@ -940,7 +941,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		typing?.stop()
 		leaveOwner.invalidate()
 		unreadOwner.invalidate()
-		loadOwner.invalidate()
+		synchronized(unreadAnchorLock) { loadOwner.invalidate() }
 		retryOwner.invalidate()
 		inFlightRetryIds.clear()
 		thumbnailManager?.clear()
@@ -962,9 +963,10 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun loadMessages(showLoading: Boolean = true, isInitialOpen: Boolean = false) {
 		automaticRefreshRunning = !showLoading
-		val loadGeneration = loadOwner.begin()
+		val loadGeneration = synchronized(unreadAnchorLock) { loadOwner.begin() }
 		val activeConnector = connector
-		if (activeConnector == null || !hasValidThreadId(threadId)) {
+		val roomId = threadId
+		if (activeConnector == null || !hasValidThreadId(roomId)) {
 			if (isInitialOpen && isNotificationIntent(intent)) {
 				fallbackToInbox()
 				return
@@ -1020,7 +1022,7 @@ class ConnectorConversationActivity : BriarActivity() {
 						val state = ConnectorConversationMessageListState(
 							ConnectorConversationMessageItem.fromMessages(result.messages),
 						)
-						captureUnreadAnchor(activeConnector, loadGeneration, state.messages)
+						captureUnreadAnchor(activeConnector, loadGeneration, roomId, state.messages)
 						val topic = try {
 							activeConnector.getThreadTopic(threadId)
 						} catch (e: RuntimeException) {
@@ -1076,18 +1078,19 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun captureUnreadAnchor(
 		activeConnector: org.briarproject.briar.api.connector.ReadOnlyConnector,
 		generation: Long,
+		roomId: String,
 		messages: List<ConnectorConversationMessageItem>,
 	) {
-		synchronized(readStateLock) {
+		if (unreadCaptured || !loadOwner.owns(generation)) return
+		val count = if (activeConnector.source.id == ConnectorSources.MATRIX_ID) {
+			try {
+				activeConnector.getThreadUnreadCount(roomId)
+			} catch (e: RuntimeException) {
+				null
+			}
+		} else null
+		synchronized(unreadAnchorLock) {
 			if (unreadCaptured || !loadOwner.owns(generation)) return
-			val count = if (activeConnector.source.id == ConnectorSources.MATRIX_ID) {
-				try {
-					activeConnector.getRecentThreads(Int.MAX_VALUE)
-						.firstOrNull { it.threadId == threadId }?.unreadCount
-				} catch (e: RuntimeException) {
-					null
-				}
-			} else null
 			unreadAnchorId = unreadAnchor(messages, count)
 			unreadCaptured = true
 		}

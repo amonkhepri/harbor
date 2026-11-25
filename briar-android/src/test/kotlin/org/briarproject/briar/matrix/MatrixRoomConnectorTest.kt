@@ -24,6 +24,26 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicLong
 
 class MatrixRoomConnectorTest {
+	@Test
+	fun unreadCountUsesOnlyTheRequestedRoomAndRequiresAuthorization() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.CREDENTIAL_ENTRY)
+		var requestedRoom: String? = null
+		val rooms = object : MatrixRoomSnapshotClient {
+			override fun getJoinedRooms(limit: Int): List<MatrixRoomSnapshot> =
+				error("Unread lookup must not list rooms")
+			override fun getRoomUnreadCount(roomId: String): Int {
+				requestedRoom = roomId
+				return 3
+			}
+		}
+		val connector = connector(authSession = auth, roomSnapshotClient = rooms)
+		assertNull(connector.getThreadUnreadCount("room"))
+		assertNull(requestedRoom)
+		auth.state = MatrixAuthState.READY
+		assertEquals(3, connector.getThreadUnreadCount("room"))
+		assertEquals("room", requestedRoom)
+	}
+
 	@Test fun typingRequiresAuthorizationAndFencesQueuedStarts() {
 		val auth = FakeMatrixAuthSession(MatrixAuthState.CREDENTIAL_ENTRY)
 		var preparations = 0
