@@ -1,6 +1,8 @@
 package org.briarproject.briar.matrix
 
+import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.NONE
+import org.briarproject.briar.api.matrix.MatrixAuthState
 import org.briarproject.briar.api.matrix.MatrixHomeserverDiscoveryClient
 import org.briarproject.briar.api.matrix.MatrixHomeserverDiscoveryClient.DiscoveryResult
 import org.junit.After
@@ -10,6 +12,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.matrix.rustcomponents.sdk.ClientException
 import org.matrix.rustcomponents.sdk.FakeMatrixSdkState
 
 class MatrixExplicitJoinTest {
@@ -124,5 +127,29 @@ class MatrixExplicitJoinTest {
 		assertEquals(0, FakeMatrixSdkState.createRoomCalls)
 		assertNotNull(client.prepareDirectChat("@bob:example.org")!!.start())
 		assertEquals(1, FakeMatrixSdkState.createRoomCalls)
+	}
+
+	@Test fun `direct chat handles expired session on createRoom failure`() {
+		val discovery = object : MatrixHomeserverDiscoveryClient {
+			override fun discover(serverName: String) =
+				DiscoveryResult.Resolved("https://matrix.example.org")
+		}
+		val session = MatrixAuthSessionImpl(discovery, client)
+		session.start()
+		session.submitHomeserver("example.org")
+		session.submitCredentials("alice", "password")
+		assertEquals(MatrixAuthState.READY, session.getSnapshot().authState)
+
+		val direct = session.prepareDirectChat("@bob:example.org")!!
+		FakeMatrixSdkState.createRoomError =
+			ClientException.Generic("M_UNKNOWN_TOKEN", "session expired")
+		assertNull(direct())
+		assertEquals(1, FakeMatrixSdkState.createRoomCalls)
+		assertEquals(MatrixAuthState.RECOVERABLE_ERROR, session.getSnapshot().authState)
+		assertEquals(
+			MatrixAuthSession.RecoverableErrorDetail.SESSION_EXPIRED,
+			session.getSnapshot().errorDetail,
+		)
+		assertNull(session.prepareDirectChat("@bob:example.org"))
 	}
 }

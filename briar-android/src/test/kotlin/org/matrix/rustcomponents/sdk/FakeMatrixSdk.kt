@@ -873,6 +873,8 @@ class Client internal constructor(
 	suspend fun createRoom(parameters: CreateRoomParameters): String {
 		FakeMatrixSdkState.createRoomCalls++
 		FakeMatrixSdkState.lastCreateRoomParameters = parameters
+		val error = FakeMatrixSdkState.createRoomError
+		if (error != null) throw error
 		if (FakeMatrixSdkState.createRoomFails) {
 			throw ClientException.Generic(
 				"denied",
@@ -1374,6 +1376,7 @@ object FakeMatrixSdkState {
 	var createRoomCalls = 0
 	var lastCreateRoomParameters: CreateRoomParameters? = null
 	var createRoomFails = false
+	var createRoomError: Exception? = null
 	var roomIdToReturnOnCreate: String? = "!created:example.org"
 	var leaveCalls = 0
 	var leaveFails = false
@@ -1581,6 +1584,7 @@ object FakeMatrixSdkState {
 		createRoomCalls = 0
 		lastCreateRoomParameters = null
 		createRoomFails = false
+		createRoomError = null
 		roomIdToReturnOnCreate = "!created:example.org"
 		leaveCalls = 0
 		leaveFails = false

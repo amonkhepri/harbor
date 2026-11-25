@@ -734,7 +734,7 @@ class MatrixSetupViewModelTest {
 		model.start()
 		bgQueue.runNext()
 
-		model.joinRoom("@bob:example.org")
+		model.joinRoom("  @bob:example.org  ")
 		bgQueue.runNext()
 
 		assertEquals(1, session.directChats)
@@ -757,11 +757,13 @@ class MatrixSetupViewModelTest {
 		model.joinRoom("@invalid")
 		assertTrue(model.state.value!!.actionFailed)
 		assertNull(model.state.value!!.openedRoomId)
+		assertFalse(model.state.value!!.roomJoined)
 
 		session.directChatRoomId = null
 		model.joinRoom("@bob:example.org")
 		bgQueue.runNext()
 		assertTrue(model.state.value!!.actionFailed)
 		assertNull(model.state.value!!.openedRoomId)
+		assertFalse(model.state.value!!.roomJoined)
 	}
 }
