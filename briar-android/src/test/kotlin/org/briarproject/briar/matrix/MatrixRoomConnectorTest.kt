@@ -227,20 +227,28 @@ class MatrixRoomConnectorTest {
 	}
 
 	@Test
-	fun `member counts follow room snapshots`() {
-		val rooms = listOf(
+	fun `member counts follow room snapshots and disappear without authorization`() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
+		val joined = listOf(
 			MatrixRoomSnapshot("!a", "Alpha", memberCount = 7),
 			MatrixRoomSnapshot("!b", "Beta", memberCount = 0),
 			MatrixRoomSnapshot("!c", "Gamma"),
 		)
+		val invited = listOf(MatrixRoomSnapshot("!d", "Delta", isInvited = true, memberCount = 4))
 		val connector = connector(
-			roomSnapshotClient = FakeRoomSnapshotClient(rooms),
-			authSession = FakeMatrixAuthSession(MatrixAuthState.READY),
+			roomSnapshotClient = FakeRoomSnapshotClient(joined, invited),
+			authSession = auth,
 		)
 		val threads = connector.getRecentThreads(10)
-		for (room in rooms) {
+		for (room in joined + invited) {
 			assertEquals(room.memberCount, threads.first { it.threadId == room.roomId }.memberCount)
+			assertEquals(room.memberCount, connector.getThreadMemberCount(room.roomId))
 		}
+		assertNull(connector.getThreadMemberCount("!missing"))
+		auth.expireSession()
+		assertNull(connector.getThreadMemberCount("!a"))
+		auth.state = MatrixAuthState.CREDENTIAL_ENTRY
+		assertNull(connector.getThreadMemberCount("!a"))
 	}
 
 	@Test
@@ -1103,6 +1111,9 @@ class MatrixRoomConnectorTest {
 
 		override fun getRoomEncryption(roomId: String): Boolean? =
 			(snapshots + invitedSnapshots).firstOrNull { it.roomId == roomId }?.isEncrypted
+
+		override fun getRoomMemberCount(roomId: String): Int? =
+			(snapshots + invitedSnapshots).firstOrNull { it.roomId == roomId }?.memberCount
 
 		var lastRequestedLimit: Int? = null
 			private set

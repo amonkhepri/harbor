@@ -1083,8 +1083,8 @@
 	<string name="connector_decline_invitation_failed">Could not decline invitation. Tap the invitation to retry.</string>
 	<string name="connector_new_messages">New messages</string>
 	<string name="connector_conversation_jump_to_latest">Jump to latest</string>
-    <plurals name="connector_conversation_members">
-        <item quantity="one">%d member</item>
-        <item quantity="other">%d members</item>
-    </plurals>
+	<plurals name="connector_conversation_members">
+		<item quantity="one">%d member</item>
+		<item quantity="other">%d members</item>
+	</plurals>
 </resources>

@@ -93,7 +93,11 @@ enum class ReceiptType { READ, READ_PRIVATE, FULLY_READ }
 
 data class Receipt(val timestamp: ULong = 0uL)
 
-class RoomInfo(val numUnreadMessages: ULong = 0uL, val isMarkedUnread: Boolean = false) {
+class RoomInfo(
+	val numUnreadMessages: ULong = 0uL,
+	val isMarkedUnread: Boolean = false,
+	val joinedMembersCount: ULong = 0uL,
+) {
 	fun destroy() {
 		FakeMatrixSdkState.roomInfoDestroyCount++
 	}
@@ -109,6 +113,7 @@ class Room(
 	private val roomTopic: String? = null,
 	private val direct: Boolean? = null,
 	private val roomEncryptionState: EncryptionState? = null,
+	private val joinedMembersCount: ULong? = null,
 ) {
 	fun id(): String = roomId
 	fun displayName(): String? = roomDisplayName
@@ -122,8 +127,14 @@ class Room(
 	suspend fun roomInfo(): RoomInfo {
 		FakeMatrixSdkState.roomInfoCallCount++
 		FakeMatrixSdkState.roomInfoFailureToThrow?.let { throw it }
-		val count = unreadMessagesCount ?: throw ClientException.Generic("no roomInfo", "no roomInfo")
-		return RoomInfo(count, FakeMatrixSdkState.markedUnreadRooms[roomId] == true)
+		if (unreadMessagesCount == null && joinedMembersCount == null) {
+			throw ClientException.Generic("no roomInfo", "no roomInfo")
+		}
+		return RoomInfo(
+			unreadMessagesCount ?: 0uL,
+			FakeMatrixSdkState.markedUnreadRooms[roomId] == true,
+			joinedMembersCount ?: 0uL,
+		)
 	}
 
 	suspend fun timeline(): Timeline {
@@ -918,6 +929,7 @@ class Client internal constructor(
 				fake.topic,
 				fake.isDirect,
 				fake.encryptionState,
+				fake.joinedMembersCount,
 			)
 		}
 	} as List<Room>
@@ -934,6 +946,7 @@ class Client internal constructor(
 				fake.topic,
 				fake.isDirect,
 				fake.encryptionState,
+				fake.joinedMembersCount,
 			)
 		}
 
@@ -1141,6 +1154,7 @@ data class FakeRoomSpec(
 	val topic: String? = null,
 	val isDirect: Boolean? = null,
 	val encryptionState: EncryptionState? = null,
+	val joinedMembersCount: ULong? = null,
 )
 
 /** Test-only malformed runtime handle returned through `Client.rooms()`'s erased list type. */
