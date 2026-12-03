@@ -22,6 +22,7 @@ import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.PENDING
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.SENT
 import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
@@ -51,8 +52,14 @@ class ConnectorConversationAdapterTest {
 		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
 		val text = view.findViewById<TextView>(R.id.connectorMessageText)
 		val item = ConnectorConversationMessageItem(
-			ConnectorSources.MATRIX, "room", "event", 1000L, false, "hello",
-			ConnectorMessageType.TEXT, isHighlighted = true,
+			ConnectorSources.MATRIX,
+			"room",
+			"event",
+			1000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+			isHighlighted = true,
 		)
 		holder.bind(item)
 		assertEquals("Mentioned you: hello", text.contentDescription.toString())
@@ -61,6 +68,42 @@ class ConnectorConversationAdapterTest {
 				android.graphics.Color.TRANSPARENT,
 		)
 		holder.bind(item.copy(isOutgoing = true))
+		assertNull(text.contentDescription)
+		assertEquals(
+			android.graphics.Color.TRANSPARENT,
+			(view.background as android.graphics.drawable.ColorDrawable).color,
+		)
+	}
+
+	@Test
+	fun mentionMappingAndRebindingPreserveIncomingAndDeletedStates() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val text = view.findViewById<TextView>(R.id.connectorMessageText)
+		val message = ConnectorMessage(
+			source = ConnectorSources.MATRIX,
+			threadId = "room",
+			messageId = "event",
+			dateSeconds = 1000,
+			isOutgoing = false,
+			text = "hello",
+			sourceMessageOrder = 1L,
+			type = ConnectorMessageType.TEXT,
+			isHighlighted = true,
+		)
+		val item = ConnectorConversationMessageItem.from(message)
+		assertTrue(item.isHighlighted)
+		holder.bind(item)
+		assertEquals("Mentioned you: hello", text.contentDescription.toString())
+		holder.bind(item.copy(isHighlighted = false))
+		assertNull(text.contentDescription)
+		assertEquals(
+			android.graphics.Color.TRANSPARENT,
+			(view.background as android.graphics.drawable.ColorDrawable).color,
+		)
+		holder.bind(item)
+		holder.bind(item.copy(type = ConnectorMessageType.DELETED))
 		assertNull(text.contentDescription)
 		assertEquals(
 			android.graphics.Color.TRANSPARENT,

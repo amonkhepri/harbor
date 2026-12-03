@@ -1440,11 +1440,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
-	private fun createDirectRoomReflective(
-		client: Any,
-		userId: String,
-		attempt: DirectChatAttempt,
-	) {
+	private fun createDirectRoomReflective(client: Any, userId: String, attempt: DirectChatAttempt) {
 		val createRoomParamsClass = Class.forName(CREATE_ROOM_PARAMETERS_CLASS_NAME)
 		val privateVisibility = try {
 			val privateClass = Class.forName(ROOM_VISIBILITY_PRIVATE_CLASS_NAME)
@@ -3177,17 +3173,21 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			}
 			val attachment = readAttachmentMetadata(messageType)
 			val isEmote = typeName == "Emote"
+			// sdk-android:26.08.05 has no EventTimelineItem highlight flag. Compare its
+			// structured mentions with the authenticated user ID (never display-name text).
+			val isOutgoing = eventClass.getMethod("isOwn").invoke(event) as Boolean
 			val mentions = message.javaClass.getMethod("getMentions").invoke(message)
 			val mentionedUsers = mentions?.javaClass?.getMethod("getUserIds")
 				?.invoke(mentions) as? List<*>
-			val isHighlighted = !currentUserId.isNullOrBlank() &&
+			val isHighlighted = !isOutgoing &&
+				!currentUserId.isNullOrBlank() &&
 				mentionedUsers?.contains(currentUserId) == true
 			MatrixMessageSnapshot(
 				eventId = identifier.javaClass.getMethod("getEventId").invoke(identifier) as String,
 				senderId = eventClass.getMethod("getSender").invoke(event) as String,
 				bodyText = message.javaClass.getMethod("getBody").invoke(message) as String,
 				originServerTimestampSeconds = (timestampMillis.toULong() / 1_000uL).toLong(),
-				isOutgoing = eventClass.getMethod("isOwn").invoke(event) as Boolean,
+				isOutgoing = isOutgoing,
 				type = when (typeName) {
 					"Image" -> ConnectorMessageType.PHOTO
 					"Video", "Audio", "File", "Gallery" -> ConnectorMessageType.FILE
