@@ -358,8 +358,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			imageSender: ConnectorImageSender?,
 		): Boolean = imageSender != null && connectorEnabled && authorized && hasValidThreadId(threadId)
 
-		internal fun bindTopic(actionBar: ActionBar?, topic: String?, encryptionLabel: String? = null) {
-			actionBar?.subtitle = listOfNotNull(encryptionLabel, topicSubtitle(topic))
+		internal fun bindTopic(
+			actionBar: ActionBar?, topic: String?, encryptionLabel: String? = null,
+			memberLabel: String? = null,
+		) {
+			actionBar?.subtitle = listOfNotNull(encryptionLabel, memberLabel, topicSubtitle(topic))
 				.joinToString(" · ").ifEmpty { null }
 		}
 
@@ -1083,7 +1086,12 @@ class ConnectorConversationActivity : BriarActivity() {
 						} catch (e: RuntimeException) {
 							null
 						}
-						showMessages(loadGeneration, state, EMPTY, topic, isEncrypted)
+						val memberCount = try {
+							activeConnector.getThreadMemberCount(threadId)
+						} catch (e: RuntimeException) {
+							null
+						}
+						showMessages(loadGeneration, state, EMPTY, topic, isEncrypted, memberCount)
 						if (isInitialOpen || result.messages.isNotEmpty()) {
 							markThreadRead(loadGeneration)
 						}
@@ -1295,11 +1303,17 @@ class ConnectorConversationActivity : BriarActivity() {
 		availabilityState: ConnectorConversationAvailabilityState,
 		topic: String? = null,
 		isEncrypted: Boolean? = null,
+		memberCount: Int? = null,
 	) {
 		runOnUiThread {
 			try {
 				if (!loadOwner.owns(loadGeneration)) return@runOnUiThread
-				bindTopic(supportActionBar, topic, encryptionLabelRes(isEncrypted)?.let(::getString))
+				bindTopic(
+					supportActionBar, topic, encryptionLabelRes(isEncrypted)?.let(::getString),
+					memberCount?.takeIf { it > 0 }?.let {
+						resources.getQuantityString(R.plurals.connector_conversation_members, it, it)
+					},
+				)
 				automaticRefreshRunning = false
 				val next = if (availabilityState == EMPTY) {
 					messageState.reconcile(state.messages).copy(isLoading = false)

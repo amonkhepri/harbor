@@ -227,6 +227,23 @@ class MatrixRoomConnectorTest {
 	}
 
 	@Test
+	fun `member counts follow room snapshots`() {
+		val rooms = listOf(
+			MatrixRoomSnapshot("!a", "Alpha", memberCount = 7),
+			MatrixRoomSnapshot("!b", "Beta", memberCount = 0),
+			MatrixRoomSnapshot("!c", "Gamma"),
+		)
+		val connector = connector(
+			roomSnapshotClient = FakeRoomSnapshotClient(rooms),
+			authSession = FakeMatrixAuthSession(MatrixAuthState.READY),
+		)
+		val threads = connector.getRecentThreads(10)
+		for (room in rooms) {
+			assertEquals(room.memberCount, threads.first { it.threadId == room.roomId }.memberCount)
+		}
+	}
+
+	@Test
 	fun `getRecentThreads carries unread count from room snapshot`() {
 		val roomSnapshotClient = FakeRoomSnapshotClient(
 			listOf(

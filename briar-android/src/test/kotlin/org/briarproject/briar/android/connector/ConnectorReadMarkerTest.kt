@@ -487,6 +487,26 @@ class ConnectorReadMarkerTest {
 		assertEquals(null, bar.subtitle)
 	}
 
+	@Test fun refreshShowsPositiveMemberCount() {
+		var count: Int? = 3
+		val connector = object : FakeConnector() {
+			override fun getThreadMemberCount(threadId: String) = count
+		}
+		val activity = activity(connector)
+		val bar = requireNotNull(activity.supportActionBar)
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("3 members", bar.subtitle)
+		count = 0
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals(null, bar.subtitle)
+		count = null
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals(null, bar.subtitle)
+	}
+
 	@Test fun refreshRebindsTopicAndErrorsClearIt() {
 		var topic: String? = null
 		val connector = object : FakeConnector() {

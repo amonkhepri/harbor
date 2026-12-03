@@ -923,6 +923,37 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
+	@Synchronized
+	override fun getRoomMemberCount(roomId: String): Int? {
+		val client = loginClient ?: return null
+		var room: Any? = null
+		return try {
+			room = client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
+			if (room != null && readDirectFlag(room) == false) readMemberCount(room) else null
+		} catch (e: ReflectiveOperationException) {
+			null
+		} catch (e: LinkageError) {
+			null
+		} finally {
+			closeQuietly(room)
+		}
+	}
+
+	private fun readMemberCount(room: Any): Int? {
+		var info: Any? = null
+		return try {
+			info = invokeCloseableValue(room, "roomInfo", emptyArray(), emptyArray(), ::destroyQuietly)
+			val count = info.javaClass.getMethod("getJoinedMembersCount-s-VKNKU").invoke(info) as? Number
+			count?.toLong()?.takeIf { it >= 0 }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()
+		} catch (e: Exception) {
+			null
+		} catch (e: LinkageError) {
+			null
+		} finally {
+			destroyQuietly(info)
+		}
+	}
+
 	private fun toJoinedRoomSnapshot(room: Any): MatrixRoomSnapshot? = try {
 		val roomClass = room.javaClass
 		val isSpace = roomClass.getMethod("isSpace").invoke(room) as Boolean
@@ -943,6 +974,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				readTopic(room),
 				isDirect = readDirectFlag(room),
 				isEncrypted = readEncryptedFlag(room),
+				memberCount = readMemberCount(room),
 			)
 		}
 	} catch (e: InvocationTargetException) {
@@ -973,6 +1005,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				isInvited = true,
 				isDirect = readDirectFlag(room),
 				isEncrypted = readEncryptedFlag(room),
+				memberCount = readMemberCount(room),
 			)
 		}
 	} catch (e: InvocationTargetException) {
