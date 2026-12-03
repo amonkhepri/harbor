@@ -45,6 +45,30 @@ import org.robolectric.shadows.ShadowDialog
 class ConnectorConversationAdapterTest {
 
 	@Test
+	fun mentionHighlightIsClearedWhenRowIsReused() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val text = view.findViewById<TextView>(R.id.connectorMessageText)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX, "room", "event", 1000L, false, "hello",
+			ConnectorMessageType.TEXT, isHighlighted = true,
+		)
+		holder.bind(item)
+		assertEquals("Mentioned you: hello", text.contentDescription.toString())
+		assertTrue(
+			(view.background as android.graphics.drawable.ColorDrawable).color !=
+				android.graphics.Color.TRANSPARENT,
+		)
+		holder.bind(item.copy(isOutgoing = true))
+		assertNull(text.contentDescription)
+		assertEquals(
+			android.graphics.Color.TRANSPARENT,
+			(view.background as android.graphics.drawable.ColorDrawable).color,
+		)
+	}
+
+	@Test
 	fun senderBindingRendersLabelForIncomingAndHidesWhenNullOrOutgoing() {
 		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
 		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)

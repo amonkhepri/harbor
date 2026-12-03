@@ -38,4 +38,5 @@
 	<string name="matrix_verification_failed">Verification failed</string>
 	<string name="matrix_verification_cancelled">Verification cancelled</string>
 	<string name="matrix_verification_timed_out">Verification timed out</string>
+	<string name="connector_message_mentioned_you">Mentioned you: %1$s</string>
 </resources>

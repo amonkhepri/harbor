@@ -242,6 +242,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 						snapshot.senderDisplayName?.takeIf { it.isNotBlank() } ?: snapshot.senderId
 					},
 					isEmote = snapshot.isEmote,
+					isHighlighted = snapshot.isHighlighted,
 				)
 			},
 		)

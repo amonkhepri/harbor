@@ -353,6 +353,7 @@ class MatrixRoomConnectorTest {
 			originServerTimestampSeconds = 42L,
 			isOutgoing = false,
 			type = ConnectorMessageType.PHOTO,
+			isHighlighted = true,
 		)
 		val connector = connector(
 			roomSnapshotClient = FakeRoomSnapshotClient(
@@ -368,6 +369,7 @@ class MatrixRoomConnectorTest {
 
 		assertEquals(ConnectorMessageType.PHOTO, thread.latestMessageType)
 		assertEquals(ConnectorMessageType.PHOTO, message.type)
+		assertTrue(message.isHighlighted)
 	}
 
 	@Test

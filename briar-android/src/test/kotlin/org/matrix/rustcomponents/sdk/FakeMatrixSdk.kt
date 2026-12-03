@@ -415,6 +415,7 @@ data class FakeTimelineEventSpec(
 	val editable: Boolean = own,
 	val readReceipts: Map<String, Receipt> = emptyMap(),
 	val senderProfile: ProfileDetails? = null,
+	val mentions: Mentions? = null,
 ) {
 	fun toEventTimelineItem(): EventTimelineItem {
 		val content = if (redacted) {
@@ -424,7 +425,7 @@ data class FakeTimelineEventSpec(
 		} else {
 			TimelineItemContent.MsgLike(
 				MsgLikeContent(
-					MsgLikeKind.Message(MessageContent(messageType, body, edited)),
+					MsgLikeKind.Message(MessageContent(messageType, body, edited, mentions)),
 					inReplyTo = if (isReply) InReplyToDetails() else null,
 					reactions = reactions,
 				),
@@ -586,7 +587,12 @@ class TextMessageContent(val body: String, val formatted: FormattedBody?)
  * exercised by any current send path, which always passes a null `formatted` body. */
 class FormattedBody(val format: Any? = null, val body: String = "")
 
-class MessageContent(val msgType: MessageType, val body: String, val isEdited: Boolean) {
+class MessageContent(
+	val msgType: MessageType,
+	val body: String,
+	val isEdited: Boolean,
+	val mentions: Mentions? = null,
+) {
 	fun destroy() {
 		FakeMatrixSdkState.messageContentDestroyCount++
 	}
@@ -634,8 +640,8 @@ class UploadParameters(
 	val extraContentJson: String?,
 )
 
-/** Unconstructed stand-in for the pinned AAR's `Mentions`; no current send path sends mentions. */
-class Mentions
+/** Mirrors the pinned AAR's structured mentions; send paths do not populate them. */
+class Mentions(val userIds: List<String> = emptyList(), val room: Boolean = false)
 
 /** Unconstructed stand-in for the pinned AAR's `ThumbnailInfo`; MX-014 sends no thumbnail. */
 class ThumbnailInfo

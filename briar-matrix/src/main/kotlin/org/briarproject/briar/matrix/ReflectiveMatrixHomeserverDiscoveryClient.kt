@@ -2698,6 +2698,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				hasPeerReceipt = hasPeerReceipt,
 				senderDisplayName = senderDisplayName,
 				isEmote = false,
+				isHighlighted = false,
 			)
 		}
 		val base = when {
@@ -3176,6 +3177,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			}
 			val attachment = readAttachmentMetadata(messageType)
 			val isEmote = typeName == "Emote"
+			val mentions = message.javaClass.getMethod("getMentions").invoke(message)
+			val mentionedUsers = mentions?.javaClass?.getMethod("getUserIds")
+				?.invoke(mentions) as? List<*>
+			val isHighlighted = !currentUserId.isNullOrBlank() &&
+				mentionedUsers?.contains(currentUserId) == true
 			MatrixMessageSnapshot(
 				eventId = identifier.javaClass.getMethod("getEventId").invoke(identifier) as String,
 				senderId = eventClass.getMethod("getSender").invoke(event) as String,
@@ -3194,6 +3200,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				hasPeerReceipt = hasPeerReceipt,
 				senderDisplayName = senderDisplayName,
 				isEmote = isEmote,
+				isHighlighted = isHighlighted,
 			)
 		} finally {
 			destroyQuietly(event)

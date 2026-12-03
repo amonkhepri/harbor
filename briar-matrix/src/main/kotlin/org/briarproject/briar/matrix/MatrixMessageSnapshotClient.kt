@@ -83,6 +83,7 @@ data class MatrixMessageSnapshot(
 	val hasPeerReceipt: Boolean = false,
 	val senderDisplayName: String? = null,
 	val isEmote: Boolean = false,
+	val isHighlighted: Boolean = false,
 ) {
 	val senderName: String?
 		get() = senderDisplayName

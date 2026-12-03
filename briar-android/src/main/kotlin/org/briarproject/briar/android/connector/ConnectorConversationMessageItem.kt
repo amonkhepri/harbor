@@ -30,6 +30,7 @@ data class ConnectorConversationMessageItem(
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
 	val sender: String? = null,
 	val isEmote: Boolean = false,
+	val isHighlighted: Boolean = false,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -110,6 +111,7 @@ data class ConnectorConversationMessageItem(
 					receiptState = receiptState,
 					sender = sender,
 					isEmote = false,
+					isHighlighted = false,
 				)
 			}
 			val base = when {
@@ -155,6 +157,7 @@ data class ConnectorConversationMessageItem(
 				receiptState = message.receiptState,
 				sender = message.sender,
 				isEmote = message.isEmote,
+				isHighlighted = message.isHighlighted,
 			)
 	}
 }

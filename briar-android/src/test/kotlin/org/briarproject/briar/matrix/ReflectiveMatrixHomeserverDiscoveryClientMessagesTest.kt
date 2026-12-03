@@ -20,6 +20,7 @@ import org.matrix.rustcomponents.sdk.FileMessageContent
 import org.matrix.rustcomponents.sdk.ImageInfo
 import org.matrix.rustcomponents.sdk.ImageMessageContent
 import org.matrix.rustcomponents.sdk.MediaSource
+import org.matrix.rustcomponents.sdk.Mentions
 import org.matrix.rustcomponents.sdk.MessageType
 import org.matrix.rustcomponents.sdk.ProfileDetails
 import org.matrix.rustcomponents.sdk.Reaction
@@ -34,6 +35,28 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 	@After
 	fun tearDown() {
 		FakeMatrixSdkState.reset()
+	}
+
+	@Test
+	fun `structured mentions identify only the signed-in user`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val mentions = listOf(
+			Mentions(listOf("@alice:matrix.example.org")), Mentions(listOf("@other:example.org")), null,
+		)
+		val events = mentions.mapIndexed { index, mention ->
+			TimelineItem(
+				FakeTimelineEventSpec(
+					EventOrTransactionId.EventId("\$event$index"), "@bob:example.org", "hello",
+					(index + 1).toULong(), mentions = mention,
+				),
+			)
+		}
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(TimelineDiff.Reset(events))
+		assertEquals(
+			listOf(true, false, false),
+			client.getRecentMessages("!room:example.org", 10)!!.map { it.isHighlighted },
+		)
 	}
 
 	@Test
