@@ -42,10 +42,48 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
 class ConnectorConversationAdapterTest {
+
+	@Test
+	fun timestampTapShowsCurrentMatrixDateAndClearsOnReuse() {
+		val context = RuntimeEnvironment.getApplication()
+		val view = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val date = view.findViewById<TextView>(R.id.connectorMessageDate)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"event",
+			1_000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+		)
+		holder.bind(item)
+		assertTrue(date.performClick())
+		assertEquals(
+			ConnectorTimestampFormatter.format(item.dateMillis, context.resources.configuration.locale),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		val next = item.copy(dateMillis = 2_000L)
+		holder.bind(next)
+		assertTrue(date.performClick())
+		assertEquals(
+			ConnectorTimestampFormatter.format(next.dateMillis, context.resources.configuration.locale),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		holder.bind(item.copy(connectorSource = ConnectorSources.TELEGRAM))
+		assertFalse(date.isClickable)
+		holder.bind(item.copy(dateMillis = 0))
+		assertFalse(date.isClickable)
+		holder.bind(item)
+		holder.recycle()
+		assertFalse(date.isClickable)
+	}
 
 	@Test
 	fun noticeStylingAndLabelAreResetWhenRowIsReused() {

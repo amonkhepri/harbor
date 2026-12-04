@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
@@ -161,6 +162,8 @@ internal class ConnectorConversationAdapter(
 		private var thumbnailCancellation: Cancellable? = null
 
 		fun recycle() {
+			date.setOnClickListener(null)
+			date.isClickable = false
 			latestPopupMenu = null
 			reactionChips.removeAllViews()
 			reactionChips.visibility = View.GONE
@@ -449,6 +452,19 @@ internal class ConnectorConversationAdapter(
 			)
 			date.visibility = if (item.dateMillis > 0) View.VISIBLE else View.GONE
 			date.text = if (item.dateMillis > 0) formatDate(date.context, item.dateMillis) else ""
+			if (item.connectorSource == ConnectorSources.MATRIX && item.dateMillis > 0) {
+				date.setOnClickListener {
+					val locale = date.resources.configuration.locale
+					Toast.makeText(
+						date.context,
+						ConnectorTimestampFormatter.format(item.dateMillis, locale),
+						Toast.LENGTH_SHORT,
+					).show()
+				}
+			} else {
+				date.setOnClickListener(null)
+				date.isClickable = false
+			}
 			if (item.isOutgoing &&
 				item.type == ConnectorMessageType.TEXT &&
 				item.localEchoStatus == ConnectorLocalEchoStatus.FAILED &&
