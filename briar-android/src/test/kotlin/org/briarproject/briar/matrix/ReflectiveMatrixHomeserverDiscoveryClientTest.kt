@@ -585,6 +585,135 @@ class ReflectiveMatrixHomeserverDiscoveryClientTest {
 	}
 
 	@Test
+	fun `getRoomMemberCount reads group counts, skips direct rooms, and disposes handles`() {
+		val client = newSessionClient()
+		assertNull(client.getRoomMemberCount("!group:example.org"))
+		assertEquals(0, FakeMatrixSdkState.roomCloseCount)
+		assertEquals(0, FakeMatrixSdkState.roomInfoCallCount)
+
+		client.login("https://matrix.example.org", "alice", "swordfish")
+		FakeMatrixSdkState.roomsToReturn = listOf(
+			FakeRoomSpec(
+				roomId = "!group:example.org",
+				isDirect = false,
+				joinedMembersCount = 7uL,
+			),
+			FakeRoomSpec(
+				roomId = "!zero:example.org",
+				isDirect = false,
+				joinedMembersCount = 0uL,
+			),
+			FakeRoomSpec(
+				roomId = "!clamped:example.org",
+				isDirect = false,
+				joinedMembersCount = Int.MAX_VALUE.toULong() + 10uL,
+			),
+			FakeRoomSpec(
+				roomId = "!overflow:example.org",
+				isDirect = false,
+				joinedMembersCount = ULong.MAX_VALUE,
+			),
+			FakeRoomSpec(
+				roomId = "!direct:example.org",
+				isDirect = true,
+				joinedMembersCount = 2uL,
+			),
+			FakeRoomSpec(
+				roomId = "!unknown-direct:example.org",
+				isDirect = null,
+				joinedMembersCount = 4uL,
+			),
+		)
+
+		assertEquals(7, client.getRoomMemberCount("!group:example.org"))
+		assertEquals(0, client.getRoomMemberCount("!zero:example.org"))
+		assertEquals(Int.MAX_VALUE, client.getRoomMemberCount("!clamped:example.org"))
+		assertNull(client.getRoomMemberCount("!overflow:example.org"))
+		assertEquals(4, FakeMatrixSdkState.roomInfoCallCount)
+		assertEquals(4, FakeMatrixSdkState.roomInfoDestroyCount)
+
+		assertNull(client.getRoomMemberCount("!direct:example.org"))
+		assertNull(client.getRoomMemberCount("!unknown-direct:example.org"))
+		assertNull(client.getRoomMemberCount("!missing:example.org"))
+		assertEquals(4, FakeMatrixSdkState.roomInfoCallCount)
+		assertEquals(6, FakeMatrixSdkState.roomCloseCount)
+
+		FakeMatrixSdkState.roomInfoFailureToThrow = RuntimeException("SDK error")
+		assertNull(client.getRoomMemberCount("!group:example.org"))
+		assertEquals(5, FakeMatrixSdkState.roomInfoCallCount)
+		assertEquals(4, FakeMatrixSdkState.roomInfoDestroyCount)
+		assertEquals(7, FakeMatrixSdkState.roomCloseCount)
+	}
+
+	@Test
+	fun `joined and invited room snapshots map member count and dispose roomInfo`() {
+		val client = newSessionClient()
+		client.login("https://matrix.example.org", "alice", "swordfish")
+		FakeMatrixSdkState.roomsToReturn = listOf(
+			FakeRoomSpec(
+				roomId = "!joined-group:example.org",
+				unreadMessagesCount = 3uL,
+				joinedMembersCount = 5uL,
+			),
+			FakeRoomSpec(
+				roomId = "!joined-clamped:example.org",
+				joinedMembersCount = Int.MAX_VALUE.toULong() + 5uL,
+			),
+			FakeRoomSpec(
+				roomId = "!joined-overflow:example.org",
+				joinedMembersCount = ULong.MAX_VALUE,
+			),
+			FakeRoomSpec(
+				roomId = "!joined-missing:example.org",
+			),
+			FakeRoomSpec(
+				roomId = "!invited-group:example.org",
+				membership = Membership.INVITED,
+				joinedMembersCount = 4uL,
+			),
+			FakeRoomSpec(
+				roomId = "!invited-zero:example.org",
+				membership = Membership.INVITED,
+				joinedMembersCount = 0uL,
+			),
+			FakeRoomSpec(
+				roomId = "!invited-overflow:example.org",
+				membership = Membership.INVITED,
+				joinedMembersCount = ULong.MAX_VALUE,
+			),
+			FakeRoomSpec(
+				roomId = "!invited-missing:example.org",
+				membership = Membership.INVITED,
+			),
+		)
+
+		val joined = client.getJoinedRooms(10)
+		assertEquals(4, joined.size)
+		assertEquals(3, joined.first { it.roomId == "!joined-group:example.org" }.unreadCount)
+		assertEquals(5, joined.first { it.roomId == "!joined-group:example.org" }.memberCount)
+		assertEquals(
+			Int.MAX_VALUE,
+			joined.first {
+				it.roomId == "!joined-clamped:example.org"
+			}.memberCount,
+		)
+		assertNull(joined.first { it.roomId == "!joined-overflow:example.org" }.memberCount)
+		assertNull(joined.first { it.roomId == "!joined-missing:example.org" }.memberCount)
+		assertEquals(4, FakeMatrixSdkState.roomInfoCallCount)
+		assertEquals(3, FakeMatrixSdkState.roomInfoDestroyCount)
+
+		val invited = client.getInvitedRooms(10)
+		assertEquals(4, invited.size)
+		assertEquals(4, invited.first { it.roomId == "!invited-group:example.org" }.memberCount)
+		assertEquals(0, invited.first { it.roomId == "!invited-zero:example.org" }.memberCount)
+		assertNull(invited.first { it.roomId == "!invited-overflow:example.org" }.memberCount)
+		assertNull(invited.first { it.roomId == "!invited-missing:example.org" }.memberCount)
+		assertEquals(8, FakeMatrixSdkState.roomInfoCallCount)
+		assertEquals(6, FakeMatrixSdkState.roomInfoDestroyCount)
+		assertEquals(16, FakeMatrixSdkState.roomCloseCount)
+	}
+
+	@Test
 	fun `restore does not delete session file on transient failure`() {
 		val storeConfiguration = fakeStoreConfiguration()
 		val client = newSessionClient()

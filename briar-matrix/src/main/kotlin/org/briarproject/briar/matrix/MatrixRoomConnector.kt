@@ -134,6 +134,12 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		null
 	}
 
+	override fun getThreadMemberCount(threadId: String): Int? = if (isAuthorized()) {
+		roomSnapshotClient.getRoomMemberCount(threadId)
+	} else {
+		null
+	}
+
 	override fun getThreadEncryption(threadId: String): Boolean? = if (isAuthorized()) {
 		roomSnapshotClient.getRoomEncryption(threadId)
 	} else {
@@ -177,6 +183,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 				isInvited = false,
 				isDirect = snapshot.isDirect,
 				isEncrypted = snapshot.isEncrypted,
+				memberCount = snapshot.memberCount,
 			)
 		}
 
@@ -195,6 +202,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 				isInvited = true,
 				isDirect = snapshot.isDirect,
 				isEncrypted = snapshot.isEncrypted,
+				memberCount = snapshot.memberCount,
 			)
 		}
 

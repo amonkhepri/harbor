@@ -455,6 +455,7 @@ class ConnectorReadMarkerTest {
 		assertEquals(2, connector.reads)
 		assertEquals(null, connector.getThreadTopic("room"))
 		assertEquals(null, connector.getThreadEncryption("room"))
+		assertEquals(null, connector.getThreadMemberCount("room"))
 		assertEquals(null, requireNotNull(activity.supportActionBar).subtitle)
 	}
 
@@ -481,6 +482,52 @@ class ConnectorReadMarkerTest {
 		work.removeAt(0).run()
 		assertEquals("Room purpose", bar.subtitle)
 		encrypted = true
+		connector.result = ConnectorMessageReadResult.LoadFailed
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals(null, bar.subtitle)
+	}
+
+	@Test fun refreshShowsPositiveMemberCountAndErrorsClearIt() {
+		var count: Int? = 3
+		var encrypted: Boolean? = null
+		var topic: String? = null
+		val connector = object : FakeConnector() {
+			override fun getThreadTopic(threadId: String) = topic
+
+			override fun getThreadEncryption(threadId: String) = encrypted
+
+			override fun getThreadMemberCount(threadId: String) = count
+		}
+		val activity = activity(connector)
+		val bar = requireNotNull(activity.supportActionBar)
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("3 members", bar.subtitle)
+		count = 1
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("1 member", bar.subtitle)
+		encrypted = true
+		count = 3
+		topic = "Room\npurpose"
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("Encrypted · 3 members · Room purpose", bar.subtitle)
+		encrypted = null
+		topic = null
+		count = 0
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals(null, bar.subtitle)
+		count = null
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals(null, bar.subtitle)
+		count = 3
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("3 members", bar.subtitle)
 		connector.result = ConnectorMessageReadResult.LoadFailed
 		load(activity)
 		work.removeAt(0).run()

@@ -18,6 +18,9 @@ interface ReadOnlyConnector {
 	/** Optional end-to-end encryption lookup for one thread; null when unknown or unsupported. */
 	fun getThreadEncryption(threadId: String): Boolean? = null
 
+	/** Joined member count for a group thread, or null when unavailable. */
+	fun getThreadMemberCount(threadId: String): Int? = null
+
 	fun getRecentMessageReadResult(threadId: String, limit: Int): ConnectorMessageReadResult
 
 	fun isSessionExpired(): Boolean = false
