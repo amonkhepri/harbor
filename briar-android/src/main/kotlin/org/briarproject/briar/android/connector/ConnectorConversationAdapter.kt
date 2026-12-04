@@ -133,7 +133,11 @@ internal class ConnectorConversationAdapter(
 		private val secondaryTextColors = itemView.context.obtainStyledAttributes(
 			intArrayOf(android.R.attr.textColorSecondary),
 		).let { attributes ->
-			try { attributes.getColorStateList(0) ?: defaultTextColors } finally { attributes.recycle() }
+			try {
+				attributes.getColorStateList(0) ?: defaultTextColors
+			} finally {
+				attributes.recycle()
+			}
 		}
 		private val thumbnail: ImageView =
 			itemView.findViewById(R.id.connectorMessageThumbnail)
@@ -143,6 +147,7 @@ internal class ConnectorConversationAdapter(
 			itemView.findViewById(R.id.connectorMessageDate)
 		private val fileLayout: View =
 			itemView.findViewById(R.id.connectorFileLayout)
+		private val fileIcon: ImageView = itemView.findViewById(R.id.connectorFileIcon)
 		private val fileName: TextView =
 			itemView.findViewById(R.id.connectorFileName)
 		private val fileDetails: TextView =
@@ -325,16 +330,25 @@ internal class ConnectorConversationAdapter(
 					itemView.context,
 					item.attachment?.size,
 				)
+				val isAudio = item.attachment?.isAudio == true
+				val duration = if (isAudio) {
+					ConnectorFileMetadataFormatter.formatDuration(item.attachment?.durationMillis)
+				} else {
+					null
+				}
+				fileIcon.setImageResource(if (isAudio) R.drawable.ic_audio else R.drawable.ic_file)
 				fileName.text = decoratedText
 				val baseDetails = ConnectorFileMetadataFormatter.formatFileDetails(
 					text.resources,
 					mimeType,
 					formattedSize,
 				)
+				val audioDetails = listOfNotNull(duration, baseDetails.takeIf { it.isNotEmpty() })
+					.joinToString(" • ")
 				val details = if (downloadStatus != null) {
-					if (baseDetails.isNotEmpty()) "$baseDetails • $downloadStatus" else downloadStatus
+					if (audioDetails.isNotEmpty()) "$audioDetails • $downloadStatus" else downloadStatus
 				} else {
-					baseDetails
+					audioDetails
 				}
 				fileDetails.text = details
 				fileDetails.visibility = if (details.isNotEmpty()) View.VISIBLE else View.GONE
@@ -343,7 +357,7 @@ internal class ConnectorConversationAdapter(
 						text.resources,
 						decoratedText,
 						mimeType,
-						formattedSize,
+						listOfNotNull(formattedSize, duration).joinToString(", ").ifEmpty { null },
 						allReactions,
 						downloadStatus,
 					)

@@ -8,4 +8,6 @@ data class ConnectorAttachmentMetadata(
 	val mediaSourceJson: String? = null,
 	val thumbnailUri: String? = null,
 	val thumbnailSourceJson: String? = null,
+	val isAudio: Boolean = false,
+	val durationMillis: Long? = null,
 )

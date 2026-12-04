@@ -1071,8 +1071,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			// clamped into the valid range.
 			val count = unread?.toLong()?.takeIf { it >= 0 }
 				?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()
-			Triple(count, roomInfo.javaClass.getMethod("isMarkedUnread").invoke(roomInfo) as? Boolean,
-				readMemberCountFromInfo(roomInfo))
+			Triple(
+				count,
+				roomInfo.javaClass.getMethod("isMarkedUnread").invoke(roomInfo) as? Boolean,
+				readMemberCountFromInfo(roomInfo),
+			)
 		} catch (e: Exception) {
 			Triple(null, null, null)
 		} catch (e: LinkageError) {
@@ -3276,6 +3279,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			val info = infoMethod?.invoke(content)
 			var rawMime: String? = null
 			var rawSize: Long? = null
+			var durationMillis: Long? = null
 			if (info != null) {
 				val infoClass = info.javaClass
 				val mimeMethod = infoClass.methods.firstOrNull {
@@ -3287,6 +3291,17 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				}
 				val sizeObj = sizeMethod?.invoke(info)
 				rawSize = sizeObj?.toString()?.toLongOrNull()?.takeIf { it >= 0L }
+				if (typeName == "Audio") {
+					val duration = infoClass.methods.firstOrNull {
+						it.name == "getDuration" && it.parameterTypes.isEmpty()
+					}?.invoke(info) as? java.time.Duration
+					durationMillis =
+						try {
+							duration?.toMillis()?.takeIf { it >= 0L }
+						} catch (e: ArithmeticException) {
+							null
+						}
+				}
 			}
 			val sourceMethod = contentClass.methods.firstOrNull {
 				it.name == "getSource" && it.parameterTypes.isEmpty()
@@ -3330,6 +3345,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				mediaSourceJson = mediaJson,
 				thumbnailUri = thumbUrl,
 				thumbnailSourceJson = thumbJson,
+				isAudio = typeName == "Audio",
+				durationMillis = durationMillis,
 			)
 		} catch (e: Exception) {
 			null

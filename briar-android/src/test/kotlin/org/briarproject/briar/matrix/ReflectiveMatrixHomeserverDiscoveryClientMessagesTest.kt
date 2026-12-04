@@ -42,13 +42,18 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		val client = loggedInClient()
 		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
 		val mentions = listOf(
-			Mentions(listOf("@alice:matrix.example.org")), Mentions(listOf("@other:example.org")), null,
+			Mentions(listOf("@alice:matrix.example.org")),
+			Mentions(listOf("@other:example.org")),
+			null,
 		)
 		val events = mentions.mapIndexed { index, mention ->
 			TimelineItem(
 				FakeTimelineEventSpec(
-					EventOrTransactionId.EventId("\$event$index"), "@bob:example.org", "hello",
-					(index + 1).toULong(), mentions = mention,
+					EventOrTransactionId.EventId("\$event$index"),
+					"@bob:example.org",
+					"hello",
+					(index + 1).toULong(),
+					mentions = mention,
 				),
 			)
 		}
@@ -328,6 +333,34 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		assertEquals(5000L, msg?.attachment?.size)
 		assertEquals(1, FakeMatrixSdkState.messageContentDestroyCount)
 		assertEquals(1, FakeMatrixSdkState.eventTimelineItemDestroyCount)
+	}
+
+	@Test
+	fun `getRecentMessages maps audio duration`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val info = org.matrix.rustcomponents.sdk.AudioInfo(
+			java.time.Duration.ofMillis(42_000),
+			"audio/ogg",
+			5000uL,
+		)
+		val content = org.matrix.rustcomponents.sdk.AudioMessageContent("voice.ogg", info)
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent(
+						"\$audio:example.org",
+						"voice",
+						2_000uL,
+						messageType = MessageType.Audio(content),
+					),
+				),
+			),
+		)
+		val message = client.getRecentMessages("!room:example.org", 1)?.single()
+		assertEquals(ConnectorMessageType.FILE, message?.type)
+		assertEquals(true, message?.attachment?.isAudio)
+		assertEquals(42_000L, message?.attachment?.durationMillis)
 	}
 
 	@Test

@@ -954,6 +954,45 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun testMatrixAudioRowAndRecycledFileRow() {
+		val context = RuntimeEnvironment.getApplication()
+		val view = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val audio = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "room",
+			connectorMessageId = "event",
+			dateMillis = 1000L,
+			isOutgoing = false,
+			text = "voice",
+			type = ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(
+				fileName = "voice.ogg",
+				isAudio = true,
+				durationMillis = 42000,
+			),
+		)
+		holder.bind(audio)
+		assertTrue(
+			view.findViewById<TextView>(R.id.connectorFileDetails).text.toString().contains("0:42"),
+		)
+		assertTrue(
+			view.findViewById<View>(R.id.connectorFileLayout).contentDescription.toString().contains("0:42"),
+		)
+		val icon = view.findViewById<android.widget.ImageView>(R.id.connectorFileIcon)
+		val audioIcon = org.robolectric.Shadows.shadowOf(icon.drawable).createdFromResId
+		assertEquals(R.drawable.ic_audio, audioIcon)
+		holder.bind(
+			audio.copy(
+				connectorSource = ConnectorSources.TELEGRAM,
+				attachment = ConnectorAttachmentMetadata(fileName = "file"),
+			),
+		)
+		assertEquals(R.drawable.ic_file, org.robolectric.Shadows.shadowOf(icon.drawable).createdFromResId)
+		assertEquals(View.GONE, view.findViewById<TextView>(R.id.connectorFileDetails).visibility)
+	}
+
+	@Test
 	fun testFileMessageWithMissingNameFallsBackSafely() {
 		val context = RuntimeEnvironment.getApplication()
 		val view = LayoutInflater.from(context)
