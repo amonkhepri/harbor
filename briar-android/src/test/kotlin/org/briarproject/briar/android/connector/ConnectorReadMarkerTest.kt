@@ -69,14 +69,18 @@ class ConnectorReadMarkerTest {
 		ConnectorRoomLeaver,
 		ConnectorUnreadMarker {
 		var leaves = 0
+		var leavePreparations = 0
 		var leaveResult = true
 		var beforeLeave: () -> Unit = {}
-		override fun prepareLeave(threadId: String) = object : ConnectorRoomLeaver.PreparedLeave {
-			override fun isCurrent() = authorized
-			override fun leave(): Boolean {
-				leaves++
-				beforeLeave()
-				return leaveResult
+		override fun prepareLeave(threadId: String): ConnectorRoomLeaver.PreparedLeave {
+			leavePreparations++
+			return object : ConnectorRoomLeaver.PreparedLeave {
+				override fun isCurrent() = authorized
+				override fun leave(): Boolean {
+					leaves++
+					beforeLeave()
+					return leaveResult
+				}
 			}
 		}
 		override val source get() = ConnectorSources.MATRIX
@@ -211,15 +215,25 @@ class ConnectorReadMarkerTest {
 	@Test fun leaveRequiresConfirmationAndSuppressesDuplicates() {
 		val connector = MarkingConnector()
 		val activity = activity(connector)
-		leaveDialog(activity).getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+		val menu = android.widget.PopupMenu(activity, FrameLayout(activity)).menu
+		activity.menuInflater.inflate(R.menu.connector_conversation_actions, menu)
+		val action = menu.findItem(R.id.action_leave_connector_room)
+		activity.onPrepareOptionsMenu(menu)
+		activity.onOptionsItemSelected(action)
+		val cancelDialog = shownLeaveDialog(activity)!!
+		assertEquals(0, connector.leavePreparations)
+		cancelDialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
 		org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 		assertEquals(0, work.size)
 		assertEquals(0, connector.leaves)
-		val dialog = leaveDialog(activity)
+		assertEquals(false, activity.isFinishing)
+		activity.onOptionsItemSelected(action)
+		val dialog = shownLeaveDialog(activity)!!
 		dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
 		dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
 		org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 		assertEquals(1, work.size)
+		assertEquals(1, connector.leavePreparations)
 		assertEquals(0, connector.leaves)
 		work.removeAt(0).run()
 		assertEquals(1, connector.leaves)
@@ -288,6 +302,7 @@ class ConnectorReadMarkerTest {
 		assertEquals(false, action.isVisible)
 		activity(FakeConnector()).onPrepareOptionsMenu(menu)
 		assertEquals(false, action.isVisible)
+		assertEquals(false, action.isEnabled)
 		activity(object : FakeConnector() {
 			override val source get() = org.briarproject.briar.api.connector.ConnectorSource(
 				"briar",

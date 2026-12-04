@@ -359,7 +359,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		): Boolean = imageSender != null && connectorEnabled && authorized && hasValidThreadId(threadId)
 
 		internal fun bindTopic(
-			actionBar: ActionBar?, topic: String?, encryptionLabel: String? = null,
+			actionBar: ActionBar?,
+			topic: String?,
+			encryptionLabel: String? = null,
 			memberLabel: String? = null,
 		) {
 			actionBar?.subtitle = listOfNotNull(encryptionLabel, memberLabel, topicSubtitle(topic))
@@ -855,7 +857,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	override fun onPrepareOptionsMenu(menu: Menu): Boolean {
 		menu.findItem(R.id.action_leave_connector_room)?.apply {
 			isVisible = canLeaveRoom()
-			isEnabled = !leavePending
+			isEnabled = canLeaveRoom() && !leavePending
 		}
 		menu.findItem(R.id.action_mark_unread_connector_conversation)?.apply {
 			isVisible = canMarkUnread()
@@ -1309,7 +1311,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			try {
 				if (!loadOwner.owns(loadGeneration)) return@runOnUiThread
 				bindTopic(
-					supportActionBar, topic, encryptionLabelRes(isEncrypted)?.let(::getString),
+					supportActionBar,
+					topic,
+					encryptionLabelRes(isEncrypted)?.let(::getString),
 					memberCount?.takeIf { it > 0 }?.let {
 						resources.getQuantityString(R.plurals.connector_conversation_members, it, it)
 					},
