@@ -17,6 +17,7 @@ data class ConnectorMessage(
 	val sender: String? = null,
 	val isEmote: Boolean = false,
 	val isHighlighted: Boolean = false,
+	val isNotice: Boolean = false,
 ) {
 	val senderLabel: String?
 		get() = sender

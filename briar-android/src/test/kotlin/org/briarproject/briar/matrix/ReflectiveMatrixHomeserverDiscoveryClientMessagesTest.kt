@@ -580,6 +580,8 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 			List(4) { ConnectorMessageType.TEXT },
 			result?.map { it.type },
 		)
+		assertEquals(listOf(false, true, false, false), result?.map { it.isNotice })
+		assertEquals(listOf(false, false, true, false), result?.map { it.isEmote })
 	}
 
 	@Test

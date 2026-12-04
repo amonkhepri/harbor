@@ -251,6 +251,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 					},
 					isEmote = snapshot.isEmote,
 					isHighlighted = snapshot.isHighlighted,
+					isNotice = snapshot.isNotice,
 				)
 			},
 		)

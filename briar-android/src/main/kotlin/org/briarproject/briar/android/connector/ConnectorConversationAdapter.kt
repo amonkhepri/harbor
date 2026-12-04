@@ -129,6 +129,12 @@ internal class ConnectorConversationAdapter(
 		private val text: TextView =
 			itemView.findViewById(R.id.connectorMessageText)
 		private val defaultTypeface: Typeface? = text.typeface
+		private val defaultTextColors = text.textColors
+		private val secondaryTextColors = itemView.context.obtainStyledAttributes(
+			intArrayOf(android.R.attr.textColorSecondary),
+		).let { attributes ->
+			try { attributes.getColorStateList(0) ?: defaultTextColors } finally { attributes.recycle() }
+		}
 		private val thumbnail: ImageView =
 			itemView.findViewById(R.id.connectorMessageThumbnail)
 		private val direction: TextView =
@@ -168,6 +174,7 @@ internal class ConnectorConversationAdapter(
 			text.isLongClickable = false
 			text.setOnLongClickListener(null)
 			text.typeface = defaultTypeface
+			text.setTextColor(defaultTextColors)
 		}
 
 		fun bind(item: ConnectorConversationMessageItem) {
@@ -248,10 +255,15 @@ internal class ConnectorConversationAdapter(
 					item.text
 				}
 			}
-			val replyText = if (item.isReply) {
-				text.resources.getString(R.string.connector_message_reply, messageText)
+			val noticeText = if (item.isNotice && item.type == ConnectorMessageType.TEXT) {
+				text.resources.getString(R.string.connector_message_notice, messageText)
 			} else {
 				messageText
+			}
+			val replyText = if (item.isReply) {
+				text.resources.getString(R.string.connector_message_reply, noticeText)
+			} else {
+				noticeText
 			}
 			val decoratedText = if (item.isEdited) {
 				text.resources.getString(R.string.connector_message_edited, replyText)
@@ -388,7 +400,9 @@ internal class ConnectorConversationAdapter(
 					fileLayout.contentDescription,
 				)
 			}
-			text.typeface = if (item.isEmote) {
+			val notice = item.isNotice && item.type == ConnectorMessageType.TEXT
+			text.setTextColor(if (notice) secondaryTextColors else defaultTextColors)
+			text.typeface = if (item.isEmote || notice) {
 				Typeface.create(defaultTypeface, Typeface.ITALIC)
 			} else {
 				defaultTypeface
@@ -582,7 +596,8 @@ internal class ConnectorConversationAdapter(
 				i1.downloadState == i2.downloadState &&
 				i1.downloadedFile == i2.downloadedFile &&
 				i1.receiptState == i2.receiptState &&
-				i1.isHighlighted == i2.isHighlighted
+				i1.isHighlighted == i2.isHighlighted &&
+				i1.isNotice == i2.isNotice
 		}
 	}
 

@@ -2737,6 +2737,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				senderDisplayName = senderDisplayName,
 				isEmote = false,
 				isHighlighted = false,
+				isNotice = false,
 			)
 		}
 		val base = when {
@@ -3243,6 +3244,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				senderDisplayName = senderDisplayName,
 				isEmote = isEmote,
 				isHighlighted = isHighlighted,
+				isNotice = typeName == "Notice",
 			)
 		} finally {
 			destroyQuietly(event)

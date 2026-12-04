@@ -48,6 +48,32 @@ import org.robolectric.shadows.ShadowDialog
 class ConnectorConversationAdapterTest {
 
 	@Test
+	fun noticeStylingAndLabelAreResetWhenRowIsReused() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val text = view.findViewById<TextView>(R.id.connectorMessageText)
+		val defaultColors = text.textColors
+		val message = ConnectorMessage(
+			ConnectorSources.MATRIX, "room", "event", 1, false, "hello", 1L,
+			ConnectorMessageType.TEXT, isNotice = true,
+		)
+		val item = ConnectorConversationMessageItem.from(message)
+		assertTrue(item.isNotice)
+		holder.bind(item)
+		assertEquals("Notice: hello", text.text.toString())
+		assertEquals(Typeface.ITALIC, text.typeface?.style)
+		val attrs = activity.obtainStyledAttributes(intArrayOf(android.R.attr.textColorSecondary))
+		val secondary = attrs.getColorStateList(0)
+		attrs.recycle()
+		assertEquals(secondary, text.textColors)
+		holder.bind(item.copy(connectorSource = ConnectorSources.TELEGRAM, isNotice = false))
+		assertEquals("hello", text.text.toString())
+		assertEquals(Typeface.NORMAL, text.typeface?.style ?: Typeface.NORMAL)
+		assertEquals(defaultColors, text.textColors)
+	}
+
+	@Test
 	fun mentionHighlightIsClearedWhenRowIsReused() {
 		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
 		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
