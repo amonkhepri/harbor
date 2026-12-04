@@ -429,6 +429,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			onForwardClicked = ::onForwardMessageClicked,
 		)
 	private val activeDownloads = ConcurrentHashMap<String, AtomicBoolean>()
+	private val downloadDirs = ConcurrentHashMap<String, File>()
 	internal val ownedDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
 
 	@Inject
@@ -1320,6 +1321,16 @@ class ConnectorConversationActivity : BriarActivity() {
 				)
 				automaticRefreshRunning = false
 				val next = if (availabilityState == EMPTY) {
+					for (item in state.messages) {
+						if (item.type == ConnectorMessageType.DELETED) {
+							activeDownloads.remove(item.stableId)?.set(true)
+							downloadDirs.remove(item.stableId)?.let { dir ->
+								dir.deleteRecursively()
+								ownedDownloadDirs.remove(dir)
+								activeProcessDownloadDirs.remove(dir)
+							}
+						}
+					}
 					messageState.reconcile(state.messages).copy(isLoading = false)
 				} else {
 					state
@@ -2084,6 +2095,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun onFileClicked(item: ConnectorConversationMessageItem) {
+		if (messageState.messages.none { it.stableId == item.stableId && it.type == item.type }) return
 		val isImage = item.type == ConnectorMessageType.PHOTO
 		if (item.type != ConnectorMessageType.FILE && !isImage) return
 		val echoId = item.stableId
@@ -2129,6 +2141,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val downloadSubdir = File(File(cacheDir, ATTACHMENTS_DIR_NAME), UUID.randomUUID().toString())
 		downloadSubdir.mkdirs()
 		ownedDownloadDirs.add(downloadSubdir)
+		downloadDirs[echoId] = downloadSubdir
 		activeProcessDownloadDirs.add(downloadSubdir)
 
 		ioExecutor.execute {
@@ -2139,21 +2152,26 @@ class ConnectorConversationActivity : BriarActivity() {
 				destinationDir = downloadSubdir,
 				isCancelled = { cancelFlag.get() },
 			)
-			val wasCurrent = activeDownloads.remove(echoId, cancelFlag)
-			if (cancelFlag.get() || !wasCurrent) {
+			if (cancelFlag.get() || activeDownloads[echoId] !== cancelFlag) {
 				if (result is ConnectorFileDownloader.DownloadResult.Success) {
 					result.file.delete()
 				}
+				downloadDirs.remove(echoId, downloadSubdir)
 				downloadSubdir.deleteRecursively()
 				ownedDownloadDirs.remove(downloadSubdir)
 				activeProcessDownloadDirs.remove(downloadSubdir)
 				return@execute
 			}
 			runOnUiThread {
-				if (isFinishing || isDestroyed || cancelFlag.get()) {
+				if (isFinishing ||
+					isDestroyed ||
+					cancelFlag.get() ||
+					!activeDownloads.remove(echoId, cancelFlag)
+				) {
 					if (result is ConnectorFileDownloader.DownloadResult.Success) {
 						result.file.delete()
 					}
+					downloadDirs.remove(echoId, downloadSubdir)
 					downloadSubdir.deleteRecursively()
 					ownedDownloadDirs.remove(downloadSubdir)
 					activeProcessDownloadDirs.remove(downloadSubdir)
@@ -2171,6 +2189,7 @@ class ConnectorConversationActivity : BriarActivity() {
 						if (isImage) openImageViewer(result.file)
 					}
 					is ConnectorFileDownloader.DownloadResult.Failure -> {
+						downloadDirs.remove(echoId, downloadSubdir)
 						downloadSubdir.deleteRecursively()
 						ownedDownloadDirs.remove(downloadSubdir)
 						activeProcessDownloadDirs.remove(downloadSubdir)
@@ -2263,6 +2282,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun clearOwnedDownloads() {
+		downloadDirs.clear()
 		val dirs = synchronized(ownedDownloadDirs) {
 			val copy = ownedDownloadDirs.toList()
 			ownedDownloadDirs.clear()

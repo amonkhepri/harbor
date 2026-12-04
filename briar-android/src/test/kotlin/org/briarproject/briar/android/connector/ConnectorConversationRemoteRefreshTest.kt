@@ -84,6 +84,7 @@ class ConnectorConversationRemoteRefreshTest {
 
 		val messages = mutableListOf<ConnectorMessage>()
 		var downloadFailure: ConnectorFileDownloader.FailureCause? = null
+		var ignoreCancellation = false
 
 		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
 			ConnectorMessageReadResult.Success(messages.toList())
@@ -97,12 +98,13 @@ class ConnectorConversationRemoteRefreshTest {
 			destinationDir: File,
 			isCancelled: () -> Boolean,
 		): ConnectorFileDownloader.DownloadResult {
-			if (isCancelled()) {
+			if (isCancelled() && !ignoreCancellation) {
 				return ConnectorFileDownloader.DownloadResult.Failure(
 					ConnectorFileDownloader.FailureCause.CANCELLED,
 				)
 			}
 			downloadFailure?.let { return ConnectorFileDownloader.DownloadResult.Failure(it) }
+			destinationDir.mkdirs()
 			val file = File(destinationDir, "downloaded_" + (attachment.fileName ?: "file"))
 			file.writeText("sample content")
 			return ConnectorFileDownloader.DownloadResult.Success(file)
@@ -405,7 +407,10 @@ class ConnectorConversationRemoteRefreshTest {
 		layoutRecyclerView(activity)
 
 		// Scroll to event11 with a specific pixel offset
-		val initialAnchorIndex = adapter.currentList.indexOfFirst { it.messageItem()?.connectorMessageId == "\$event11" }
+		val initialAnchorIndex = adapter.currentList.indexOfFirst {
+			it.messageItem()?.connectorMessageId ==
+				"\$event11"
+		}
 		assertEquals(1 + SEPARATORS, initialAnchorIndex)
 		val expectedOffset = 0
 		manager.scrollToPositionWithOffset(initialAnchorIndex, expectedOffset)
@@ -501,6 +506,62 @@ class ConnectorConversationRemoteRefreshTest {
 		val visibleView3 = manager.findViewByPosition(visiblePos3)
 		assertNotNull(visibleView3)
 		assertEquals(expectedOffset, visibleView3!!.top)
+	}
+
+	@Test
+	fun redactionCleansOnlyItsDownloadIncludingDelayedCompletion() {
+		for (delayed in listOf(false, true)) {
+			val activity = createActivity()
+			start(activity)
+			drainWork()
+			fun media(id: String) = ConnectorMessage(
+				source = ConnectorSources.MATRIX,
+				threadId = "!room1:matrix.org",
+				messageId = id,
+				dateSeconds = 1000,
+				isOutgoing = false,
+				text = "file.pdf",
+				sourceMessageOrder = 1000L,
+				type = ConnectorMessageType.FILE,
+				attachment = ConnectorAttachmentMetadata(
+					fileName = "file.pdf",
+					mimeType = "application/pdf",
+					size = 10L,
+					uri = "mxc://example.org/file",
+				),
+			)
+			val target = media("target")
+			fakeConnector.messages.addAll(listOf(target, media("other")))
+			fakeConnector.activeSubscription?.onUpdate?.invoke()
+			drainWork()
+			activity.onFileClicked(messageState(activity).messages[1])
+			drainWork()
+			val otherFile = messageState(activity).messages[1].downloadedFile!!
+			val staleItem = messageState(activity).messages[0]
+			activity.onFileClicked(staleItem)
+			val pending = if (delayed) work.removeFirst() else null
+			if (!delayed) drainWork()
+			val targetDir = activity.ownedDownloadDirs.first { it != otherFile.parentFile }
+			fakeConnector.messages[0] = target.copy(type = ConnectorMessageType.DELETED, attachment = null)
+			fakeConnector.activeSubscription?.onUpdate?.invoke()
+			drainWork()
+			fakeConnector.ignoreCancellation = delayed
+			pending?.run()
+			fakeConnector.ignoreCancellation = false
+			drainWork()
+			val deleted = messageState(activity).messages[0]
+			assertEquals(staleItem.stableId, deleted.stableId)
+			assertEquals(ConnectorMessageType.DELETED, deleted.type)
+			assertNull(deleted.downloadedFile)
+			assertNull(deleted.downloadState)
+			assertFalse(targetDir.exists())
+			assertTrue(otherFile.exists())
+			activity.onFileClicked(staleItem)
+			assertNull(shadowOf(activity).nextStartedActivity)
+			destroy(activity)
+			drainWork()
+			fakeConnector.messages.clear()
+		}
 	}
 
 	@Test

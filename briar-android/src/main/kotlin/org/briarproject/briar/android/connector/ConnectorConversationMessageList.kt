@@ -142,7 +142,7 @@ internal data class ConnectorConversationMessageListState(
 		}
 		val mergedServerMessages = serverMessages.map { item ->
 			val statePair = downloadStates[item.stableId]
-			if (statePair != null && statePair.first != null) {
+			if (item.type != ConnectorMessageType.DELETED && statePair != null && statePair.first != null) {
 				item.copy(downloadState = statePair.first, downloadedFile = statePair.second)
 			} else {
 				item
@@ -262,5 +262,8 @@ private fun Calendar.startOfDay(millis: Long): Long {
 }
 
 internal fun unreadAnchor(messages: List<ConnectorConversationMessageItem>, count: Int?): String? =
-	if (count == null || count <= 0 || messages.isEmpty()) null
-	else messages[(messages.size - count).coerceAtLeast(0)].stableId
+	if (count == null || count <= 0 || messages.isEmpty()) {
+		null
+	} else {
+		messages[(messages.size - count).coerceAtLeast(0)].stableId
+	}
