@@ -15,7 +15,9 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.FragmentActivity
+import androidx.recyclerview.widget.RecyclerView
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
 import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.FAILED
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.PENDING
@@ -109,6 +111,54 @@ class ConnectorConversationAdapterTest {
 			android.graphics.Color.TRANSPARENT,
 			(view.background as android.graphics.drawable.ColorDrawable).color,
 		)
+	}
+
+	@Test
+	fun submitListNotifiesChangeWhenOnlyHighlightStateFlips() {
+		val adapter = ConnectorConversationAdapter()
+		val changedRanges = mutableListOf<Pair<Int, Int>>()
+		adapter.registerAdapterDataObserver(
+			object : RecyclerView.AdapterDataObserver() {
+				override fun onItemRangeChanged(positionStart: Int, itemCount: Int) {
+					changedRanges.add(positionStart to itemCount)
+				}
+			},
+		)
+		val base = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$event",
+			1_000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+			isHighlighted = false,
+		)
+		fun submitAndAwait(item: ConnectorConversationMessageItem) {
+			val committed = AtomicBoolean(false)
+			adapter.submitList(listOf(ConnectorConversationRow.Message(item))) {
+				committed.set(true)
+			}
+			val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+			while (!committed.get() && System.nanoTime() < deadline) {
+				shadowOf(Looper.getMainLooper()).idle()
+				if (!committed.get()) Thread.sleep(10)
+			}
+			assertTrue("submitList did not commit in time", committed.get())
+		}
+
+		submitAndAwait(base)
+		changedRanges.clear()
+
+		submitAndAwait(base.copy(isHighlighted = true))
+		assertEquals(listOf(0 to 1), changedRanges)
+		changedRanges.clear()
+
+		submitAndAwait(base.copy(isHighlighted = true))
+		assertTrue(changedRanges.isEmpty())
+
+		submitAndAwait(base.copy(isHighlighted = false))
+		assertEquals(listOf(0 to 1), changedRanges)
 	}
 
 	@Test

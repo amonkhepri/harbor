@@ -176,12 +176,18 @@ internal class ConnectorConversationAdapter(
 			boundThreadId = item.connectorThreadId
 			boundMessageId = item.connectorMessageId
 
-			val highlighted = item.isHighlighted && !item.isOutgoing &&
+			val highlighted = item.isHighlighted &&
+				!item.isOutgoing &&
 				item.type != ConnectorMessageType.DELETED
 			itemView.setBackgroundColor(
-				if (highlighted) ColorUtils.setAlphaComponent(
-					ContextCompat.getColor(itemView.context, R.color.briar_accent), 40,
-				) else android.graphics.Color.TRANSPARENT,
+				if (highlighted) {
+					ColorUtils.setAlphaComponent(
+						ContextCompat.getColor(itemView.context, R.color.briar_accent),
+						40,
+					)
+				} else {
+					android.graphics.Color.TRANSPARENT
+				},
 			)
 			val senderText = item.sender
 			if (!item.isOutgoing && !item.isEmote && !senderText.isNullOrBlank()) {
@@ -373,10 +379,13 @@ internal class ConnectorConversationAdapter(
 			}
 			text.contentDescription = if (highlighted && !isFile) {
 				text.resources.getString(R.string.connector_message_mentioned_you, text.text)
-			} else null
+			} else {
+				null
+			}
 			if (highlighted && isFile) {
 				fileLayout.contentDescription = text.resources.getString(
-					R.string.connector_message_mentioned_you, fileLayout.contentDescription,
+					R.string.connector_message_mentioned_you,
+					fileLayout.contentDescription,
 				)
 			}
 			text.typeface = if (item.isEmote) {
@@ -572,7 +581,8 @@ internal class ConnectorConversationAdapter(
 				i1.attachment == i2.attachment &&
 				i1.downloadState == i2.downloadState &&
 				i1.downloadedFile == i2.downloadedFile &&
-				i1.receiptState == i2.receiptState
+				i1.receiptState == i2.receiptState &&
+				i1.isHighlighted == i2.isHighlighted
 		}
 	}
 
