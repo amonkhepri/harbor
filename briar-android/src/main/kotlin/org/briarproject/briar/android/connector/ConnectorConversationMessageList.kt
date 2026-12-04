@@ -103,7 +103,7 @@ internal data class ConnectorConversationMessageListState(
 		file: java.io.File? = null,
 	): ConnectorConversationMessageListState = copy(
 		messages = messages.map { message ->
-			if (message.stableId == id) {
+			if (message.stableId == id && message.type != ConnectorMessageType.DELETED) {
 				message.copy(downloadState = state, downloadedFile = file)
 			} else {
 				message

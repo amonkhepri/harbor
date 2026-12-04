@@ -1323,12 +1323,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				val next = if (availabilityState == EMPTY) {
 					for (item in state.messages) {
 						if (item.type == ConnectorMessageType.DELETED) {
-							activeDownloads.remove(item.stableId)?.set(true)
-							downloadDirs.remove(item.stableId)?.let { dir ->
-								dir.deleteRecursively()
-								ownedDownloadDirs.remove(dir)
-								activeProcessDownloadDirs.remove(dir)
-							}
+							clearMessageDownload(item.stableId)
 						}
 					}
 					messageState.reconcile(state.messages).copy(isLoading = false)
@@ -2041,6 +2036,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				val item = messageState.messages.firstOrNull {
 					it.connectorThreadId == targetThreadId && it.connectorMessageId == connectorMessageId
 				} ?: return@runOnUiThread
+				clearMessageDownload(item.stableId)
 				submitMessageState(markMessageDeleted(messageState, item))
 			}
 		}
@@ -2094,8 +2090,19 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	internal fun onFileClicked(item: ConnectorConversationMessageItem) {
-		if (messageState.messages.none { it.stableId == item.stableId && it.type == item.type }) return
+	private fun clearMessageDownload(id: String) {
+		activeDownloads.remove(id)?.set(true)
+		downloadDirs.remove(id)?.let { dir ->
+			dir.deleteRecursively()
+			ownedDownloadDirs.remove(dir)
+			activeProcessDownloadDirs.remove(dir)
+		}
+	}
+
+	internal fun onFileClicked(clickedItem: ConnectorConversationMessageItem) {
+		val item = messageState.messages.firstOrNull {
+			it.stableId == clickedItem.stableId && it.type == clickedItem.type
+		} ?: return
 		val isImage = item.type == ConnectorMessageType.PHOTO
 		if (item.type != ConnectorMessageType.FILE && !isImage) return
 		val echoId = item.stableId
@@ -2110,7 +2117,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (item.downloadState == ConnectorDownloadState.DOWNLOADED) {
 			val file = item.downloadedFile
 			if (file != null && file.exists()) {
-				if (isImage) openImageViewer(file) else openDownloadedFile(file, item.attachment?.mimeType)
+				if (isImage) {
+					openImageViewer(
+						file,
+					)
+				} else {
+					openDownloadedFile(file, item.attachment?.mimeType, echoId)
+				}
 				return
 			}
 			submitMessageState(
@@ -2213,7 +2226,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		startActivity(ConnectorImageViewerActivity.intent(this, file))
 	}
 
-	internal fun openDownloadedFile(file: File, mimeType: String?) {
+	internal fun openDownloadedFile(file: File, mimeType: String?, messageId: String? = null) {
 		if (!file.exists()) return
 		val authority = "${applicationContext.packageName}.connector.fileprovider"
 		val rawMime = ConnectorFileMetadataFormatter.sanitizeMimeType(mimeType)
@@ -2237,7 +2250,17 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (!file.exists()) return@execute
 			val executable = isExecutable(file, type, ext)
 			runOnUiThread {
-				if (isFinishing || isDestroyed) return@runOnUiThread
+				if (isFinishing || isDestroyed || !file.exists()) return@runOnUiThread
+				if (messageId != null &&
+					messageState.messages.none {
+						it.stableId == messageId &&
+							it.type == ConnectorMessageType.FILE &&
+							it.downloadedFile == file &&
+							it.downloadState == ConnectorDownloadState.DOWNLOADED
+					}
+				) {
+					return@runOnUiThread
+				}
 				if (executable) {
 					BriarSnackbarBuilder()
 						.make(list, R.string.error_start_activity, Snackbar.LENGTH_SHORT)
@@ -2360,7 +2383,12 @@ internal fun markMessageDeleted(
 	state: ConnectorConversationMessageListState,
 	item: ConnectorConversationMessageItem,
 ): ConnectorConversationMessageListState {
-	val updated = item.copy(type = ConnectorMessageType.DELETED)
+	val updated = item.copy(
+		type = ConnectorMessageType.DELETED,
+		attachment = null,
+		downloadState = null,
+		downloadedFile = null,
+	)
 	val messages = state.messages.map { if (it.stableId == item.stableId) updated else it }
 	return state.copy(messages = messages)
 }

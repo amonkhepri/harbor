@@ -17,6 +17,7 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorMessageDeleter
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
@@ -76,7 +77,8 @@ class ConnectorConversationRemoteRefreshTest {
 		ReadOnlyConnector,
 		ConnectorTextSender,
 		ConnectorRoomObserver,
-		ConnectorFileDownloader {
+		ConnectorFileDownloader,
+		ConnectorMessageDeleter {
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
 		override fun isAuthorized() = true
@@ -90,6 +92,7 @@ class ConnectorConversationRemoteRefreshTest {
 			ConnectorMessageReadResult.Success(messages.toList())
 
 		override fun sendText(threadId: String, text: String) = true
+		override fun deleteMessage(threadId: String, messageId: String) = true
 
 		override fun downloadFile(
 			threadId: String,
@@ -510,7 +513,7 @@ class ConnectorConversationRemoteRefreshTest {
 
 	@Test
 	fun redactionCleansOnlyItsDownloadIncludingDelayedCompletion() {
-		for (delayed in listOf(false, true)) {
+		for ((delayed, local) in listOf(false to false, true to false, false to true, true to true)) {
 			val activity = createActivity()
 			start(activity)
 			drainWork()
@@ -542,8 +545,19 @@ class ConnectorConversationRemoteRefreshTest {
 			val pending = if (delayed) work.removeFirst() else null
 			if (!delayed) drainWork()
 			val targetDir = activity.ownedDownloadDirs.first { it != otherFile.parentFile }
-			fakeConnector.messages[0] = target.copy(type = ConnectorMessageType.DELETED, attachment = null)
-			fakeConnector.activeSubscription?.onUpdate?.invoke()
+			val cachedItem = messageState(activity).messages[0]
+			if (!delayed) {
+				activity.onFileClicked(cachedItem)
+			}
+			val pendingOpen = if (!delayed) work.removeFirst() else null
+			if (local) {
+				activity.confirmDeleteMessage(target.threadId, target.messageId)
+			} else {
+				fakeConnector.messages[0] = target.copy(type = ConnectorMessageType.DELETED, attachment = null)
+				fakeConnector.activeSubscription?.onUpdate?.invoke()
+			}
+			drainWork()
+			pendingOpen?.run()
 			drainWork()
 			fakeConnector.ignoreCancellation = delayed
 			pending?.run()
@@ -557,6 +571,8 @@ class ConnectorConversationRemoteRefreshTest {
 			assertFalse(targetDir.exists())
 			assertTrue(otherFile.exists())
 			activity.onFileClicked(staleItem)
+			activity.onFileClicked(cachedItem)
+			assertTrue(work.isEmpty())
 			assertNull(shadowOf(activity).nextStartedActivity)
 			destroy(activity)
 			drainWork()
