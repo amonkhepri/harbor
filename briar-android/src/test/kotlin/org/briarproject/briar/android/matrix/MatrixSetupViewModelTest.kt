@@ -345,6 +345,17 @@ class MatrixSetupViewModelTest {
 		assertEquals(MatrixSetupStep.CREDENTIALS, setupStep(loginFailure))
 	}
 
+	@Test fun connectedHomeserverIsShownOnlyWhenReadyAndAvailable() {
+		val ready = Snapshot(MatrixAuthState.READY, RecoverableErrorDetail.NONE, "https://example.org")
+		assertEquals("https://example.org", connectedHomeserverUrl(ready))
+		assertNull(connectedHomeserverUrl(ready.copy(homeserverUrl = null)))
+		assertNull(connectedHomeserverUrl(ready.copy(homeserverUrl = " ")))
+		assertNull(connectedHomeserverUrl(null))
+		for (state in MatrixAuthState.values().filter { it != MatrixAuthState.READY }) {
+			assertNull(connectedHomeserverUrl(ready.copy(authState = state)))
+		}
+	}
+
 	@Test fun signedInUserIdIsShownOnlyOnTheReadyStep() {
 		val ready = Snapshot(
 			MatrixAuthState.READY,

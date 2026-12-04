@@ -39,6 +39,7 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var submit: Button
 	private lateinit var status: TextView
 	private lateinit var account: TextView
+	private lateinit var connectedHomeserver: TextView
 	private lateinit var signOut: Button
 	private lateinit var roomIdentifier: EditText
 	private lateinit var joinRoom: Button
@@ -67,6 +68,7 @@ class MatrixSetupActivity : BriarActivity() {
 		submit = findViewById(R.id.matrixSubmit)
 		status = findViewById(R.id.matrixStatus)
 		account = findViewById(R.id.matrixAccount)
+		connectedHomeserver = findViewById(R.id.matrixConnectedHomeserver)
 		signOut = findViewById(R.id.matrixSignOut)
 		roomIdentifier = findViewById(R.id.matrixRoomIdentifier)
 		joinRoom = findViewById(R.id.matrixJoinRoom)
@@ -176,6 +178,7 @@ class MatrixSetupActivity : BriarActivity() {
 		val userId = signedInUserId(state.snapshot)
 		account.visibility = if (userId != null) View.VISIBLE else View.GONE
 		account.text = userId?.let { getString(R.string.matrix_signed_in_as, it) }.orEmpty()
+		renderConnectedHomeserver(connectedHomeserver, state.snapshot)
 
 		val ready = step == MatrixSetupStep.READY
 		deviceTrust.visibility = if (ready) View.VISIBLE else View.GONE
@@ -270,4 +273,10 @@ class MatrixSignOutDialogFragment : DialogFragment() {
 			.setPositiveButton(R.string.matrix_sign_out) { _, _ -> activity.confirmSignOut(true) }
 			.create()
 	}
+}
+
+internal fun renderConnectedHomeserver(view: TextView, snapshot: MatrixAuthSession.Snapshot?) {
+	val url = connectedHomeserverUrl(snapshot)
+	view.visibility = if (url != null) View.VISIBLE else View.GONE
+	view.text = url?.let { view.context.getString(R.string.matrix_connected_homeserver, it) }.orEmpty()
 }

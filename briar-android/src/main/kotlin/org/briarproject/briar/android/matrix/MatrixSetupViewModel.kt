@@ -30,6 +30,10 @@ internal fun setupStep(snapshot: MatrixAuthSession.Snapshot): MatrixSetupStep =
 		MatrixAuthState.CLOSED -> MatrixSetupStep.UNAVAILABLE
 	}
 
+internal fun connectedHomeserverUrl(snapshot: MatrixAuthSession.Snapshot?): String? =
+	snapshot?.takeIf { setupStep(it) == MatrixSetupStep.READY }
+		?.homeserverUrl?.takeIf { it.isNotBlank() }
+
 /** The account ID to show, only on the READY step; null hides the "Signed in as" line. */
 internal fun signedInUserId(snapshot: MatrixAuthSession.Snapshot?): String? =
 	snapshot?.takeIf { setupStep(it) == MatrixSetupStep.READY }?.userId?.takeIf { it.isNotBlank() }
@@ -328,18 +332,16 @@ internal class MatrixSetupViewModel(
 		}
 	}
 
-	private fun failureState(
-		previous: MatrixSetupState,
-		directChatFailed: Boolean = false,
-	) = MatrixSetupState(
-		snapshot = previous.snapshot ?: MatrixAuthSession.Snapshot(
-			MatrixAuthState.CLOSED,
-			RecoverableErrorDetail.NONE,
-		),
-		actionFailed = true,
-		directChatFailed = directChatFailed,
-		started = previous.started,
-		deviceTrustState = previous.deviceTrustState,
-		verificationState = previous.verificationState,
-	)
+	private fun failureState(previous: MatrixSetupState, directChatFailed: Boolean = false) =
+		MatrixSetupState(
+			snapshot = previous.snapshot ?: MatrixAuthSession.Snapshot(
+				MatrixAuthState.CLOSED,
+				RecoverableErrorDetail.NONE,
+			),
+			actionFailed = true,
+			directChatFailed = directChatFailed,
+			started = previous.started,
+			deviceTrustState = previous.deviceTrustState,
+			verificationState = previous.verificationState,
+		)
 }
