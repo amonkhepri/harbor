@@ -114,12 +114,14 @@ class Room(
 	private val direct: Boolean? = null,
 	private val roomEncryptionState: EncryptionState? = null,
 	private val joinedMembersCount: ULong? = null,
+	private val roomAlias: String? = null,
 ) {
 	fun id(): String = roomId
 	fun displayName(): String? = roomDisplayName
 	suspend fun isEncrypted(): Boolean = false
 	suspend fun isDirect(): Boolean = direct ?: error("Direct flag unavailable")
 	fun topic(): String? = roomTopic
+	fun canonicalAlias(): String? = roomAlias
 	fun isSpace(): Boolean = space
 	fun membership(): Membership = roomMembership
 	fun encryptionState(): EncryptionState = roomEncryptionState ?: FakeMatrixSdkState.encryptionState
@@ -948,6 +950,7 @@ class Client internal constructor(
 				fake.isDirect,
 				fake.encryptionState,
 				fake.joinedMembersCount,
+				fake.canonicalAlias,
 			)
 		}
 	} as List<Room>
@@ -965,6 +968,7 @@ class Client internal constructor(
 				fake.isDirect,
 				fake.encryptionState,
 				fake.joinedMembersCount,
+				fake.canonicalAlias,
 			)
 		}
 
@@ -1173,6 +1177,7 @@ data class FakeRoomSpec(
 	val isDirect: Boolean? = null,
 	val encryptionState: EncryptionState? = null,
 	val joinedMembersCount: ULong? = null,
+	val canonicalAlias: String? = null,
 )
 
 /** Test-only malformed runtime handle returned through `Client.rooms()`'s erased list type. */

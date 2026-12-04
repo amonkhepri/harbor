@@ -474,6 +474,24 @@ class ConnectorReadMarkerTest {
 		assertEquals(null, requireNotNull(activity.supportActionBar).subtitle)
 	}
 
+	@Test fun refreshShowsAliasUnlessItMatchesTitle() {
+		var alias: String? = "#room:example.org"
+		val connector = object : FakeConnector() {
+			override fun getThreadCanonicalAlias(threadId: String) = alias
+		}
+		val activity = activity(connector)
+		val bar = requireNotNull(activity.supportActionBar)
+		bar.title = "Room"
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("#room:example.org", bar.subtitle)
+		bar.title = alias
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals(null, bar.subtitle)
+		alias = null
+	}
+
 	@Test fun refreshShowsEncryptionLabelBeforeTopicAndErrorsClearIt() {
 		var encrypted: Boolean? = true
 		var topic: String? = null

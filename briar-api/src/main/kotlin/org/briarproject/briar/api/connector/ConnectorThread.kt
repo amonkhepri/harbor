@@ -17,4 +17,5 @@ data class ConnectorThread(
 	/** True for an end-to-end encrypted room, false for a plain one, null when unknown. */
 	val isEncrypted: Boolean? = null,
 	val memberCount: Int? = null,
+	val canonicalAlias: String? = null,
 )

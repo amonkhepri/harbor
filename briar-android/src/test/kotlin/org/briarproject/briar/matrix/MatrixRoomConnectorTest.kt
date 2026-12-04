@@ -179,7 +179,7 @@ class MatrixRoomConnectorTest {
 	fun `topics follow selected room and disappear without authorization`() {
 		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
 		val rooms = listOf(
-			MatrixRoomSnapshot("!a", "Alpha", topic = "Purpose"),
+			MatrixRoomSnapshot("!a", "Alpha", topic = "Purpose", canonicalAlias = "#alpha:example.org"),
 			MatrixRoomSnapshot("!b", "Beta", topic = ""),
 			MatrixRoomSnapshot("!c", "Gamma"),
 		)
@@ -189,6 +189,12 @@ class MatrixRoomConnectorTest {
 			authSession = auth,
 		)
 		for (room in rooms) {
+			assertEquals(
+				room.canonicalAlias,
+				connector.getRecentThreads(10).first {
+					it.threadId == room.roomId
+				}.canonicalAlias,
+			)
 			assertEquals(room.topic, connector.getThreadTopic(room.roomId))
 			assertEquals(
 				room.topic,

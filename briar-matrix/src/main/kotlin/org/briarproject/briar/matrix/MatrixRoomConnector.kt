@@ -128,6 +128,12 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		null
 	}
 
+	override fun getThreadCanonicalAlias(threadId: String): String? = if (isAuthorized()) {
+		roomSnapshotClient.getRoomCanonicalAlias(threadId)
+	} else {
+		null
+	}
+
 	override fun getThreadUnreadCount(threadId: String): Int? = if (isAuthorized()) {
 		roomSnapshotClient.getRoomUnreadCount(threadId)
 	} else {
@@ -184,6 +190,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 				isDirect = snapshot.isDirect,
 				isEncrypted = snapshot.isEncrypted,
 				memberCount = snapshot.memberCount,
+				canonicalAlias = snapshot.canonicalAlias,
 			)
 		}
 
@@ -203,6 +210,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 				isDirect = snapshot.isDirect,
 				isEncrypted = snapshot.isEncrypted,
 				memberCount = snapshot.memberCount,
+				canonicalAlias = snapshot.canonicalAlias,
 			)
 		}
 

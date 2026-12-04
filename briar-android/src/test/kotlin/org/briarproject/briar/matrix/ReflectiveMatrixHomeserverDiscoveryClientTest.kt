@@ -446,6 +446,23 @@ class ReflectiveMatrixHomeserverDiscoveryClientTest {
 	}
 
 	@Test
+	fun `joined and invited snapshots and room lookup expose canonical alias`() {
+		val client = newSessionClient()
+		client.login("https://matrix.example.org", "alice", "swordfish")
+		FakeMatrixSdkState.roomsToReturn = listOf(
+			FakeRoomSpec("!a:example.org", canonicalAlias = "#a:example.org"),
+			FakeRoomSpec(
+				"!b:example.org",
+				membership = Membership.INVITED,
+				canonicalAlias = "#b:example.org",
+			),
+		)
+		assertEquals("#a:example.org", client.getJoinedRooms(10).single().canonicalAlias)
+		assertEquals("#b:example.org", client.getInvitedRooms(10).single().canonicalAlias)
+		assertEquals("#a:example.org", client.getRoomCanonicalAlias("!a:example.org"))
+	}
+
+	@Test
 	fun `getJoinedRooms preserves present empty and absent topics`() {
 		val client = newSessionClient()
 		client.login("https://matrix.example.org", "alice", "swordfish")

@@ -15,6 +15,9 @@ interface ReadOnlyConnector {
 	/** Optional metadata lookup without loading other threads' timelines. */
 	fun getThreadTopic(threadId: String): String? = null
 
+	/** Canonical public alias for one thread, when available. */
+	fun getThreadCanonicalAlias(threadId: String): String? = null
+
 	/** Optional end-to-end encryption lookup for one thread; null when unknown or unsupported. */
 	fun getThreadEncryption(threadId: String): Boolean? = null
 

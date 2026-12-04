@@ -363,8 +363,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			topic: String?,
 			encryptionLabel: String? = null,
 			memberLabel: String? = null,
+			canonicalAlias: String? = null,
 		) {
-			actionBar?.subtitle = listOfNotNull(encryptionLabel, memberLabel, topicSubtitle(topic))
+			val alias = canonicalAlias?.takeIf { it.isNotBlank() && it != actionBar?.title?.toString() }
+			actionBar?.subtitle = listOfNotNull(alias, encryptionLabel, memberLabel, topicSubtitle(topic))
 				.joinToString(" · ").ifEmpty { null }
 		}
 
@@ -1094,7 +1096,12 @@ class ConnectorConversationActivity : BriarActivity() {
 						} catch (e: RuntimeException) {
 							null
 						}
-						showMessages(loadGeneration, state, EMPTY, topic, isEncrypted, memberCount)
+						val alias = try {
+							activeConnector.getThreadCanonicalAlias(threadId)
+						} catch (e: RuntimeException) {
+							null
+						}
+						showMessages(loadGeneration, state, EMPTY, topic, isEncrypted, memberCount, alias)
 						if (isInitialOpen || result.messages.isNotEmpty()) {
 							markThreadRead(loadGeneration)
 						}
@@ -1307,6 +1314,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		topic: String? = null,
 		isEncrypted: Boolean? = null,
 		memberCount: Int? = null,
+		canonicalAlias: String? = null,
 	) {
 		runOnUiThread {
 			try {
@@ -1318,6 +1326,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					memberCount?.takeIf { it > 0 }?.let {
 						resources.getQuantityString(R.plurals.connector_conversation_members, it, it)
 					},
+					canonicalAlias,
 				)
 				automaticRefreshRunning = false
 				val next = if (availabilityState == EMPTY) {

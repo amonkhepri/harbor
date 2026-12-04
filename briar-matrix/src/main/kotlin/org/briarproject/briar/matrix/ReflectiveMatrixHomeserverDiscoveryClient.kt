@@ -908,6 +908,22 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	}
 
 	@Synchronized
+	override fun getRoomCanonicalAlias(roomId: String): String? {
+		val client = loginClient ?: return null
+		var room: Any? = null
+		return try {
+			room = client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
+			room?.let(::readCanonicalAlias)
+		} catch (e: ReflectiveOperationException) {
+			null
+		} catch (e: LinkageError) {
+			null
+		} finally {
+			closeQuietly(room)
+		}
+	}
+
+	@Synchronized
 	override fun getRoomEncryption(roomId: String): Boolean? {
 		val client = loginClient ?: return null
 		var room: Any? = null
@@ -983,6 +999,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				isDirect = readDirectFlag(room),
 				isEncrypted = readEncryptedFlag(room),
 				memberCount = memberCount,
+				canonicalAlias = readCanonicalAlias(room),
 			)
 		}
 	} catch (e: InvocationTargetException) {
@@ -1014,6 +1031,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				isDirect = readDirectFlag(room),
 				isEncrypted = readEncryptedFlag(room),
 				memberCount = readMemberCount(room),
+				canonicalAlias = readCanonicalAlias(room),
 			)
 		}
 	} catch (e: InvocationTargetException) {
@@ -1047,6 +1065,14 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 
 	private fun readTopic(room: Any): String? = try {
 		room.javaClass.getMethod("topic").invoke(room) as? String
+	} catch (e: ReflectiveOperationException) {
+		null
+	} catch (e: LinkageError) {
+		null
+	}
+
+	private fun readCanonicalAlias(room: Any): String? = try {
+		room.javaClass.getMethod("canonicalAlias").invoke(room) as? String
 	} catch (e: ReflectiveOperationException) {
 		null
 	} catch (e: LinkageError) {

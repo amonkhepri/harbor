@@ -45,6 +45,9 @@ interface MatrixRoomSnapshotClient {
 	/** Reads only the requested room's topic; null if unavailable or no session is retained. */
 	fun getRoomTopic(roomId: String): String? = null
 
+	/** Canonical public alias for the requested room, when available. */
+	fun getRoomCanonicalAlias(roomId: String): String? = null
+
 	/** Joined member count for a group room, or null when unavailable. */
 	fun getRoomMemberCount(roomId: String): Int? = null
 
@@ -62,4 +65,5 @@ data class MatrixRoomSnapshot(
 	val isDirect: Boolean? = null,
 	val isEncrypted: Boolean? = null,
 	val memberCount: Int? = null,
+	val canonicalAlias: String? = null,
 )
