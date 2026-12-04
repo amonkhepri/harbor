@@ -3291,17 +3291,14 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				}
 				val sizeObj = sizeMethod?.invoke(info)
 				rawSize = sizeObj?.toString()?.toLongOrNull()?.takeIf { it >= 0L }
-				if (typeName == "Audio") {
-					val duration = infoClass.methods.firstOrNull {
-						it.name == "getDuration" && it.parameterTypes.isEmpty()
-					}?.invoke(info) as? java.time.Duration
-					durationMillis =
-						try {
-							duration?.toMillis()?.takeIf { it >= 0L }
-						} catch (e: ArithmeticException) {
-							null
-						}
-				}
+			}
+			if (typeName == "Audio") {
+				durationMillis = readDurationMillis(info)
+					?: readDurationMillis(
+						contentClass.methods.firstOrNull {
+							it.name == "getAudio" && it.parameterTypes.isEmpty()
+						}?.invoke(content),
+					)
 			}
 			val sourceMethod = contentClass.methods.firstOrNull {
 				it.name == "getSource" && it.parameterTypes.isEmpty()
@@ -3349,6 +3346,27 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				durationMillis = durationMillis,
 			)
 		} catch (e: Exception) {
+			null
+		}
+	}
+
+	/**
+	 * Reads a `Duration` reflectively via `getDuration()` / `toMillis()` so the compiled client
+	 * carries no direct `java.time.Duration` (Android API 26+) reference on minSdk 21.
+	 */
+	private fun readDurationMillis(holder: Any?): Long? {
+		if (holder == null) return null
+		return try {
+			val duration = holder.javaClass.methods.firstOrNull {
+				it.name == "getDuration" && it.parameterTypes.isEmpty()
+			}?.invoke(holder) ?: return null
+			val toMillisMethod = duration.javaClass.methods.firstOrNull {
+				it.name == "toMillis" && it.parameterTypes.isEmpty()
+			} ?: return null
+			(toMillisMethod.invoke(duration) as? Long)?.takeIf { it >= 0L }
+		} catch (e: Exception) {
+			null
+		} catch (e: LinkageError) {
 			null
 		}
 	}

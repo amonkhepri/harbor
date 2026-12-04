@@ -8,6 +8,7 @@ import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetai
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -361,6 +362,59 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		assertEquals(ConnectorMessageType.FILE, message?.type)
 		assertEquals(true, message?.attachment?.isAudio)
 		assertEquals(42_000L, message?.attachment?.durationMillis)
+	}
+
+	@Test
+	fun `getRecentMessages falls back to voice note audio details and avoids java-time reference`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val voiceContent = org.matrix.rustcomponents.sdk.AudioMessageContent(
+			filename = "voice-note.ogg",
+			info = null,
+			audio = org.matrix.rustcomponents.sdk.UnstableAudioDetailsContent(
+				java.time.Duration.ofMillis(17_500),
+			),
+		)
+		val overflowContent = org.matrix.rustcomponents.sdk.AudioMessageContent(
+			filename = "overflow.ogg",
+			info = org.matrix.rustcomponents.sdk.AudioInfo(
+				java.time.Duration.ofSeconds(Long.MAX_VALUE),
+				"audio/ogg",
+				null,
+			),
+		)
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent(
+						"\$voice:example.org",
+						"voice",
+						2_000uL,
+						messageType = MessageType.Audio(voiceContent),
+					),
+					remoteEvent(
+						"\$overflow:example.org",
+						"overflow",
+						3_000uL,
+						messageType = MessageType.Audio(overflowContent),
+					),
+				),
+			),
+		)
+		val messages = client.getRecentMessages("!room:example.org", 2).orEmpty()
+		assertEquals(2, messages.size)
+		assertEquals(true, messages[0].attachment?.isAudio)
+		assertEquals(17_500L, messages[0].attachment?.durationMillis)
+		assertEquals(true, messages[1].attachment?.isAudio)
+		assertNull(messages[1].attachment?.durationMillis)
+
+		val classBytes = ReflectiveMatrixHomeserverDiscoveryClient::class.java
+			.getResourceAsStream("ReflectiveMatrixHomeserverDiscoveryClient.class")!!
+			.use { it.readBytes() }
+		assertFalse(
+			"must not reference java/time/Duration (Android API 26+) on minSdk 21",
+			String(classBytes, Charsets.ISO_8859_1).contains("java/time/Duration"),
+		)
 	}
 
 	@Test

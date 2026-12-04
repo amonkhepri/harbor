@@ -571,7 +571,13 @@ class EmoteMessageContent(val body: String = "", val formatted: FormattedBody? =
 
 class AudioInfo(val duration: java.time.Duration?, val mimetype: String?, val size: ULong?)
 
-class AudioMessageContent(val filename: String, val info: AudioInfo?)
+class UnstableAudioDetailsContent(val duration: java.time.Duration?)
+
+class AudioMessageContent(
+	val filename: String,
+	val info: AudioInfo?,
+	val audio: UnstableAudioDetailsContent? = null,
+)
 
 class FileMessageContent(
 	val filename: String,
