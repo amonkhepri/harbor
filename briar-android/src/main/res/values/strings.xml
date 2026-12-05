@@ -1089,4 +1089,5 @@
 		<item quantity="other">%d members</item>
 	</plurals>
     <string name="matrix_rate_limited">Homeserver rate limit reached. Please wait before retrying.</string>
+	<string name="connector_share_room_link">Share room link</string>
 </resources>

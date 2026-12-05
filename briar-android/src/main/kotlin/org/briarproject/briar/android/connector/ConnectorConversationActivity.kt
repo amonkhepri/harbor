@@ -359,6 +359,23 @@ class ConnectorConversationActivity : BriarActivity() {
 			imageSender: ConnectorImageSender?,
 		): Boolean = imageSender != null && connectorEnabled && authorized && hasValidThreadId(threadId)
 
+		internal fun roomShareIntent(roomId: String, alias: String?): Intent {
+			val target = alias?.takeIf {
+				it.startsWith("#") &&
+					it.indexOf(':') > 1 &&
+					it.substringAfter(':').matches(
+						Regex("(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?"),
+					) &&
+					it.none { c ->
+						c.isWhitespace() ||
+							Character.isISOControl(c) ||
+							Character.getType(c) == Character.FORMAT.toInt()
+					}
+			} ?: roomId
+			return Intent(Intent.ACTION_SEND).setType("text/plain")
+				.putExtra(Intent.EXTRA_TEXT, "https://matrix.to/#/${Uri.encode(target)}")
+		}
+
 		internal fun bindTopic(
 			actionBar: ActionBar?,
 			topic: String?,
@@ -476,6 +493,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		registerForActivityResult(ActivityResultContracts.GetContent(), ::onFileChosen)
 	private lateinit var sourceName: String
 	private var threadId = ""
+	private var roomAlias: String? = null
 	private lateinit var composeBar: View
 	private lateinit var composeText: EditText
 	private var typing: ConnectorTypingController? = null
@@ -747,6 +765,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				unreadAnchorId = null
 			}
 			threadId = newThreadId
+			roomAlias = null
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
 			textSender = connector as? ConnectorTextSender
 			replySender = (connector as? ConnectorReplySender)?.takeIf { textSender != null }
@@ -870,6 +889,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+		menu.findItem(R.id.action_share_connector_room)?.isVisible =
+			connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			hasValidThreadId(threadId)
 		menu.findItem(R.id.action_leave_connector_room)?.apply {
 			isVisible = canLeaveRoom()
 			isEnabled = canLeaveRoom() && !leavePending
@@ -894,6 +916,19 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onOptionsItemSelected(item: MenuItem): Boolean {
 		val itemId = item.itemId
+		if (itemId == R.id.action_share_connector_room &&
+			connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			hasValidThreadId(threadId)
+		) {
+			try {
+				startActivity(Intent.createChooser(roomShareIntent(threadId, roomAlias), null))
+			} catch (e: ActivityNotFoundException) {
+				BriarSnackbarBuilder()
+					.make(list, R.string.error_start_activity, Snackbar.LENGTH_SHORT)
+					.show()
+			}
+			return true
+		}
 		if (itemId == R.id.action_connector_notifications) {
 			showRoomNotifications()
 			return true
@@ -1331,6 +1366,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		runOnUiThread {
 			try {
 				if (!loadOwner.owns(loadGeneration)) return@runOnUiThread
+				if (availabilityState == EMPTY) roomAlias = canonicalAlias
 				bindTopic(
 					supportActionBar,
 					topic,
