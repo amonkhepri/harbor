@@ -1,7 +1,6 @@
 package org.briarproject.briar.android.contact
 
 import android.app.Application
-import android.graphics.Color
 import android.view.LayoutInflater
 import android.widget.TextView
 import android.widget.ImageView
@@ -187,6 +186,7 @@ class ConnectorInboxThreadViewHolderTest {
 	fun matrixGroupsAreDistinctAndRecyclingRestoresOtherIcons() {
 		val holder = createHolder()
 		val icon = holder.itemView.findViewById<ImageView>(R.id.connectorThreadIcon)
+		val initials = holder.itemView.findViewById<TextView>(R.id.connectorThreadInitials)
 		val group = ConnectorThread(
 			ConnectorSources.MATRIX,
 			"!room",
@@ -199,13 +199,10 @@ class ConnectorInboxThreadViewHolderTest {
 		)
 		for (direct in listOf(false, true, false, null)) {
 			holder.bind(GenericConnectorInboxThreadItem(group.copy(isDirect = direct))) { _, _ -> }
-			val expected = if (direct == false) R.drawable.ic_group else R.drawable.ic_link_menu
-			assertEquals(expected, shadowOf(icon.drawable).createdFromResId)
-			if (direct == false) {
-				assertEquals(Color.WHITE, icon.imageTintList!!.defaultColor)
-			} else {
-				assertNull(icon.imageTintList)
-			}
+			assertEquals("R", initials.text.toString())
+			assertEquals(android.view.View.VISIBLE, initials.visibility)
+			assertEquals(ConnectorAvatarBadgeHelper.color("Room"), icon.backgroundTintList!!.defaultColor)
+			assertNull(icon.drawable)
 			val description = if (direct == false) "Matrix group room" else "Matrix source"
 			assertEquals(description, icon.contentDescription.toString())
 		}
@@ -218,6 +215,9 @@ class ConnectorInboxThreadViewHolderTest {
 		assertEquals(R.drawable.ic_telegram, shadowOf(icon.drawable).createdFromResId)
 		assertEquals("Telegram source", icon.contentDescription.toString())
 		assertNull(icon.imageTintList)
+		assertNull(icon.backgroundTintList)
+		assertEquals(android.view.View.GONE, initials.visibility)
+		assertEquals("", initials.text.toString())
 	}
 
 	private fun createHolder(): ConnectorInboxThreadViewHolder {
