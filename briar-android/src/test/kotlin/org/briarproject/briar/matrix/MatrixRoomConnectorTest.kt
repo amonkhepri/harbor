@@ -209,6 +209,29 @@ class MatrixRoomConnectorTest {
 	}
 
 	@Test
+	fun `canonical alias lookup and invited snapshot respect authorization`() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
+		val requested = mutableListOf<String>()
+		val invited =
+			MatrixRoomSnapshot("!invite", "Invite", isInvited = true, canonicalAlias = "#invite:example.org")
+		val rooms = object : MatrixRoomSnapshotClient {
+			override fun getJoinedRooms(limit: Int) = emptyList<MatrixRoomSnapshot>()
+			override fun getInvitedRooms(limit: Int) = listOf(invited)
+			override fun getRoomCanonicalAlias(roomId: String): String? {
+				requested.add(roomId)
+				return if (roomId == invited.roomId) invited.canonicalAlias else null
+			}
+		}
+		val connector = connector(roomSnapshotClient = rooms, authSession = auth)
+		assertEquals(invited.canonicalAlias, connector.getRecentThreads(10).single().canonicalAlias)
+		assertEquals(invited.canonicalAlias, connector.getThreadCanonicalAlias("!invite"))
+		assertNull(connector.getThreadCanonicalAlias("!missing"))
+		auth.state = MatrixAuthState.CREDENTIAL_ENTRY
+		assertNull(connector.getThreadCanonicalAlias("!invite"))
+		assertEquals(listOf("!invite", "!missing"), requested)
+	}
+
+	@Test
 	fun `encryption flag follows room snapshots and disappears without authorization`() {
 		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
 		val joined = listOf(

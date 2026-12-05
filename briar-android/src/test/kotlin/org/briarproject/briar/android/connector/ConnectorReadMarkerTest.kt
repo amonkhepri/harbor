@@ -476,20 +476,42 @@ class ConnectorReadMarkerTest {
 
 	@Test fun refreshShowsAliasUnlessItMatchesTitle() {
 		var alias: String? = "#room:example.org"
+		var failAlias = false
 		val connector = object : FakeConnector() {
-			override fun getThreadCanonicalAlias(threadId: String) = alias
+			override fun getThreadCanonicalAlias(threadId: String): String? {
+				if (failAlias) throw IllegalStateException("alias unavailable")
+				return alias
+			}
+
+			override fun getThreadEncryption(threadId: String) = true
 		}
 		val activity = activity(connector)
 		val bar = requireNotNull(activity.supportActionBar)
 		bar.title = "Room"
 		load(activity)
 		work.removeAt(0).run()
-		assertEquals("#room:example.org", bar.subtitle)
+		assertEquals("#room:example.org · Encrypted", bar.subtitle)
 		bar.title = alias
 		load(activity)
 		work.removeAt(0).run()
-		assertEquals(null, bar.subtitle)
-		alias = null
+		assertEquals("Encrypted", bar.subtitle)
+		alias = " \u202e#room:example.org\n "
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("Encrypted", bar.subtitle)
+		bar.title = "Room"
+		alias = "\u200b\u0000"
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("Encrypted", bar.subtitle)
+		alias = " \u202e#other:example.org\n "
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("#other:example.org · Encrypted", bar.subtitle)
+		failAlias = true
+		load(activity)
+		work.removeAt(0).run()
+		assertEquals("Encrypted", bar.subtitle)
 	}
 
 	@Test fun refreshShowsEncryptionLabelBeforeTopicAndErrorsClearIt() {

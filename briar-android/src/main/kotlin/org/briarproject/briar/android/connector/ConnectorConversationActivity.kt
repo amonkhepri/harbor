@@ -365,7 +365,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			memberLabel: String? = null,
 			canonicalAlias: String? = null,
 		) {
-			val alias = canonicalAlias?.takeIf { it.isNotBlank() && it != actionBar?.title?.toString() }
+			val alias = topicSubtitle(canonicalAlias)?.takeIf { it != actionBar?.title?.toString() }
 			actionBar?.subtitle = listOfNotNull(alias, encryptionLabel, memberLabel, topicSubtitle(topic))
 				.joinToString(" · ").ifEmpty { null }
 		}

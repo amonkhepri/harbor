@@ -459,7 +459,12 @@ class ReflectiveMatrixHomeserverDiscoveryClientTest {
 		)
 		assertEquals("#a:example.org", client.getJoinedRooms(10).single().canonicalAlias)
 		assertEquals("#b:example.org", client.getInvitedRooms(10).single().canonicalAlias)
+		val closedBefore = FakeMatrixSdkState.roomCloseCount
 		assertEquals("#a:example.org", client.getRoomCanonicalAlias("!a:example.org"))
+		assertEquals(closedBefore + 1, FakeMatrixSdkState.roomCloseCount)
+		assertNull(client.getRoomCanonicalAlias("!missing:example.org"))
+		client.logout()
+		assertNull(client.getRoomCanonicalAlias("!a:example.org"))
 	}
 
 	@Test
