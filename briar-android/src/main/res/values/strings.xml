@@ -1088,4 +1088,5 @@
 		<item quantity="one">%d member</item>
 		<item quantity="other">%d members</item>
 	</plurals>
+    <string name="matrix_rate_limited">Homeserver rate limit reached. Please wait before retrying.</string>
 </resources>

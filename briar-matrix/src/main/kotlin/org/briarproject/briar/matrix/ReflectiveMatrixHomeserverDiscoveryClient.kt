@@ -378,6 +378,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
+	private var lastLoginRetryAfterMs: Long? = null
+
+	@Synchronized
+	override fun loginRetryAfterMs(): Long? = lastLoginRetryAfterMs
+
 	@Synchronized
 	override fun login(
 		homeserverUrl: String,
@@ -385,6 +390,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		password: String,
 		storeConfiguration: MatrixStoreConfiguration?,
 	): RecoverableErrorDetail {
+		lastLoginRetryAfterMs = null
 		val sessionGeneration = Any()
 		beginGeneration(sessionGeneration)
 		val builders = ArrayList<Any>(4)
@@ -425,7 +431,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			success = true
 			NONE
 		} catch (e: InvocationTargetException) {
-			val mapped = mapLoginFailure(e.targetException ?: e)
+			val target = e.targetException ?: e
+			val mapped = mapLoginFailure(target)
+			lastLoginRetryAfterMs = retryAfterMs(target, mapped)
 			failureDetail = mapped
 			mapped
 		} catch (e: InterruptedException) {
@@ -437,6 +445,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			LOGIN_FAILED
 		} catch (e: Exception) {
 			val mapped = mapLoginFailure(e)
+			lastLoginRetryAfterMs = retryAfterMs(e, mapped)
 			failureDetail = mapped
 			mapped
 		} finally {
@@ -519,14 +528,18 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			MatrixLoginClient.RestoreResult.NotFound
 		} catch (e: InvocationTargetException) {
 			val target = e.targetException ?: e
-			val mapped = if (isUnauthorized(target)) {
+			val mapped = if (target.javaClass.simpleName == "MatrixApi" &&
+				mapLoginFailure(target) == RecoverableErrorDetail.RATE_LIMITED
+			) {
+				RecoverableErrorDetail.RATE_LIMITED
+			} else if (isUnauthorized(target)) {
 				handleSessionExpired()
 				RecoverableErrorDetail.SESSION_EXPIRED
 			} else {
 				mapThrowable(target)
 			}
 			failureDetail = mapped
-			MatrixLoginClient.RestoreResult.Failed(mapped, savedHomeserverUrl)
+			MatrixLoginClient.RestoreResult.Failed(mapped, savedHomeserverUrl, retryAfterMs(target, mapped))
 		} catch (e: ReflectiveOperationException) {
 			MatrixLoginClient.RestoreResult.NotFound
 		} catch (e: LinkageError) {
@@ -536,6 +549,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			MatrixLoginClient.RestoreResult.NotFound
 		} catch (e: IOException) {
 			MatrixLoginClient.RestoreResult.NotFound
+		} catch (e: Exception) {
+			val mapped = mapLoginFailure(e)
+			if (mapped != RecoverableErrorDetail.RATE_LIMITED) throw e
+			failureDetail = mapped
+			MatrixLoginClient.RestoreResult.Failed(mapped, savedHomeserverUrl, retryAfterMs(e, mapped))
 		} finally {
 			if (!success) {
 				synchronized(lifecycleLock) {
@@ -3941,13 +3959,31 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		if (throwable.javaClass.simpleName != "MatrixApi") return LOGIN_FAILED
 		return try {
 			val kind = throwable.javaClass.getMethod("getKind").invoke(throwable)
-			if (kind.javaClass.simpleName in setOf("Forbidden", "Unauthorized")) {
+			if (kind.javaClass.simpleName == "LimitExceeded") {
+				RecoverableErrorDetail.RATE_LIMITED
+			} else if (kind.javaClass.simpleName in setOf("Forbidden", "Unauthorized")) {
 				INVALID_CREDENTIALS
 			} else {
 				LOGIN_FAILED
 			}
 		} catch (e: ReflectiveOperationException) {
 			LOGIN_FAILED
+		}
+	}
+
+	private fun retryAfterMs(throwable: Throwable, detail: RecoverableErrorDetail): Long? {
+		if (detail != RecoverableErrorDetail.RATE_LIMITED) return null
+		return try {
+			val kind = throwable.javaClass.getMethod("getKind").invoke(throwable)
+			val value = kind.javaClass.getMethod("getRetryAfterMs-6VbMDqA").invoke(kind)
+			val delay = when (value) {
+				is ULong -> if (value <= Long.MAX_VALUE.toULong()) value.toLong() else null
+				is Number -> value.toLong()
+				else -> null
+			}
+			delay?.takeIf { it > 0 }
+		} catch (_: ReflectiveOperationException) {
+			null
 		}
 	}
 

@@ -43,6 +43,7 @@ class MatrixSetupViewModelTest {
 		var starts = 0
 		var submissions = 0
 		var failLogin = false
+		var rateLimited = false
 		var failStart = false
 		var logouts = 0
 		var failLogout = false
@@ -83,6 +84,14 @@ class MatrixSetupViewModelTest {
 		override fun submitCredentials(username: String, password: String) {
 			submissions++
 			if (failLogin) throw IllegalStateException("sensitive SDK response")
+			if (rateLimited) {
+				current = current.copy(
+					authState = MatrixAuthState.RECOVERABLE_ERROR,
+					errorDetail = RecoverableErrorDetail.RATE_LIMITED,
+					retryAfterMs = 2000,
+				)
+				return
+			}
 			current = current.copy(authState = MatrixAuthState.READY)
 		}
 		override fun close() = error("UI must not close the shared session")
@@ -205,6 +214,28 @@ class MatrixSetupViewModelTest {
 		model.submitCredentials("user", "test password")
 		assertTrue(queue.actions.isEmpty())
 		assertEquals(0, session.submissions)
+	}
+
+	@Test fun rateLimitStaysOnCredentialsAndAllowsRetry() {
+		val session = Session()
+		val queue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, queue, true)
+		model.start()
+		queue.runNext()
+		model.submitHomeserver("https://example.org")
+		queue.runNext()
+		session.rateLimited = true
+		model.submitCredentials("user", "password")
+		queue.runNext()
+		val state = model.state.value!!
+		assertEquals(RecoverableErrorDetail.RATE_LIMITED, state.snapshot!!.errorDetail)
+		assertEquals(2000L, state.snapshot!!.retryAfterMs)
+		assertEquals(MatrixSetupStep.CREDENTIALS, setupStep(state.snapshot!!))
+		assertFalse(state.busy)
+		session.rateLimited = false
+		model.submitCredentials("user", "password")
+		queue.runNext()
+		assertEquals(MatrixSetupStep.READY, setupStep(model.state.value!!.snapshot!!))
 	}
 
 	@Test fun loginActionsAreSerializedAndFailureAllowsCredentialRetry() {

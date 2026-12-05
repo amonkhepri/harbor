@@ -23,6 +23,9 @@ interface MatrixLoginClient {
 	 */
 	fun restore(storeConfiguration: MatrixStoreConfiguration): RestoreResult
 
+	/** Delay from the most recent rate-limited login, when supplied by the SDK. */
+	fun loginRetryAfterMs(): Long? = null
+
 	fun logout()
 	fun close()
 
@@ -37,6 +40,7 @@ interface MatrixLoginClient {
 		data class Failed @JvmOverloads constructor(
 			val detail: RecoverableErrorDetail,
 			val homeserverUrl: String? = null,
+			val retryAfterMs: Long? = null,
 		) : RestoreResult()
 	}
 }

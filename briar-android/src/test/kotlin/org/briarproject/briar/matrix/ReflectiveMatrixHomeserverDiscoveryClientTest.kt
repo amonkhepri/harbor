@@ -17,6 +17,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.matrix.rustcomponents.sdk.ClientBuildException
 import org.matrix.rustcomponents.sdk.ClientException
+import org.matrix.rustcomponents.sdk.ErrorKind
 import org.matrix.rustcomponents.sdk.FakeMatrixSdkState
 import org.matrix.rustcomponents.sdk.FakeRoomSpec
 import org.matrix.rustcomponents.sdk.Membership
@@ -32,6 +33,54 @@ class ReflectiveMatrixHomeserverDiscoveryClientTest {
 	@After
 	fun tearDown() {
 		FakeMatrixSdkState.reset()
+	}
+
+	@Test
+	fun `structured rate limits propagate optional login delay`() {
+		val client = newSessionClient()
+		for (delay in listOf(1500uL, 0uL, null)) {
+			FakeMatrixSdkState.loginException = ClientException.MatrixApi(
+				ErrorKind.LimitExceeded(delay),
+				"M_LIMIT_EXCEEDED",
+				"private",
+				"private",
+			)
+			assertEquals(
+				org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.RATE_LIMITED,
+				client.login("https://matrix.example.org", "alice", "password", null),
+			)
+			assertEquals(if (delay == 1500uL) 1500L else null, client.loginRetryAfterMs())
+		}
+	}
+
+	@Test
+	fun `restore rate limit retains sidecar and homeserver`() {
+		val original = fakeStoreConfiguration()
+		val client = newSessionClient()
+		assertEquals(NONE, client.login("https://matrix.example.org", "alice", "password", original))
+		client.close()
+		for ((index, delay) in listOf(2300uL, null).withIndex()) {
+			val cold = MatrixStoreConfiguration(
+				testFolder.newFolder("limited-$index"),
+				original.databaseName,
+				original.copyEncryptionKey(),
+			)
+			original.directory.copyRecursively(cold.directory, overwrite = true)
+			FakeMatrixSdkState.restoreSessionException = ClientException.MatrixApi(
+				ErrorKind.LimitExceeded(delay),
+				"M_LIMIT_EXCEEDED",
+				"private",
+				"private",
+			)
+			val result = newSessionClient().restore(cold) as RestoreResult.Failed
+			assertEquals(
+				org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.RATE_LIMITED,
+				result.detail,
+			)
+			assertEquals("https://matrix.example.org", result.homeserverUrl)
+			assertEquals(delay?.toLong(), result.retryAfterMs)
+			assertTrue(File(cold.directory, "session").isFile)
+		}
 	}
 
 	@Test

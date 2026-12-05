@@ -18,6 +18,14 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class MatrixSetupActivityTest {
+	@Test fun rateLimitMessageExplainsWait() {
+		val app = RuntimeEnvironment.getApplication()
+		assertEquals(
+			"Homeserver rate limit reached. Please wait before retrying.",
+			app.getString(rateLimitMessage()),
+		)
+	}
+
 	@Test fun homeserverLineTracksReadySnapshotAndClearsStaleText() {
 		val app = RuntimeEnvironment.getApplication()
 		app.setTheme(R.style.BriarTheme)

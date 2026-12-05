@@ -35,8 +35,15 @@ sealed class ClientBuildException(message: String) : Exception(message) {
  * [Exception], not `@Throws`-annotated here — annotating it would make the fake claim a
  * declared-throws contract the real interface does not have.
  */
+sealed class ErrorKind {
+	data class LimitExceeded(val retryAfterMs: ULong?) : ErrorKind()
+	object Forbidden : ErrorKind()
+}
+
 sealed class ClientException(message: String) : Exception(message) {
 	class Generic(val msg: String, val details: String) : ClientException(msg)
+	class MatrixApi(val kind: ErrorKind, val code: String, val msg: String, val details: String) :
+		ClientException(msg)
 }
 
 enum class SlidingSyncVersion { NONE, NATIVE }
@@ -979,6 +986,7 @@ class Client internal constructor(
 		deviceId: String?,
 	) {
 		FakeMatrixSdkState.loginCallCount++
+		FakeMatrixSdkState.loginException?.let { throw it }
 		session = Session(
 			accessToken = "fake-access-token",
 			refreshToken = null,
@@ -1406,6 +1414,7 @@ object FakeMatrixSdkState {
 	var lastPassphrase: String? = null
 	var loginCallCount = 0
 	var restoreSessionCallCount = 0
+	var loginException: Exception? = null
 	var restoreSessionException: Exception? = null
 	var logoutCallCount = 0
 	var tokenRefreshCallCount = 0
@@ -1620,6 +1629,7 @@ object FakeMatrixSdkState {
 		lastPassphrase = null
 		loginCallCount = 0
 		restoreSessionCallCount = 0
+		loginException = null
 		restoreSessionException = null
 		logoutCallCount = 0
 		tokenRefreshCallCount = 0

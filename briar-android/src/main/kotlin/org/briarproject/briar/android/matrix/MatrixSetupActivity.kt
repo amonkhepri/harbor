@@ -168,6 +168,7 @@ class MatrixSetupActivity : BriarActivity() {
 				error == RecoverableErrorDetail.PERSISTED_SESSION_IDENTITY_UNVERIFIED ->
 				R.string.matrix_store_failed
 			error == RecoverableErrorDetail.SESSION_EXPIRED -> R.string.matrix_session_expired
+			error == RecoverableErrorDetail.RATE_LIMITED -> rateLimitMessage()
 			step == MatrixSetupStep.UNAVAILABLE -> R.string.matrix_unavailable
 			state.actionFailed || (error != null && error != RecoverableErrorDetail.NONE) ->
 				R.string.matrix_setup_failed
@@ -280,3 +281,5 @@ internal fun renderConnectedHomeserver(view: TextView, snapshot: MatrixAuthSessi
 	view.visibility = if (url != null) View.VISIBLE else View.GONE
 	view.text = url?.let { view.context.getString(R.string.matrix_connected_homeserver, it) }.orEmpty()
 }
+
+internal fun rateLimitMessage(): Int = R.string.matrix_rate_limited
