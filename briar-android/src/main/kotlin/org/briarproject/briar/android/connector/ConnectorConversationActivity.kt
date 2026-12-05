@@ -15,6 +15,7 @@ import android.text.TextWatcher
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import android.widget.Button
 import android.widget.EditText
@@ -527,6 +528,22 @@ class ConnectorConversationActivity : BriarActivity() {
 		component.inject(this)
 	}
 
+	internal fun registerTimelineScrollListener(recyclerView: RecyclerView) {
+		recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+			override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+				if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+					val inputMethodManager = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+					inputMethodManager.hideSoftInputFromWindow(composeText.windowToken, 0)
+				}
+			}
+
+			override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+				super.onScrolled(recyclerView, dx, dy)
+				updateJumpToLatestVisibility()
+			}
+		})
+	}
+
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
 		sweepOrphanedDownloads(cacheDir)
@@ -587,12 +604,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				jumpToLatestButton.visibility = View.GONE
 			}
 		}
-		list.recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-			override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-				super.onScrolled(recyclerView, dx, dy)
-				updateJumpToLatestVisibility()
-			}
-		})
+		registerTimelineScrollListener(list.recyclerView)
 		typingIndicator = findViewById(R.id.connectorConversationTypingIndicator)
 
 		findBar = findViewById(R.id.connectorConversationFindBar)
