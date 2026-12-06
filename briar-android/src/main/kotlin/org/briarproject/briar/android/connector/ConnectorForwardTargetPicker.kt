@@ -5,6 +5,8 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
 import androidx.appcompat.app.AlertDialog
 import org.briarproject.briar.R
 import org.briarproject.briar.api.connector.ConnectorSources
@@ -58,13 +60,25 @@ internal object ConnectorForwardTargetPicker {
 			}
 			override fun afterTextChanged(s: Editable?) = Unit
 		})
-		return AlertDialog.Builder(context, R.style.BriarDialogTheme)
+		val list = ListView(context).apply {
+			id = android.R.id.list
+			this.adapter = adapter
+		}
+		val content = LinearLayout(context).apply {
+			orientation = LinearLayout.VERTICAL
+			addView(search)
+			addView(
+				list,
+				LinearLayout.LayoutParams(
+					LinearLayout.LayoutParams.MATCH_PARENT,
+					0,
+					1f,
+				),
+			)
+		}
+		val dialog = AlertDialog.Builder(context, R.style.BriarDialogTheme)
 			.setTitle(R.string.connector_forward_target_title)
-			.setView(search)
-			.setAdapter(adapter) { _, which ->
-				handled = true
-				onTargetSelected(visibleTargets[which])
-			}
+			.setView(content)
 			.setNegativeButton(R.string.cancel) { _, _ ->
 				if (!handled) {
 					handled = true
@@ -77,7 +91,17 @@ internal object ConnectorForwardTargetPicker {
 					onCancel?.invoke()
 				}
 			}
-			.show()
+			.create()
+		list.setOnItemClickListener { _, _, position, _ ->
+			val target = visibleTargets.getOrNull(position)
+			if (target != null) {
+				handled = true
+				dialog.dismiss()
+				onTargetSelected(target)
+			}
+		}
+		dialog.show()
+		return dialog
 	}
 
 	fun showConfirmDialog(

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.DialogInterface
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ListView
 import java.util.concurrent.Executor
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
@@ -76,7 +77,8 @@ class ConnectorForwardTargetPickerTest {
 			{ selected = it },
 		)
 		assertNotNull(picker)
-		picker.listView.performItemClick(picker.listView.adapter.getView(1, null, null), 1, 1L)
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		list.performItemClick(list.adapter.getView(1, null, null), 1, 1L)
 		assertEquals(targets[1], selected)
 
 		var confirmed = false
@@ -106,16 +108,20 @@ class ConnectorForwardTargetPickerTest {
 			{ selected = it },
 		)
 		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
 		search.setText("東京")
-		assertEquals(1, picker.listView.adapter.count)
-		assertEquals("Café 東京", picker.listView.adapter.getItem(0))
+		assertEquals(1, list.adapter.count)
+		assertEquals("Café 東京", list.adapter.getItem(0))
 		search.setText("missing")
-		assertFalse(picker.listView.adapter.isEnabled(0))
+		assertFalse(list.adapter.isEnabled(0))
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
+		assertNull(selected)
+		assertTrue(picker.isShowing)
 		search.setText("")
-		assertEquals(2, picker.listView.adapter.count)
+		assertEquals(2, list.adapter.count)
 		targets.clear()
 		search.setText("café")
-		picker.listView.performItemClick(picker.listView.adapter.getView(0, null, null), 0, 0L)
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
 		assertEquals(targetRoomId, selected?.threadId)
 	}
 
