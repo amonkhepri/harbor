@@ -52,7 +52,7 @@ internal object ConnectorCachedFileCopy {
 		if (!source.isFile) return Result.MISSING_SOURCE
 		return try {
 			source.inputStream().use { input ->
-				val output = resolver.openOutputStream(destination) ?: return Result.FAILED
+				val output = resolver.openOutputStream(destination, "wt") ?: return Result.FAILED
 				output.use { input.copyTo(it) }
 			}
 			Result.SAVED

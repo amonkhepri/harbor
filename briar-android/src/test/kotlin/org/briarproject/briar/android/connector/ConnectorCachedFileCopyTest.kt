@@ -39,7 +39,7 @@ class ConnectorCachedFileCopyTest {
 	fun copiesBytesOnIoExecutor() {
 		val source = folder.newFile().apply { writeBytes(byteArrayOf(1, 2, 3)) }
 		val output = ByteArrayOutputStream()
-		`when`(resolver.openOutputStream(uri)).thenReturn(output)
+		`when`(resolver.openOutputStream(uri, "wt")).thenReturn(output)
 		val caller = Thread.currentThread()
 		val executor = Executors.newSingleThreadExecutor()
 		try {
@@ -63,7 +63,7 @@ class ConnectorCachedFileCopyTest {
 		ConnectorCachedFileCopy.copy(missing, uri, resolver, Runnable::run) { result = it }
 		assertEquals(ConnectorCachedFileCopy.Result.MISSING_SOURCE, result)
 		val source = folder.newFile()
-		`when`(resolver.openOutputStream(uri)).thenThrow(FileNotFoundException())
+		`when`(resolver.openOutputStream(uri, "wt")).thenThrow(FileNotFoundException())
 		ConnectorCachedFileCopy.copy(source, uri, resolver, Runnable::run) { result = it }
 		assertEquals(ConnectorCachedFileCopy.Result.FAILED, result)
 		ConnectorCachedFileCopy.copy(source, Uri.parse("file:///tmp/out"), resolver, Runnable::run) {
