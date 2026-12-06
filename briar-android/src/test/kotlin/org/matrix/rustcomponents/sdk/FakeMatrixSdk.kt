@@ -75,8 +75,6 @@ data class RoomMember(
 class RoomMembersIterator(private val members: List<RoomMember>) : AutoCloseable {
 	private var cursor = 0
 
-	fun len(): UInt = (members.size - cursor).coerceAtLeast(0).toUInt()
-
 	fun nextChunk(chunkSize: UInt): List<RoomMember>? {
 		FakeMatrixSdkState.roomMembersChunkSizes.add(chunkSize.toInt())
 		val size = chunkSize.toInt()
@@ -244,7 +242,6 @@ class Room(
 
 	suspend fun members(): RoomMembersIterator {
 		FakeMatrixSdkState.roomMembersCallCount++
-		FakeMatrixSdkState.onRoomMembers?.invoke()
 		FakeMatrixSdkState.roomMembersFailureToThrow?.let { throw it }
 		val iterator = RoomMembersIterator(FakeMatrixSdkState.roomMembersByRoom[roomId].orEmpty())
 		val onContinuation = FakeMatrixSdkState.onRoomMembersContinuation
@@ -1613,7 +1610,6 @@ object FakeMatrixSdkState {
 	var roomMembersIteratorCloseCount = 0
 	val roomMembersChunkSizes = mutableListOf<Int>()
 	var roomMembersFailureToThrow: Exception? = null
-	var onRoomMembers: (() -> Unit)? = null
 	var onRoomMembersContinuation:
 		((kotlin.coroutines.Continuation<RoomMembersIterator>, RoomMembersIterator) -> Unit)? = null
 	var getMediaFileCallCount = 0
@@ -1696,7 +1692,6 @@ object FakeMatrixSdkState {
 		roomMembersIteratorCloseCount = 0
 		roomMembersChunkSizes.clear()
 		roomMembersFailureToThrow = null
-		onRoomMembers = null
 		onRoomMembersContinuation = null
 		onSessionConstruct = null
 		onSessionRead = null

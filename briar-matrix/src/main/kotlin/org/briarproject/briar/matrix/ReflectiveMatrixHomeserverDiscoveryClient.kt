@@ -242,8 +242,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			}
 			if (hasMore || !lastChunkFull) break
 		}
-		if (!hasMore && lastChunkFull && scanned >= maxScan && members.isNotEmpty()) {
-			hasMore = true
+		if (!hasMore && lastChunkFull && scanned >= maxScan) {
+			if (!isCurrent() || Thread.currentThread().isInterrupted) return null
+			if (!(nextChunk.invoke(iterator, 1) as? List<*>).isNullOrEmpty()) hasMore = true
 		}
 		if (!isCurrent() || Thread.currentThread().isInterrupted) return null
 		return ConnectorRoomMembers.MemberPage(members, hasMore)

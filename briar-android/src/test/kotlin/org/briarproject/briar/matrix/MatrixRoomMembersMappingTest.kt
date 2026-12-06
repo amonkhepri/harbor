@@ -2,6 +2,8 @@ package org.briarproject.briar.matrix
 
 import org.briarproject.bramble.test.SettableClock
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.INVITED
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOINED
 import org.briarproject.briar.api.connector.ReadOnlyConnector
@@ -60,10 +62,10 @@ class MatrixRoomMembersMappingTest {
 		assertFalse(page.hasMore)
 		assertEquals(
 			listOf(
-				ConnectorRoomMembers.Member("@alice:example.org", "Alice", JOINED),
-				ConnectorRoomMembers.Member("@bob:example.org", null, JOINED),
-				ConnectorRoomMembers.Member("@blank:example.org", null, JOINED),
-				ConnectorRoomMembers.Member("@carol:example.org", "Carol", INVITED),
+				Member("@alice:example.org", "Alice", JOINED),
+				Member("@bob:example.org", null, JOINED),
+				Member("@blank:example.org", null, JOINED),
+				Member("@carol:example.org", "Carol", INVITED),
 			),
 			page.members,
 		)
@@ -90,40 +92,17 @@ class MatrixRoomMembersMappingTest {
 	}
 
 	@Test
-	fun `logout fences prepared handle before and during in-flight fetch`() {
-		loginWithMembers(listOf(RoomMember("@alice:example.org", "Alice", MembershipState.Join)))
-		val beforeLogout = client.prepareRoomMembers(room)!!
-		client.logout()
-		assertFalse(beforeLogout.isCurrent())
-		assertNull(beforeLogout.loadMembers(10))
-		assertEquals(0, FakeMatrixSdkState.roomMembersCallCount)
+	fun `scan budget exhaustion signals incomplete empty page only when entries remain`() {
+		val inactive = List(12) { RoomMember("@left$it:example.org", null, MembershipState.Leave) }
+		loginWithMembers(inactive + RoomMember("@late:example.org", "Late", MembershipState.Join))
+		assertEquals(MemberPage(emptyList(), true), client.prepareRoomMembers(room)!!.loadMembers(2))
 
-		loginWithMembers(listOf(RoomMember("@alice:example.org", "Alice", MembershipState.Join)))
-		val entered = CountDownLatch(1)
-		val loggedOut = CountDownLatch(1)
-		FakeMatrixSdkState.onRoomMembersContinuation = { continuation, iterator ->
-			entered.countDown()
-			thread {
-				loggedOut.await(5, TimeUnit.SECONDS)
-				continuation.resume(iterator)
-			}
-		}
-		val inFlight = client.prepareRoomMembers(room)!!
-		var result: ConnectorRoomMembers.MemberPage? =
-			ConnectorRoomMembers.MemberPage(emptyList(), false)
-		val loader = thread { result = inFlight.loadMembers(10) }
-		assertTrue(entered.await(5, TimeUnit.SECONDS))
-		client.logout()
-		loggedOut.countDown()
-		loader.join(5_000)
-		assertNull(result)
-		assertEquals(1, FakeMatrixSdkState.roomMembersIteratorCloseCount)
-		assertEquals(1, FakeMatrixSdkState.roomCloseCount)
+		FakeMatrixSdkState.roomMembersByRoom = mapOf(room to inactive)
+		assertEquals(MemberPage(emptyList(), false), client.prepareRoomMembers(room)!!.loadMembers(2))
 	}
 
-	@Test
-	fun `interruption abandons a late iterator`() {
-		loginWithMembers(listOf(RoomMember("@alice:example.org")))
+	private fun runInFlightFetch(onEntered: (loader: Thread, release: CountDownLatch) -> Unit) {
+		loginWithMembers(listOf(RoomMember("@alice:example.org", "Alice", MembershipState.Join)))
 		val entered = CountDownLatch(1)
 		val release = CountDownLatch(1)
 		lateinit var delivery: Thread
@@ -135,16 +114,38 @@ class MatrixRoomMembersMappingTest {
 			entered.countDown()
 		}
 		val prepared = client.prepareRoomMembers(room)!!
-		var result: ConnectorRoomMembers.MemberPage? = ConnectorRoomMembers.MemberPage(emptyList())
+		var result: MemberPage? = MemberPage(emptyList())
 		val loader = thread { result = prepared.loadMembers(10) }
 		assertTrue(entered.await(5, TimeUnit.SECONDS))
-		loader.interrupt()
+		onEntered(loader, release)
 		loader.join(5_000)
-		assertNull(result)
-		release.countDown()
 		delivery.join(5_000)
+		assertNull(result)
 		assertEquals(1, FakeMatrixSdkState.roomMembersIteratorCloseCount)
 		assertEquals(1, FakeMatrixSdkState.roomCloseCount)
+	}
+
+	@Test
+	fun `logout fences prepared handle before and during in-flight fetch`() {
+		loginWithMembers(listOf(RoomMember("@alice:example.org", "Alice", MembershipState.Join)))
+		val beforeLogout = client.prepareRoomMembers(room)!!
+		client.logout()
+		assertFalse(beforeLogout.isCurrent())
+		assertNull(beforeLogout.loadMembers(10))
+		assertEquals(0, FakeMatrixSdkState.roomMembersCallCount)
+		runInFlightFetch { _, release ->
+			client.logout()
+			release.countDown()
+		}
+	}
+
+	@Test
+	fun `interruption abandons a late iterator`() {
+		runInFlightFetch { loader, release ->
+			loader.interrupt()
+			loader.join(5_000)
+			release.countDown()
+		}
 	}
 
 	@Test
