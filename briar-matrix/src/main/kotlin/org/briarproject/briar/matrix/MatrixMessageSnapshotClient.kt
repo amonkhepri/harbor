@@ -33,6 +33,9 @@ interface MatrixMessageSnapshotClient {
 	 */
 	fun getRecentMessages(roomId: String, limit: Int): List<MatrixMessageSnapshot>?
 
+	/** Requests one older page; null means the request or snapshot failed. */
+	fun loadOlderMessages(roomId: String, limit: Int): MatrixOlderMessagePage? = null
+
 	/**
 	 * Subscribes to live timeline updates for [roomId] (MX-045). Returns null if no session
 	 * is retained or [roomId] cannot be observed.
@@ -92,3 +95,9 @@ data class MatrixMessageSnapshot(
 	val isAction: Boolean
 		get() = isEmote
 }
+
+/** The newly loaded messages and the SDK's end-of-history result. */
+data class MatrixOlderMessagePage(
+	val messages: List<MatrixMessageSnapshot>,
+	val reachedStart: Boolean,
+)

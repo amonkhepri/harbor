@@ -830,6 +830,61 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 	}
 
 	@Test
+	fun `older page reports messages and end of history from one request`() {
+		for (reachedStart in listOf(false, true)) {
+			FakeMatrixSdkState.reset()
+			val client = loggedInClient()
+			FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+			FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+				TimelineDiff.Reset(listOf(remoteEvent("\$new:example.org", "new", 2_000uL))),
+			)
+			FakeMatrixSdkState.timelineDiffsAfterPagination = listOf(
+				TimelineDiff.Reset(
+					listOf(
+						remoteEvent("\$old:example.org", "old", 1_000uL),
+						remoteEvent("\$new:example.org", "new", 2_000uL),
+					),
+				),
+			)
+			FakeMatrixSdkState.paginationHitTimelineStart = reachedStart
+
+			val page = client.loadOlderMessages("!room:example.org", 10)!!
+
+			assertEquals(listOf("\$old:example.org"), page.messages.map { it.eventId })
+			assertEquals(reachedStart, page.reachedStart)
+			assertEquals(1, FakeMatrixSdkState.paginationCallCount)
+			assertEquals(listOf(10), FakeMatrixSdkState.paginationRequestedEventCounts)
+			assertEquals(2, FakeMatrixSdkState.taskCloseCount)
+			assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
+			assertEquals(1, FakeMatrixSdkState.roomCloseCount)
+		}
+	}
+
+	@Test
+	fun `older page failure does not return the initial snapshot and expires unauthorized session`() {
+		for (unauthorized in listOf(false, true)) {
+			FakeMatrixSdkState.reset()
+			val client = loggedInClient()
+			var expired = false
+			client.setOnSessionExpiredListener { expired = true }
+			FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+			FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+				TimelineDiff.Reset(listOf(remoteEvent("\$new:example.org", "new", 2_000uL))),
+			)
+			FakeMatrixSdkState.paginationFailureToThrow = IllegalStateException(
+				if (unauthorized) "M_UNKNOWN_TOKEN" else "failed",
+			)
+
+			assertEquals(null, client.loadOlderMessages("!room:example.org", 10))
+			assertEquals(unauthorized, expired)
+			assertEquals(1, FakeMatrixSdkState.paginationCallCount)
+			assertEquals(1, FakeMatrixSdkState.taskCloseCount)
+			assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
+			assertEquals(1, FakeMatrixSdkState.roomCloseCount)
+		}
+	}
+
+	@Test
 	fun `getRecentMessages deduplicates overlapping timeline events across pagination`() {
 		val client = loggedInClient()
 		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))

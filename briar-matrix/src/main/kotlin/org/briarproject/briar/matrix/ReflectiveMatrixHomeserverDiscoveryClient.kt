@@ -1182,6 +1182,45 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
+	@Synchronized
+	override fun loadOlderMessages(roomId: String, limit: Int): MatrixOlderMessagePage? {
+		if (limit <= 0) return null
+		val client = loginClient ?: return null
+		var room: Any? = null
+		var timeline: Any? = null
+		return try {
+			room = client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
+				?: throw SnapshotAdapterFailure()
+			val membership = room.javaClass.getMethod("membership").invoke(room) as? Enum<*>
+			if (membership?.name != "JOINED") return null
+			val loadedTimeline =
+				invokeCloseableValue(room, "timeline", emptyArray(), emptyArray(), ::closeQuietly)
+			timeline = loadedTimeline
+			val listenerClass = Class.forName(TIMELINE_LISTENER_CLASS_NAME)
+			val initialIds = readTimelineSnapshot(loadedTimeline, listenerClass).map { it.eventId }.toSet()
+			val reachedStart = invokeValue(
+				loadedTimeline,
+				PAGINATE_BACKWARDS_METHOD_NAME,
+				arrayOf(Short::class.javaPrimitiveType ?: throw SnapshotAdapterFailure()),
+				arrayOf(limit.coerceAtMost(MAX_UNSIGNED_SHORT).toShort()),
+			) as? Boolean ?: throw SnapshotAdapterFailure()
+			val messages = deduplicateSnapshots(readTimelineSnapshot(loadedTimeline, listenerClass))
+				.filterNot { it.eventId in initialIds }
+			MatrixOlderMessagePage(messages, reachedStart)
+		} catch (e: InterruptedException) {
+			Thread.currentThread().interrupt()
+			null
+		} catch (e: Exception) {
+			if (isUnauthorized(e)) handleSessionExpired()
+			null
+		} catch (e: LinkageError) {
+			null
+		} finally {
+			closeQuietly(timeline)
+			closeQuietly(room)
+		}
+	}
+
 	/**
 	 * Sends [text] as a plain-text message into [roomId] (MX-013). `Timeline
 	 * .createMessageContent` is a synchronous call that builds a
@@ -3996,6 +4035,15 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		parameterTypes: Array<Class<*>>,
 		arguments: Array<Any?>,
 	) {
+		invokeValue(target, methodName, parameterTypes, arguments)
+	}
+
+	private fun invokeValue(
+		target: Any,
+		methodName: String,
+		parameterTypes: Array<Class<*>>,
+		arguments: Array<Any?>,
+	): Any? {
 		val method = target.javaClass.getMethod(
 			methodName,
 			*(parameterTypes + Continuation::class.java),
@@ -4010,9 +4058,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			}
 		}
 		val invokeResult = method.invoke(target, *(arguments + continuation))
-		if (invokeResult !== COROUTINE_SUSPENDED) return
+		if (invokeResult !== COROUTINE_SUSPENDED) return invokeResult
 		if (!latch.await(discoveryTimeoutMs, TimeUnit.MILLISECONDS)) throw DiscoveryAdapterFailure()
-		(outcome.get() ?: throw DiscoveryAdapterFailure()).getOrThrow()
+		return (outcome.get() ?: throw DiscoveryAdapterFailure()).getOrThrow()
 	}
 
 	/**

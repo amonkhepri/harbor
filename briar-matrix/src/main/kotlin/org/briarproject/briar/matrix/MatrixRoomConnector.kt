@@ -17,6 +17,8 @@ import org.briarproject.briar.api.connector.ConnectorMessageReadResult.LoadFaile
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.SessionExpired
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.Success
 import org.briarproject.briar.api.connector.ConnectorMediaKind
+import org.briarproject.briar.api.connector.ConnectorOlderMessageLoader
+import org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorNavigationContext
 import org.briarproject.briar.api.connector.ConnectorReadMarker
@@ -92,6 +94,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorRoomObserver,
 	ConnectorTypingObserver,
 	ConnectorThumbnailLoader,
+	ConnectorOlderMessageLoader,
 	ConnectorReconnectAction {
 	override val source: ConnectorSource = ConnectorSources.MATRIX
 
@@ -236,34 +239,52 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		if (!isAuthorized()) return LoadFailed
 		val snapshots = messageSnapshotClient.getRecentMessages(threadId, limit)
 			?: return if (isSessionExpired()) SessionExpired else LoadFailed
-		return Success(
-			snapshots.map { snapshot ->
-				ConnectorMessage(
-					source = source,
-					threadId = threadId,
-					messageId = snapshot.eventId,
-					dateSeconds = snapshot.originServerTimestampSeconds
-						.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
-						.toInt(),
-					isOutgoing = snapshot.isOutgoing,
-					text = snapshot.bodyText,
-					sourceMessageOrder = snapshot.originServerTimestampSeconds,
-					type = snapshot.type,
-					isEdited = snapshot.isEdited,
-					isReply = snapshot.isReply,
-					reactions = snapshot.reactions,
-					attachment = snapshot.attachment,
-					receiptState = snapshot.receiptState,
-					sender = if (snapshot.isOutgoing && !snapshot.isEmote) {
-						null
-					} else {
-						snapshot.senderDisplayName?.takeIf { it.isNotBlank() } ?: snapshot.senderId
-					},
-					isEmote = snapshot.isEmote,
-					isHighlighted = snapshot.isHighlighted,
-					isNotice = snapshot.isNotice,
-				)
+		return Success(mapMessages(threadId, snapshots))
+	}
+
+	override fun loadOlderMessages(threadId: String, limit: Int): ConnectorOlderMessageReadResult {
+		if (isSessionExpired()) return ConnectorOlderMessageReadResult.SessionExpired
+		if (!isAuthorized()) return ConnectorOlderMessageReadResult.LoadFailed
+		val page = messageSnapshotClient.loadOlderMessages(threadId, limit)
+			?: return if (isSessionExpired()) {
+				ConnectorOlderMessageReadResult.SessionExpired
+			} else {
+				ConnectorOlderMessageReadResult.LoadFailed
+			}
+		return ConnectorOlderMessageReadResult.Success(
+			mapMessages(threadId, page.messages),
+			page.reachedStart,
+		)
+	}
+
+	private fun mapMessages(
+		threadId: String,
+		snapshots: List<MatrixMessageSnapshot>,
+	): List<ConnectorMessage> = snapshots.map { snapshot ->
+		ConnectorMessage(
+			source = source,
+			threadId = threadId,
+			messageId = snapshot.eventId,
+			dateSeconds = snapshot.originServerTimestampSeconds
+				.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
+				.toInt(),
+			isOutgoing = snapshot.isOutgoing,
+			text = snapshot.bodyText,
+			sourceMessageOrder = snapshot.originServerTimestampSeconds,
+			type = snapshot.type,
+			isEdited = snapshot.isEdited,
+			isReply = snapshot.isReply,
+			reactions = snapshot.reactions,
+			attachment = snapshot.attachment,
+			receiptState = snapshot.receiptState,
+			sender = if (snapshot.isOutgoing && !snapshot.isEmote) {
+				null
+			} else {
+				snapshot.senderDisplayName?.takeIf { it.isNotBlank() } ?: snapshot.senderId
 			},
+			isEmote = snapshot.isEmote,
+			isHighlighted = snapshot.isHighlighted,
+			isNotice = snapshot.isNotice,
 		)
 	}
 

@@ -425,6 +425,33 @@ class MatrixRoomConnectorTest {
 	}
 
 	@Test
+	fun `older page maps messages and distinguishes failure and session expiry`() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
+		val snapshot = MatrixMessageSnapshot("\$old", "@alice", "older", 42L, false)
+		val client = FakeMessageSnapshotClient(emptyList())
+		val connector = connector(messageSnapshotClient = client, authSession = auth)
+		client.olderPage = MatrixOlderMessagePage(listOf(snapshot), true)
+
+		val result = connector.loadOlderMessages("!room", 5) as
+			org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult.Success
+		assertEquals(true, result.reachedStart)
+		assertEquals("\$old", result.messages.single().messageId)
+		assertEquals("!room", client.lastRequestedRoomId)
+		assertEquals(5, client.lastRequestedLimit)
+
+		client.olderPage = null
+		assertEquals(
+			org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult.LoadFailed,
+			connector.loadOlderMessages("!room", 5),
+		)
+		auth.expireSession()
+		assertEquals(
+			org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult.SessionExpired,
+			connector.loadOlderMessages("!room", 5),
+		)
+	}
+
+	@Test
 	fun `Matrix image snapshots use shared photo placeholders in inbox and conversation`() {
 		val snapshot = MatrixMessageSnapshot(
 			eventId = "\$image:example.org",
@@ -1199,6 +1226,13 @@ class MatrixRoomConnectorTest {
 		var lastRequestedAttachment: ConnectorAttachmentMetadata? = null
 			private set
 		var thumbnailToReturn: ByteArray? = null
+		var olderPage: MatrixOlderMessagePage? = null
+
+		override fun loadOlderMessages(roomId: String, limit: Int): MatrixOlderMessagePage? {
+			lastRequestedRoomId = roomId
+			lastRequestedLimit = limit
+			return olderPage
+		}
 
 		override fun getRecentMessages(roomId: String, limit: Int): List<MatrixMessageSnapshot>? {
 			lastRequestedRoomId = roomId
