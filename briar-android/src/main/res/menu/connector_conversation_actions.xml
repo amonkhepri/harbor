@@ -27,6 +27,11 @@
 		android:title="@string/connector_leave_room"
 		app:showAsAction="never" />
 	<item
+		android:id="@+id/action_connector_room_members"
+		android:title="@string/connector_room_members"
+		app:showAsAction="never" />
+
+	<item
 		android:id="@+id/action_connector_notifications"
 		android:title="@string/connector_room_notifications"
 		app:showAsAction="never" />

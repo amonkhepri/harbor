@@ -80,6 +80,7 @@ import org.briarproject.briar.api.connector.ConnectorNavigationContext
 import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.connector.ConnectorReconnectAction
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
+import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomObserver
 import org.briarproject.briar.api.connector.ConnectorTypingObserver
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker
@@ -328,6 +329,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 
 		private const val MESSAGE_LIMIT = 50
+		internal const val ROOM_MEMBERS_PAGE_SIZE = 50
 		private const val REFRESH_INTERVAL_MS = 15_000L
 		internal const val TYPING_EXPIRY_MS = 5_000L
 		private const val STATE_LAYOUT_MANAGER = "layoutManager"
@@ -566,6 +568,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 	private var loadFailedSnackbar: Snackbar? = null
+
+	@Volatile internal var activeMembersDialog: AlertDialog? = null
 	private var lastLoadFailed = false
 	private var roomObserverSubscription: ConnectorRoomObserver.RoomSubscription? = null
 	private var roomUpdateCoalescer: ConnectorRoomUpdateCoalescer? = null
@@ -806,6 +810,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (newSourceId != connector?.source?.id || newThreadId != threadId) {
 			stopRoomObserver()
 			stopTypingObserver()
+			activeMembersDialog?.dismiss()
+			activeMembersDialog = null
 			synchronized(unreadAnchorLock) {
 				loadOwner.invalidate()
 				unreadCaptured = false
@@ -959,6 +965,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			isVisible = canMarkUnread()
 			isEnabled = !unreadPending
 		}
+		menu.findItem(R.id.action_connector_room_members)?.isVisible = canViewRoomMembers()
 		menu.findItem(R.id.action_connector_notifications)?.isVisible =
 			connector is org.briarproject.briar.api.connector.ConnectorRoomNotifications &&
 			connector?.isAuthorized() == true
@@ -988,6 +995,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			return true
 		}
+		if (itemId == R.id.action_connector_room_members) {
+			showRoomMembers()
+			return true
+		}
 		if (itemId == R.id.action_connector_notifications) {
 			showRoomNotifications()
 			return true
@@ -1011,6 +1022,124 @@ class ConnectorConversationActivity : BriarActivity() {
 			return true
 		}
 		return super.onOptionsItemSelected(item)
+	}
+
+	private fun canViewRoomMembers(): Boolean = connector is ConnectorRoomMembers &&
+		connector?.source?.id == ConnectorSources.MATRIX_ID &&
+		connector?.isEnabled() == true &&
+		connector?.isAuthorized() == true &&
+		hasValidThreadId(threadId)
+
+	internal fun formatRoomMembers(page: ConnectorRoomMembers.MemberPage): String {
+		if (page.members.isEmpty()) return getString(R.string.connector_room_members_empty)
+		val sorted = page.members.sortedWith(
+			compareBy<ConnectorRoomMembers.Member>(
+				{ if (it.membership == ConnectorRoomMembers.Membership.JOINED) 0 else 1 },
+				{ it.label.lowercase(Locale.ROOT) },
+				{ it.userId },
+			),
+		)
+		val lines = sorted.joinToString("\n") { member ->
+			when (member.membership) {
+				ConnectorRoomMembers.Membership.JOINED -> member.label
+				ConnectorRoomMembers.Membership.INVITED ->
+					getString(R.string.connector_room_member_invited, member.label)
+			}
+		}
+		return if (page.hasMore) {
+			"$lines\n\n${getString(R.string.connector_room_members_truncated, page.members.size)}"
+		} else {
+			lines
+		}
+	}
+
+	internal fun showRoomMembers() {
+		val active = connector as? ConnectorRoomMembers ?: return
+		if (!canViewRoomMembers() ||
+			isFinishing ||
+			isDestroyed ||
+			activeMembersDialog?.isShowing == true
+		) {
+			return
+		}
+		val room = threadId
+		val owner = connector
+		val prepared = active.prepareRoomMembers(room) ?: return
+		val cancelled = AtomicBoolean(false)
+		val requestId = AtomicLong(0)
+		val dialog = AlertDialog.Builder(this)
+			.setTitle(R.string.connector_room_members)
+			.setMessage(R.string.connector_room_members_loading)
+			.setPositiveButton(R.string.connector_room_members_retry, null)
+			.setNegativeButton(android.R.string.cancel, null)
+			.create()
+		activeMembersDialog = dialog
+		dialog.setOnCancelListener { cancelled.set(true) }
+		dialog.setOnDismissListener {
+			cancelled.set(true)
+			if (activeMembersDialog === dialog) activeMembersDialog = null
+		}
+		fun isSessionValid() = connector === owner && threadId == room && prepared.isCurrent()
+		fun load() {
+			val req = requestId.incrementAndGet()
+			val retryButton = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+			retryButton?.visibility = View.GONE
+			retryButton?.isEnabled = false
+			dialog.setMessage(getString(R.string.connector_room_members_loading))
+			ioExecutor.execute {
+				if (cancelled.get() || activeMembersDialog !== dialog || requestId.get() != req) {
+					return@execute
+				}
+				if (!prepared.isCurrent()) {
+					runOnUiThread {
+						if (!cancelled.get() && !isFinishing && !isDestroyed && dialog.isShowing) {
+							dialog.dismiss()
+						}
+					}
+					return@execute
+				}
+				val page = try {
+					prepared.loadMembers(ROOM_MEMBERS_PAGE_SIZE)
+				} catch (_: RuntimeException) {
+					null
+				}
+				runOnUiThread {
+					if (cancelled.get() ||
+						isFinishing ||
+						isDestroyed ||
+						!dialog.isShowing ||
+						requestId.get() != req
+					) {
+						return@runOnUiThread
+					}
+					if (!isSessionValid()) {
+						dialog.dismiss()
+						return@runOnUiThread
+					}
+					if (page == null) {
+						dialog.setMessage(getString(R.string.connector_room_members_failed))
+						retryButton?.visibility = View.VISIBLE
+						retryButton?.isEnabled = true
+					} else {
+						dialog.setMessage(formatRoomMembers(page))
+						retryButton?.visibility = View.GONE
+						retryButton?.isEnabled = false
+					}
+				}
+			}
+		}
+		dialog.show()
+		dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.setOnClickListener {
+			if (cancelled.get() || isFinishing || isDestroyed || !dialog.isShowing) {
+				return@setOnClickListener
+			}
+			if (!isSessionValid()) {
+				dialog.dismiss()
+				return@setOnClickListener
+			}
+			load()
+		}
+		load()
 	}
 
 	private fun showRoomNotifications() {
@@ -1096,6 +1225,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		retryCoalescer.cancel()
 		resetActiveDownloads()
 		clearOwnedDownloads()
+		activeMembersDialog?.dismiss()
+		activeMembersDialog = null
 		activeForwardDialog?.dismiss()
 		activeForwardDialog = null
 		forwardFailedSnackbar?.dismiss()

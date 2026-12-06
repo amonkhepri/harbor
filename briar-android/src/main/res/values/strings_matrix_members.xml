@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_room_members">Room members</string>
+	<string name="connector_room_members_loading">Loading room members…</string>
+	<string name="connector_room_members_failed">Could not load room members. Try again.</string>
+	<string name="connector_room_members_empty">No room members available.</string>
+	<string name="connector_room_members_retry">Retry</string>
+	<string name="connector_room_member_invited">%1$s (Invited)</string>
+	<string name="connector_room_members_truncated">Showing first %d members</string>
+</resources>

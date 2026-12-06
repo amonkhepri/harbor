@@ -1,0 +1,252 @@
+package org.briarproject.briar.android.connector
+
+import android.app.Application
+import android.content.DialogInterface
+import android.view.View
+import android.widget.TextView
+import androidx.appcompat.view.menu.MenuBuilder
+import org.briarproject.briar.R
+import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.api.connector.ConnectorMessageReadResult
+import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.INVITED
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOINED
+import org.briarproject.briar.api.connector.ConnectorSources
+import org.briarproject.briar.api.connector.ConnectorThread
+import org.briarproject.briar.api.connector.ReadOnlyConnector
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.util.concurrent.Executor
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [21], application = Application::class)
+class ConnectorRoomMembersTest {
+	@Before
+	fun setUp() {
+		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+	}
+
+	@Test
+	fun menuActionShowsOnlyForAuthorizedMatrixConnector() {
+		val activity = newActivity()
+		val menu = MenuBuilder(activity)
+		activity.menuInflater.inflate(R.menu.connector_conversation_actions, menu)
+		val item = menu.findItem(R.id.action_connector_room_members)
+		assertNotNull(item)
+
+		val matrix = FakeMembersConnector(source = ConnectorSources.MATRIX)
+		setField(activity, "connector", matrix)
+		activity.onPrepareOptionsMenu(menu)
+		assertTrue(item.isVisible)
+
+		matrix.authorized = false
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(item.isVisible)
+
+		setField(activity, "connector", FakeMembersConnector(source = ConnectorSources.TELEGRAM))
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(item.isVisible)
+	}
+
+	@Test
+	fun showsLoadingThenJoinedInvitedDisplayNameFallbackAndTruncatedNote() {
+		val pending = ArrayList<Runnable>()
+		val connector = FakeMembersConnector(
+			pages = ArrayDeque(
+				listOf(
+					MemberPage(
+						listOf(
+							Member("@carol:example.org", "Carol", INVITED),
+							Member("@bob:example.org", null, JOINED),
+							Member("@alice:example.org", "Alice", JOINED),
+						),
+						hasMore = true,
+					),
+				),
+			),
+		)
+		val activity = newActivity(connector, Executor { pending.add(it) })
+		activity.showRoomMembers()
+		val dialog = activity.activeMembersDialog!!
+		assertTrue(dialog.isShowing)
+		assertEquals(
+			activity.getString(R.string.connector_room_members_loading),
+			messageText(dialog),
+		)
+		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_POSITIVE).visibility)
+
+		pending.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(
+			listOf(
+				"@bob:example.org",
+				"Alice",
+				"Carol (Invited)",
+				"",
+				"Showing first 3 members",
+			).joinToString("\n"),
+			messageText(dialog),
+		)
+		assertEquals(ConnectorConversationActivity.ROOM_MEMBERS_PAGE_SIZE, connector.lastLimit)
+		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_POSITIVE).visibility)
+	}
+
+	@Test
+	fun showsFailureAndRecoversOnRetry() {
+		val connector = FakeMembersConnector(
+			pages = ArrayDeque(
+				listOf(
+					null,
+					MemberPage(listOf(Member("@alice:example.org", "Alice", JOINED)), hasMore = false),
+				),
+			),
+		)
+		val activity = newActivity(connector, Executor { it.run() })
+		activity.showRoomMembers()
+		shadowOf(activity.mainLooper).idle()
+		val dialog = activity.activeMembersDialog!!
+		assertEquals(activity.getString(R.string.connector_room_members_failed), messageText(dialog))
+		val retry = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertEquals(View.VISIBLE, retry.visibility)
+		assertTrue(retry.isEnabled)
+
+		retry.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals("Alice", messageText(dialog))
+		assertEquals(View.GONE, retry.visibility)
+	}
+
+	@Test
+	fun cancelledDialogFenceSkipsExecutionAndIgnoresInFlightCompletion() {
+		val pending = ArrayList<Runnable>()
+		val connector = FakeMembersConnector(
+			pages = ArrayDeque(
+				listOf(MemberPage(listOf(Member("@alice:example.org", "Alice", JOINED)))),
+			),
+		)
+		val activity = newActivity(connector, Executor { pending.add(it) })
+		activity.showRoomMembers()
+		val dialog = activity.activeMembersDialog!!
+		dialog.cancel()
+		shadowOf(activity.mainLooper).idle()
+		assertFalse(dialog.isShowing)
+		pending.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(0, connector.loadCalls)
+		assertFalse(dialog.isShowing)
+
+		// Cancel while load is already in flight before the UI callback drains.
+		val inFlight = ArrayList<Runnable>()
+		val activity2 = newActivity(connector, Executor { inFlight.add(it) })
+		activity2.showRoomMembers()
+		val dialog2 = activity2.activeMembersDialog!!
+		connector.onLoad = { dialog2.dismiss() }
+		inFlight.removeAt(0).run()
+		shadowOf(activity2.mainLooper).idle()
+		assertEquals(1, connector.loadCalls)
+		assertFalse(dialog2.isShowing)
+		assertEquals(
+			activity2.getString(R.string.connector_room_members_loading),
+			messageText(dialog2),
+		)
+	}
+
+	@Test
+	fun logoutFenceDismissesDialogAndDoesNotRenderStaleMembers() {
+		val pending = ArrayList<Runnable>()
+		val connector = FakeMembersConnector(
+			pages = ArrayDeque(
+				listOf(
+					MemberPage(listOf(Member("@alice:example.org", "Alice", JOINED))),
+					MemberPage(listOf(Member("@bob:example.org", "Bob", JOINED))),
+				),
+			),
+		)
+		val activity = newActivity(connector, Executor { pending.add(it) })
+		activity.showRoomMembers()
+		val dialog = activity.activeMembersDialog!!
+		connector.current = false
+		pending.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(0, connector.loadCalls)
+		assertFalse(dialog.isShowing)
+
+		// Logout while load is in flight dismisses dialog and refuses to render stale members.
+		connector.current = true
+		connector.onLoad = { connector.current = false }
+		activity.showRoomMembers()
+		val dialog2 = activity.activeMembersDialog!!
+		pending.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(1, connector.loadCalls)
+		assertFalse(dialog2.isShowing)
+		assertEquals(
+			activity.getString(R.string.connector_room_members_loading),
+			messageText(dialog2),
+		)
+	}
+
+	private fun newActivity(
+		connector: FakeMembersConnector? = null,
+		executor: Executor = Executor { it.run() },
+	): ConnectorConversationActivity {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		setField(activity, "threadId", "!room:example.org")
+		activity.ioExecutor = executor
+		if (connector != null) setField(activity, "connector", connector)
+		return activity
+	}
+
+	private fun messageText(dialog: androidx.appcompat.app.AlertDialog): String =
+		dialog.findViewById<TextView>(android.R.id.message)!!.text.toString()
+
+	private fun setField(activity: ConnectorConversationActivity, name: String, value: Any?) {
+		ConnectorConversationActivity::class.java.getDeclaredField(name).apply {
+			isAccessible = true
+			set(activity, value)
+		}
+	}
+
+	private class FakeMembersConnector(
+		override val source: org.briarproject.briar.api.connector.ConnectorSource =
+			ConnectorSources.MATRIX,
+		var authorized: Boolean = true,
+		var current: Boolean = true,
+		private val pages: ArrayDeque<MemberPage?> = ArrayDeque(),
+	) : ReadOnlyConnector,
+		ConnectorRoomMembers {
+		var loadCalls = 0
+		var lastLimit = 0
+		var onLoad: (() -> Unit)? = null
+
+		override fun isEnabled() = true
+		override fun isAuthorized() = authorized
+		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+			ConnectorMessageReadResult.Success(emptyList())
+
+		override fun prepareRoomMembers(threadId: String) =
+			object : ConnectorRoomMembers.PreparedMembers {
+				override fun isCurrent() = current && authorized
+				override fun loadMembers(limit: Int): MemberPage? {
+					loadCalls++
+					lastLimit = limit
+					onLoad?.invoke()
+					return if (pages.isEmpty()) null else pages.removeFirst()
+				}
+			}
+	}
+}
