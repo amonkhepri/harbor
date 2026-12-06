@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.app.Application
 import android.content.DialogInterface
+import android.widget.EditText
 import android.widget.FrameLayout
 import java.util.concurrent.Executor
 import org.briarproject.briar.R
@@ -88,6 +89,34 @@ class ConnectorForwardTargetPickerTest {
 		confirm.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
 		ShadowLooper.idleMainLooper()
 		assertTrue(confirmed)
+	}
+
+	@Test
+	fun testFilterUsesSnapshotAndSelectsRoomId() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val targets = mutableListOf(
+			createThread("!first:example.org", "General"),
+			createThread(targetRoomId, "Café 東京"),
+		)
+		var selected: ConnectorThread? = null
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+			activity,
+			targets,
+			{ selected = it },
+		)
+		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		search.setText("東京")
+		assertEquals(1, picker.listView.adapter.count)
+		assertEquals("Café 東京", picker.listView.adapter.getItem(0))
+		search.setText("missing")
+		assertFalse(picker.listView.adapter.isEnabled(0))
+		search.setText("")
+		assertEquals(2, picker.listView.adapter.count)
+		targets.clear()
+		search.setText("café")
+		picker.listView.performItemClick(picker.listView.adapter.getView(0, null, null), 0, 0L)
+		assertEquals(targetRoomId, selected?.threadId)
 	}
 
 	@Test
