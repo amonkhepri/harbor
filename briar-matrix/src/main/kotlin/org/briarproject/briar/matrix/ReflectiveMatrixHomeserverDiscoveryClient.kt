@@ -3292,6 +3292,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				isEmote = isEmote,
 				isHighlighted = isHighlighted,
 				isNotice = typeName == "Notice",
+				isAudio = typeName == "Audio",
 			)
 		} finally {
 			destroyQuietly(event)

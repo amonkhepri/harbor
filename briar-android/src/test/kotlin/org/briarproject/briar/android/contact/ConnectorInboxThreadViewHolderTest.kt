@@ -5,6 +5,7 @@ import android.view.LayoutInflater
 import android.widget.TextView
 import android.widget.ImageView
 import org.robolectric.Shadows.shadowOf
+import org.briarproject.briar.api.connector.ConnectorMediaKind
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import com.vanniktech.emoji.EmojiManager
@@ -218,6 +219,46 @@ class ConnectorInboxThreadViewHolderTest {
 		assertNull(icon.backgroundTintList)
 		assertEquals(android.view.View.GONE, initials.visibility)
 		assertEquals("", initials.text.toString())
+	}
+
+	@Test
+	fun audioPreviewAndRecycledRowsRenderTheirOwnLabels() {
+		val holder = createHolder()
+		val preview = holder.itemView.findViewById<TextView>(R.id.connectorThreadPreview)
+		val audio = ConnectorThread(
+			ConnectorSources.MATRIX,
+			"!room",
+			"Room",
+			0,
+			"voice.ogg",
+			false,
+			ConnectorMessageType.FILE,
+			latestMediaKind = ConnectorMediaKind.AUDIO,
+		)
+		fun bind(thread: ConnectorThread) {
+			holder.bind(GenericConnectorInboxThreadItem(thread)) { _, _ -> }
+		}
+		bind(audio)
+		assertEquals("Audio", preview.text.toString())
+		bind(audio.copy(latestMediaKind = null))
+		assertEquals(
+			holder.itemView.context.getString(R.string.connector_message_file),
+			preview.text.toString(),
+		)
+		bind(
+			audio.copy(
+				source = ConnectorSources.TELEGRAM,
+				latestMediaKind = null,
+				latestMessageText = "hello",
+				latestMessageType = ConnectorMessageType.TEXT,
+			),
+		)
+		assertEquals("hello", preview.text.toString())
+		bind(audio.copy(isLatestMessageOutgoing = true))
+		assertEquals(
+			holder.itemView.context.getString(R.string.connector_thread_preview_outgoing, "Audio"),
+			preview.text.toString(),
+		)
 	}
 
 	private fun createHolder(): ConnectorInboxThreadViewHolder {

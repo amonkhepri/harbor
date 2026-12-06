@@ -360,6 +360,7 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		)
 		val message = client.getRecentMessages("!room:example.org", 1)?.single()
 		assertEquals(ConnectorMessageType.FILE, message?.type)
+		assertEquals(false, message?.isAudio)
 		assertEquals("video/mp4", message?.attachment?.mimeType)
 		assertEquals("clip.mp4", message?.attachment?.fileName)
 		assertEquals(42_000L, message?.attachment?.durationMillis)
@@ -390,6 +391,7 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		val message = client.getRecentMessages("!room:example.org", 1)?.single()
 		assertEquals(ConnectorMessageType.FILE, message?.type)
 		assertEquals(true, message?.attachment?.isAudio)
+		assertEquals(true, message?.isAudio)
 		assertEquals(42_000L, message?.attachment?.durationMillis)
 	}
 

@@ -18,4 +18,9 @@ data class ConnectorThread(
 	val isEncrypted: Boolean? = null,
 	val memberCount: Int? = null,
 	val canonicalAlias: String? = null,
+	val latestMediaKind: ConnectorMediaKind? = null,
 )
+
+enum class ConnectorMediaKind {
+	AUDIO,
+}

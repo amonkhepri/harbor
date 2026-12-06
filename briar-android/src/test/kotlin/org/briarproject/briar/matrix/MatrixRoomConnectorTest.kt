@@ -399,6 +399,32 @@ class MatrixRoomConnectorTest {
 	}
 
 	@Test
+	fun `audio hint reaches inbox threads while generic files stay generic`() {
+		val snapshot = MatrixMessageSnapshot(
+			eventId = "\$file:example.org",
+			senderId = "@alice:example.org",
+			bodyText = "file",
+			originServerTimestampSeconds = 42L,
+			isOutgoing = false,
+			type = ConnectorMessageType.FILE,
+			isAudio = true,
+		)
+		fun thread(message: MatrixMessageSnapshot) = connector(
+			roomSnapshotClient = FakeRoomSnapshotClient(
+				listOf(MatrixRoomSnapshot("!a:example.org", "Alpha")),
+			),
+			messageSnapshotClient = FakeMessageSnapshotClient(listOf(message)),
+			authSession = FakeMatrixAuthSession(MatrixAuthState.READY),
+		).getRecentThreads(10).single()
+
+		assertEquals(
+			org.briarproject.briar.api.connector.ConnectorMediaKind.AUDIO,
+			thread(snapshot).latestMediaKind,
+		)
+		assertEquals(null, thread(snapshot.copy(isAudio = false)).latestMediaKind)
+	}
+
+	@Test
 	fun `Matrix image snapshots use shared photo placeholders in inbox and conversation`() {
 		val snapshot = MatrixMessageSnapshot(
 			eventId = "\$image:example.org",

@@ -13,6 +13,7 @@ import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
 import org.briarproject.briar.R
 import org.briarproject.briar.android.util.UiUtils.formatDate
+import org.briarproject.briar.api.connector.ConnectorMediaKind
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorMessageType
 
@@ -89,6 +90,9 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 				}
 			item.previewType == ConnectorMessageType.PHOTO ->
 				previewText(preview.resources, item, R.string.connector_message_photo)
+			item.previewType == ConnectorMessageType.FILE &&
+				item.previewMediaKind == ConnectorMediaKind.AUDIO ->
+				previewText(preview.resources, item, R.string.connector_message_audio_preview)
 			item.previewType == ConnectorMessageType.FILE ->
 				previewText(preview.resources, item, R.string.connector_message_file)
 			item.previewType == ConnectorMessageType.DELETED ->

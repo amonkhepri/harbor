@@ -4,6 +4,7 @@ import org.briarproject.bramble.test.TestUtils.getContact
 import org.briarproject.briar.api.client.MessageTracker.GroupCount
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorSource
+import org.briarproject.briar.api.connector.ConnectorMediaKind
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.identity.AuthorInfo
 import org.junit.Assert.assertEquals
@@ -34,6 +35,7 @@ class InboxThreadAdapterTest {
 		assertContentsChanged(item.copy(title = "new"))
 		assertContentsChanged(item.copy(previewText = "new"))
 		assertContentsChanged(item.copy(previewType = ConnectorMessageType.PHOTO))
+		assertContentsChanged(item.copy(previewMediaKind = ConnectorMediaKind.AUDIO))
 		assertContentsChanged(item.copy(isLastMessageOutgoing = true))
 		assertContentsChanged(item.copy(latestActivityMillis = 2L))
 		assertContentsChanged(item.copy(unreadCount = 2))

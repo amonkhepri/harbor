@@ -1,5 +1,6 @@
 package org.briarproject.briar.android.contact
 
+import org.briarproject.briar.api.connector.ConnectorMediaKind
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorMessageType
 
@@ -12,6 +13,8 @@ interface ConnectorInboxThreadItem : InboxThreadItem {
 
 	val previewText: String
 	val previewType: ConnectorMessageType
+	val previewMediaKind: ConnectorMediaKind?
+		get() = null
 
 	val isLastMessageOutgoing: Boolean
 
