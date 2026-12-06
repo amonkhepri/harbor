@@ -59,3 +59,12 @@ internal data class ConnectorConversationSearchState(
 				localEchoStatus != ConnectorLocalEchoStatus.FAILED
 	}
 }
+
+// Keep current versions of overlapping rows while prepending a single older page.
+internal fun mergeOlderRows(
+	older: List<ConnectorConversationMessageItem>,
+	current: List<ConnectorConversationMessageItem>,
+): List<ConnectorConversationMessageItem> {
+	val currentIds = current.mapTo(mutableSetOf()) { it.stableId }
+	return older.distinctBy { it.stableId }.filterNot { it.stableId in currentIds } + current
+}

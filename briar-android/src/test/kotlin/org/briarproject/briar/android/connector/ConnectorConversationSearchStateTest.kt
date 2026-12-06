@@ -75,6 +75,18 @@ class ConnectorConversationSearchStateTest {
 		assertEquals(-1, state.selectedRowIndex(emptyList()))
 	}
 
+	@Test
+	fun olderPageAddsMatchesWithoutDuplicatingOrLosingSelection() {
+		val current = listOf(item("2", "current"), item("3", "hit"))
+		val noMatch = ConnectorConversationSearchState().withQuery("older", current)
+		val page = listOf(item("1", "older hit"), current[0], current[0])
+		val merged = mergeOlderRows(page, current)
+		assertEquals(listOf("1", "2", "3"), merged.map { it.connectorMessageId })
+		assertEquals(merged[0].stableId, noMatch.withMessages(merged).selectedId)
+		val selected = ConnectorConversationSearchState().withQuery("hit", current)
+		assertEquals(current[1].stableId, selected.withMessages(merged).selectedId)
+	}
+
 	private fun item(id: String, text: String) = ConnectorConversationMessageItem(
 		ConnectorSources.MATRIX,
 		"room",

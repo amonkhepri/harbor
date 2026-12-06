@@ -70,6 +70,8 @@ import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorOlderMessageLoader
+import org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorNavigationContext
 import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.connector.ConnectorReconnectAction
@@ -508,6 +510,11 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var findPrevious: ImageButton
 	private lateinit var findNext: ImageButton
 	private var searchState = ConnectorConversationSearchState()
+	private lateinit var findOlder: Button
+	private var olderRows = emptyList<ConnectorConversationMessageItem>()
+	private var olderLoading = false
+	private var olderReachedStart = false
+	private var olderGeneration = 0
 
 	// Not restored across recreation: matches MX-015's local-only echo scope boundary.
 	private var pendingImageEchoId: String? = null
@@ -630,6 +637,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		findCount = findViewById(R.id.connectorConversationFindCount)
 		findPrevious = findViewById(R.id.connectorConversationFindPrevious)
 		findNext = findViewById(R.id.connectorConversationFindNext)
+		findOlder = findViewById(R.id.connectorConversationFindOlder)
+		findOlder.setOnClickListener { searchOlder() }
 		findQuery.addTextChangedListener(object : TextWatcher {
 			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
 			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -764,6 +773,10 @@ class ConnectorConversationActivity : BriarActivity() {
 				unreadCaptured = false
 				unreadAnchorId = null
 			}
+			olderGeneration++
+			olderLoading = false
+			olderReachedStart = false
+			olderRows = emptyList()
 			threadId = newThreadId
 			roomAlias = null
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
@@ -1031,6 +1044,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	override fun onDestroy() {
+		olderGeneration++
 		stopRoomObserver()
 		stopTypingObserver()
 		retryCoalescer.cancel()
@@ -1383,7 +1397,7 @@ class ConnectorConversationActivity : BriarActivity() {
 							clearMessageDownload(item.stableId)
 						}
 					}
-					messageState.reconcile(state.messages).copy(isLoading = false)
+					messageState.reconcile(mergeOlderRows(olderRows, state.messages)).copy(isLoading = false)
 				} else {
 					state
 				}
@@ -1617,6 +1631,54 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private fun searchOlder() {
+		val loader = connector as? ConnectorOlderMessageLoader ?: return
+		val anchor = messageState.messages.firstOrNull {
+			it.localEchoStatus == null &&
+				it.connectorThreadId == threadId &&
+				it.connectorSource == connector?.source
+		} ?: return
+		if (olderLoading || olderReachedStart || !searchState.isActive) return
+		olderLoading = true
+		val generation = ++olderGeneration
+		val room = threadId
+		updateFindUi()
+		ioExecutor.execute {
+			val result = try {
+				loader.loadOlderMessages(room, anchor.connectorMessageId, MESSAGE_LIMIT)
+			} catch (e: RuntimeException) {
+				ConnectorOlderMessageReadResult.LoadFailed
+			}
+			runOnUiThread {
+				if (generation != olderGeneration || isFinishing || isDestroyed) return@runOnUiThread
+				olderLoading = false
+				when (result) {
+					is ConnectorOlderMessageReadResult.Success -> {
+						olderReachedStart = result.reachedStart
+						val page = ConnectorConversationMessageItem.fromMessages(result.messages)
+						olderRows = mergeOlderRows(page, olderRows)
+						submitMessageState(
+							messageState.copy(
+								messages = mergeOlderRows(page, messageState.messages),
+							),
+						)
+						if (result.reachedStart) showOlderFeedback(R.string.connector_search_older_end)
+						scrollToSelectedMatch()
+					}
+					ConnectorOlderMessageReadResult.LoadFailed ->
+						showOlderFeedback(R.string.connector_search_older_failed)
+					ConnectorOlderMessageReadResult.SessionExpired ->
+						showOlderFeedback(R.string.connector_search_older_expired)
+				}
+				updateFindUi()
+			}
+		}
+	}
+
+	private fun showOlderFeedback(message: Int) {
+		BriarSnackbarBuilder().make(list, getString(message), Snackbar.LENGTH_LONG).show()
+	}
+
 	private fun updateFindUi() {
 		findCount.text = when {
 			!searchState.isActive -> ""
@@ -1627,6 +1689,15 @@ class ConnectorConversationActivity : BriarActivity() {
 				searchState.matchCount,
 			)
 		}
+		findOlder.visibility = if (connector is ConnectorOlderMessageLoader) View.VISIBLE else View.GONE
+		findOlder.isEnabled = searchState.isActive &&
+			!olderLoading &&
+			!olderReachedStart &&
+			messageState.messages.any {
+				it.localEchoStatus == null &&
+					it.connectorThreadId == threadId &&
+					it.connectorSource == connector?.source
+			}
 		findPrevious.isEnabled = searchState.matchCount > 0
 		findNext.isEnabled = searchState.matchCount > 0
 	}

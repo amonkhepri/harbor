@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_search_older">Search older</string>
+	<string name="connector_search_older_end">Start of room history reached</string>
+	<string name="connector_search_older_failed">Could not load older messages</string>
+	<string name="connector_search_older_expired">Session expired. Reconnect to load older messages.</string>
+</resources>
