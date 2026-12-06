@@ -18,6 +18,17 @@
 		android:textStyle="bold"
 		android:visibility="gone" />
 
+	<TextView
+		android:id="@+id/connectorReplyPreview"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginBottom="@dimen/margin_tiny"
+		android:ellipsize="end"
+		android:maxLines="3"
+		android:textColor="?android:attr/textColorSecondary"
+		android:textSize="@dimen/text_size_small"
+		android:visibility="gone" />
+
 	<LinearLayout
 		android:id="@+id/connectorFileLayout"
 		android:layout_width="match_parent"

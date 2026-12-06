@@ -131,6 +131,7 @@ internal class ConnectorConversationAdapter(
 		var onLinkClicked: ((String) -> Unit)? = null
 		private val sender: TextView =
 			itemView.findViewById(R.id.connectorMessageSender)
+		private val replyPreview: TextView = itemView.findViewById(R.id.connectorReplyPreview)
 		private val text: TextView =
 			itemView.findViewById(R.id.connectorMessageText)
 		private val defaultTypeface: Typeface? = text.typeface
@@ -180,6 +181,8 @@ internal class ConnectorConversationAdapter(
 			thumbnail.visibility = View.GONE
 			sender.text = ""
 			sender.visibility = View.GONE
+			replyPreview.text = ""
+			replyPreview.visibility = View.GONE
 			text.movementMethod = null
 			text.isFocusable = false
 			text.isClickable = false
@@ -192,6 +195,11 @@ internal class ConnectorConversationAdapter(
 		}
 
 		fun bind(item: ConnectorConversationMessageItem) {
+			val reply = item.replyReference
+			replyPreview.text = reply?.preview ?: itemView.context.getString(
+				R.string.connector_reply_original_unavailable,
+			)
+			replyPreview.visibility = if (reply == null) View.GONE else View.VISIBLE
 			thumbnailCancellation?.cancel()
 			thumbnailCancellation = null
 			boundThreadId = item.connectorThreadId
@@ -657,6 +665,7 @@ internal class ConnectorConversationAdapter(
 				i1.type == i2.type &&
 				i1.isEdited == i2.isEdited &&
 				i1.isReply == i2.isReply &&
+				i1.replyReference == i2.replyReference &&
 				i1.reactions == i2.reactions &&
 				i1.localEchoStatus == i2.localEchoStatus &&
 				i1.attachment == i2.attachment &&

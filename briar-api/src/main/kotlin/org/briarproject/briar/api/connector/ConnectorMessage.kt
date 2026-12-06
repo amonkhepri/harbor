@@ -18,6 +18,7 @@ data class ConnectorMessage(
 	val isEmote: Boolean = false,
 	val isHighlighted: Boolean = false,
 	val isNotice: Boolean = false,
+	val replyReference: ConnectorReplyReference? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -49,3 +50,5 @@ enum class ConnectorMessageReceiptState {
 	UNREAD,
 	READ,
 }
+
+data class ConnectorReplyReference(val eventId: String, val preview: String?)

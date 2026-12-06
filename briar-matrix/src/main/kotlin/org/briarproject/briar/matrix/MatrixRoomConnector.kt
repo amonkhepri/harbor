@@ -278,6 +278,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			type = snapshot.type,
 			isEdited = snapshot.isEdited,
 			isReply = snapshot.isReply,
+			replyReference = snapshot.replyReference,
 			reactions = snapshot.reactions,
 			attachment = snapshot.attachment,
 			receiptState = snapshot.receiptState,

@@ -1,5 +1,6 @@
 package org.briarproject.briar.matrix
 
+import org.briarproject.briar.api.connector.ConnectorReplyReference
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.HOMESERVER_DISCOVERY_FAILED
@@ -2831,6 +2832,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				isEmote = false,
 				isHighlighted = false,
 				isNotice = false,
+				replyReference = null,
 			)
 		}
 		val base = when {
@@ -2851,6 +2853,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			reactions = base.reactions,
 			attachment = attachment,
 			isReply = isReply,
+			replyReference = base.replyReference ?: first.replyReference ?: second.replyReference,
 			receiptState = receiptState,
 			hasPeerReceipt = hasPeerReceipt,
 			senderDisplayName = senderDisplayName,
@@ -3248,6 +3251,46 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
+	private fun readReplyReference(reply: Any?): ConnectorReplyReference? {
+		if (reply == null) return null
+		return try {
+			val id = reply.javaClass.getMethod("eventId").invoke(reply) as? String
+			if (id.isNullOrBlank()) return null
+			val details = try {
+				reply.javaClass.getMethod("event").invoke(reply)
+			} catch (_: Exception) {
+				null
+			}
+			val preview = try {
+				if (details?.javaClass?.simpleName != "Ready") {
+					null
+				} else {
+					val content = details.javaClass.getMethod("getContent").invoke(details)
+					if (content.javaClass.simpleName != "MsgLike") {
+						null
+					} else {
+						val msg = content.javaClass.getMethod("getContent").invoke(content)
+						val kind = msg.javaClass.getMethod("getKind").invoke(msg)
+						if (kind.javaClass.simpleName != "Message") {
+							null
+						} else {
+							val message = kind.javaClass.getMethod("getContent").invoke(kind)
+							(message.javaClass.getMethod("getBody").invoke(message) as? String)
+								?.trim()?.take(280)?.takeIf { it.isNotEmpty() }
+						}
+					}
+				}
+			} catch (_: Exception) {
+				null
+			} finally {
+				destroyQuietly(details)
+			}
+			ConnectorReplyReference(id, preview)
+		} catch (_: Exception) {
+			null
+		}
+	}
+
 	private fun toMessageSnapshot(timelineItem: Any): MatrixMessageSnapshot? {
 		val event = timelineItem.javaClass.getMethod("asEvent").invoke(timelineItem) ?: return null
 		return try {
@@ -3331,6 +3374,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				},
 				isEdited = message.javaClass.getMethod("isEdited").invoke(message) as Boolean,
 				isReply = inReplyTo != null,
+				replyReference = readReplyReference(inReplyTo),
 				reactions = reactions,
 				attachment = attachment,
 				hasPeerReceipt = hasPeerReceipt,

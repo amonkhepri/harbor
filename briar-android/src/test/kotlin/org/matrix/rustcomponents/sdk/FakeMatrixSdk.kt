@@ -532,8 +532,31 @@ data class Reaction(val key: String, val senders: List<ReactionSenderData>)
 data class ReactionSenderData(val senderId: String = "", val timestamp: ULong = 0uL)
 
 class InReplyToDetails {
+	fun eventId(): String = "\$original:example.org"
+	fun event(): EmbeddedEventDetails = if (FakeMatrixSdkState.replyUnavailable) {
+		EmbeddedEventDetails.Unavailable
+	} else {
+		EmbeddedEventDetails.Ready(
+			TimelineItemContent.MsgLike(
+				MsgLikeContent(
+					MsgLikeKind.Message(MessageContent(MessageType.Text(), "original", false, null)),
+				),
+			),
+		)
+	}
 	fun destroy() {
 		FakeMatrixSdkState.inReplyToDetailsDestroyCount++
+	}
+}
+
+sealed class EmbeddedEventDetails {
+	object Unavailable : EmbeddedEventDetails() {
+		fun destroy() = Unit
+	}
+	class Ready(val content: TimelineItemContent) : EmbeddedEventDetails() {
+		fun destroy() {
+			content.destroy()
+		}
 	}
 }
 
@@ -1484,6 +1507,7 @@ object FakeMatrixSdkState {
 	var eventTimelineItemDestroyCount = 0
 	var messageContentDestroyCount = 0
 	var otherContentDestroyCount = 0
+	var replyUnavailable = false
 	var inReplyToDetailsDestroyCount = 0
 	var createMessageContentCallCount = 0
 	var lastCreatedMessageType: MessageType? = null
@@ -1682,6 +1706,7 @@ object FakeMatrixSdkState {
 		eventTimelineItemDestroyCount = 0
 		messageContentDestroyCount = 0
 		otherContentDestroyCount = 0
+		replyUnavailable = false
 		inReplyToDetailsDestroyCount = 0
 		createMessageContentCallCount = 0
 		lastCreatedMessageType = null

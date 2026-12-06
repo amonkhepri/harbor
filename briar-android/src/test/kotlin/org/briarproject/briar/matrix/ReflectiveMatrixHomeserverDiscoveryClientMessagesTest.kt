@@ -550,7 +550,25 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		val result = client.getRecentMessages("!room:example.org", 2)
 
 		assertEquals(listOf(true, false), result?.map { it.isReply })
+		assertEquals("\$original:example.org", result?.first()?.replyReference?.eventId)
+		assertEquals("original", result?.first()?.replyReference?.preview)
+		assertEquals(null, result?.last()?.replyReference)
 		assertEquals(1, FakeMatrixSdkState.inReplyToDetailsDestroyCount)
+	}
+
+	@Test
+	fun `unavailable reply retains target without original text`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.replyUnavailable = true
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(remoteEvent("\$reply:example.org", "answer", 2_000uL, isReply = true)),
+			),
+		)
+		val reference = client.getRecentMessages("!room:example.org", 1)?.single()?.replyReference
+		assertEquals("\$original:example.org", reference?.eventId)
+		assertEquals(null, reference?.preview)
 	}
 
 	@Test

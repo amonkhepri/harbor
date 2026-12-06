@@ -4,6 +4,7 @@ import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorReplyReference
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorSource
 import java.io.File
@@ -32,6 +33,7 @@ data class ConnectorConversationMessageItem(
 	val isEmote: Boolean = false,
 	val isHighlighted: Boolean = false,
 	val isNotice: Boolean = false,
+	val replyReference: ConnectorReplyReference? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -114,6 +116,7 @@ data class ConnectorConversationMessageItem(
 					isEmote = false,
 					isHighlighted = false,
 					isNotice = false,
+					replyReference = null,
 				)
 			}
 			val base = when {
@@ -135,6 +138,7 @@ data class ConnectorConversationMessageItem(
 				reactions = base.reactions,
 				attachment = attachment,
 				isReply = isReply,
+				replyReference = base.replyReference ?: first.replyReference ?: second.replyReference,
 				downloadState = downloadState,
 				downloadedFile = downloadedFile,
 				receiptState = receiptState,
@@ -161,6 +165,7 @@ data class ConnectorConversationMessageItem(
 				isEmote = message.isEmote,
 				isHighlighted = message.isHighlighted,
 				isNotice = message.isNotice,
+				replyReference = message.replyReference,
 			)
 	}
 }

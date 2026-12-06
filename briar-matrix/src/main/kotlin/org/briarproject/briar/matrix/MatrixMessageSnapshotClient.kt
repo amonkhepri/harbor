@@ -1,5 +1,6 @@
 package org.briarproject.briar.matrix
 
+import org.briarproject.briar.api.connector.ConnectorReplyReference
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
@@ -84,6 +85,7 @@ data class MatrixMessageSnapshot(
 	val type: ConnectorMessageType = ConnectorMessageType.TEXT,
 	val isEdited: Boolean = false,
 	val isReply: Boolean = false,
+	val replyReference: ConnectorReplyReference? = null,
 	val reactions: List<ConnectorReactionSummary> = emptyList(),
 	val attachment: ConnectorAttachmentMetadata? = null,
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
