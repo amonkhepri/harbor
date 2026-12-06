@@ -1476,9 +1476,11 @@ class ConnectorConversationAdapterTest {
 		// 2. Downloading state: renders downloading status
 		val downloadingItem = baseItem.copy(downloadState = ConnectorDownloadState.DOWNLOADING)
 		holder.bind(downloadingItem)
-		val downloadingText = context.getString(R.string.connector_file_downloading)
+		val downloadingText = context.getString(R.string.connector_file_downloading_cancel)
 		assertTrue(fileDetails.text.toString().contains(downloadingText))
 		assertTrue(fileLayout.contentDescription.toString().contains(downloadingText))
+		fileLayout.performClick()
+		assertEquals(downloadingItem, clickedItem)
 
 		// 3. Downloaded state: renders downloaded status
 		val downloadedItem = baseItem.copy(downloadState = ConnectorDownloadState.DOWNLOADED)

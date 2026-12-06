@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_file_downloading_cancel">Downloading… Tap to cancel</string>
+</resources>

@@ -640,6 +640,56 @@ class ConnectorConversationRemoteRefreshTest {
 	}
 
 	@Test
+	fun cancelDownloadAndRetryKeepsOtherAttemptsIndependent() {
+		val activity = createActivity()
+		start(activity)
+		drainWork()
+		for (id in listOf("first", "second")) {
+			fakeConnector.messages.add(
+				ConnectorMessage(
+					source = ConnectorSources.MATRIX,
+					threadId = "!room1:matrix.org",
+					messageId = id,
+					dateSeconds = 1000,
+					isOutgoing = false,
+					text = "$id.pdf",
+					sourceMessageOrder = if (id == "first") 1L else 2L,
+					type = ConnectorMessageType.FILE,
+					attachment = ConnectorAttachmentMetadata(
+						fileName = "$id.pdf",
+						mimeType = "application/pdf",
+						size = 10L,
+						uri = "mxc://example.org/$id",
+					),
+				),
+			)
+		}
+		fakeConnector.activeSubscription?.onUpdate?.invoke()
+		drainWork()
+		val first = messageState(activity).messages[0]
+		val second = messageState(activity).messages[1]
+		activity.onFileClicked(first)
+		val oldDir = activity.ownedDownloadDirs.single()
+		activity.onFileClicked(second)
+		activity.onFileClicked(first)
+		assertFalse(oldDir.exists())
+		assertEquals(ConnectorDownloadState.IDLE, messageState(activity).messages[0].downloadState)
+		assertEquals(ConnectorDownloadState.DOWNLOADING, messageState(activity).messages[1].downloadState)
+		activity.onFileClicked(first)
+		fakeConnector.ignoreCancellation = true
+		work.removeFirst().run()
+		ShadowLooper.idleMainLooper()
+		assertEquals(ConnectorDownloadState.DOWNLOADING, messageState(activity).messages[0].downloadState)
+		assertFalse(oldDir.exists())
+		drainWork()
+		assertEquals(ConnectorDownloadState.DOWNLOADED, messageState(activity).messages[0].downloadState)
+		assertEquals(ConnectorDownloadState.DOWNLOADED, messageState(activity).messages[1].downloadState)
+		assertTrue(messageState(activity).messages.all { it.downloadedFile!!.exists() })
+		destroy(activity)
+		drainWork()
+	}
+
+	@Test
 	fun missingSizeFileClickFailsImmediatelyWithoutStartingDownload() {
 		val activity = createActivity()
 		start(activity)

@@ -319,7 +319,13 @@ internal class ConnectorConversationAdapter(
 			val reactionSummary = if (showChips) null else allReactions
 			val downloadStatus = when (item.downloadState) {
 				ConnectorDownloadState.DOWNLOADING ->
-					text.resources.getString(R.string.connector_file_downloading)
+					text.resources.getString(
+						if (onFileClicked != null) {
+							R.string.connector_file_downloading_cancel
+						} else {
+							R.string.connector_file_downloading
+						},
+					)
 				ConnectorDownloadState.DOWNLOADED ->
 					text.resources.getString(R.string.connector_file_downloaded)
 				ConnectorDownloadState.FAILED ->

@@ -2266,8 +2266,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (item.type != ConnectorMessageType.FILE && !isImage) return
 		val echoId = item.stableId
 		if (item.downloadState == ConnectorDownloadState.DOWNLOADING) {
-			val existingFlag = activeDownloads.remove(echoId)
-			existingFlag?.set(true)
+			clearMessageDownload(echoId)
 			submitMessageState(
 				messageState.updateDownloadState(echoId, ConnectorDownloadState.IDLE, null),
 			)
