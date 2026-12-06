@@ -13,6 +13,7 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
+import org.briarproject.briar.api.connector.ConnectorReplySender
 import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorRoomObserver
 import org.briarproject.briar.api.connector.ConnectorSources
@@ -24,6 +25,7 @@ import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -46,6 +48,7 @@ class ConnectorIncomingTypingTest {
 	private class FakeTypingConnector :
 		ReadOnlyConnector,
 		ConnectorTextSender,
+		ConnectorReplySender,
 		ConnectorRoomObserver,
 		ConnectorTypingObserver {
 		override val source = ConnectorSources.MATRIX
@@ -63,7 +66,13 @@ class ConnectorIncomingTypingTest {
 			return ConnectorMessageReadResult.Success(emptyList())
 		}
 
-		override fun sendText(threadId: String, text: String) = true
+		val sentTexts = mutableListOf<Pair<String, String>>()
+		val sentReplies = mutableListOf<Triple<String, String, String>>()
+		override fun sendText(threadId: String, text: String) = true.also {
+			sentTexts.add(threadId to text)
+		}
+		override fun sendReply(threadId: String, replyToMessageId: String, text: String) =
+			true.also { sentReplies.add(Triple(threadId, replyToMessageId, text)) }
 
 		val subscriptions = mutableListOf<FakeSubscription>()
 		val rooms = mutableListOf<RoomSub>()
@@ -152,6 +161,7 @@ class ConnectorIncomingTypingTest {
 		setField(activity, "findNext", ImageButton(activity))
 		setField(activity, "connector", fakeConnector)
 		setField(activity, "textSender", fakeConnector)
+		setField(activity, "replySender", fakeConnector)
 		setField(activity, "sourceName", fakeConnector.source.displayName)
 		setField(activity, "threadId", threadId)
 		activity.connectorRegistry = object : ConnectorRegistry {
@@ -178,13 +188,24 @@ class ConnectorIncomingTypingTest {
 		val bar = FrameLayout(activity)
 		setField(activity, "replyPreview", preview)
 		setField(activity, "replyBar", bar)
-		activity.setReplyTarget(ConnectorReplyTarget("event-a", "message"))
+		val target = ConnectorReplyTarget("event-a", "message")
+		activity.setReplyTarget(target)
 		navigate(activity, "!room1:matrix.org")
+		assertEquals(target, replyTarget(activity))
 		assertEquals(View.VISIBLE, bar.visibility)
 		assertTrue(preview.text.isNotEmpty())
 		navigate(activity, "!room2:matrix.org")
+		assertNull(replyTarget(activity))
 		assertEquals(View.GONE, bar.visibility)
 		assertEquals("", preview.text.toString())
+		val compose = ConnectorConversationActivity::class.java.getDeclaredField("composeText")
+			.apply { isAccessible = true }.get(activity) as ConnectorComposeText
+		compose.setText("plain text")
+		ConnectorConversationActivity::class.java.getDeclaredMethod("onSendClicked")
+			.apply { isAccessible = true }.invoke(activity)
+		drainWork()
+		assertEquals(listOf("!room2:matrix.org" to "plain text"), fakeConnector.sentTexts)
+		assertTrue(fakeConnector.sentReplies.isEmpty())
 	}
 
 	@Test
@@ -244,6 +265,10 @@ class ConnectorIncomingTypingTest {
 		assertFalse(fakeConnector.rooms.last().cancelled)
 		assertFalse(fakeConnector.subscriptions.last().cancelled)
 	}
+
+	private fun replyTarget(activity: ConnectorConversationActivity): Any? =
+		ConnectorConversationActivity::class.java.getDeclaredField("replyTarget")
+			.apply { isAccessible = true }.get(activity)
 
 	private fun setField(target: Any, name: String, value: Any?) {
 		var current: Class<*>? = target.javaClass
