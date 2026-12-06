@@ -1,6 +1,7 @@
 package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.connector.ConnectorReplyReference
+import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.HOMESERVER_DISCOVERY_FAILED
@@ -162,6 +163,124 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	private val activeAttachmentRoots = java.util.Collections.newSetFromMap(
 		java.util.concurrent.ConcurrentHashMap<File, Boolean>(),
 	)
+
+	override fun prepareRoomMembers(roomId: String): ConnectorRoomMembers.PreparedMembers? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : ConnectorRoomMembers.PreparedMembers {
+			override fun isCurrent() = synchronized(lifecycleLock) {
+				activeGeneration === generation
+			}
+
+			override fun loadMembers(limit: Int): ConnectorRoomMembers.MemberPage? {
+				if (!isCurrent() || Thread.currentThread().isInterrupted) return null
+				if (limit <= 0) return ConnectorRoomMembers.MemberPage(emptyList(), false)
+				val boundedLimit = limit.coerceAtMost(MAX_ROOM_MEMBERS_PAGE_SIZE)
+				var room: Any? = null
+				var iterator: Any? = null
+				return try {
+					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+						if (!isCurrent()) return@synchronized null
+						val client = loginClient ?: return@synchronized null
+						client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
+					} ?: return null
+					val membership = room.javaClass.getMethod("membership").invoke(room) as? Enum<*>
+					if (membership?.name != "JOINED" || !isCurrent()) return null
+					iterator = invokeCloseableValue(
+						room,
+						"members",
+						emptyArray(),
+						emptyArray(),
+						::closeQuietly,
+					)
+					if (!isCurrent()) return null
+					readRoomMembersPage(iterator, boundedLimit, ::isCurrent)
+				} catch (e: InterruptedException) {
+					Thread.currentThread().interrupt()
+					null
+				} catch (e: Exception) {
+					if (isCurrent() && isUnauthorized(e)) handleSessionExpired()
+					null
+				} catch (_: LinkageError) {
+					null
+				} finally {
+					closeQuietly(iterator)
+					closeQuietly(room)
+				}
+			}
+		}
+	}
+
+	private fun readRoomMembersPage(
+		iterator: Any,
+		limit: Int,
+		isCurrent: () -> Boolean,
+	): ConnectorRoomMembers.MemberPage? {
+		val nextChunk = iterator.javaClass.getMethod(
+			MEMBERS_NEXT_CHUNK_METHOD_NAME,
+			Int::class.javaPrimitiveType!!,
+		)
+		val members = ArrayList<ConnectorRoomMembers.Member>(limit)
+		var hasMore = false
+		var scanned = 0
+		var lastChunkFull = false
+		val maxScan = (limit + 1) * 4
+		while (members.size <= limit && !hasMore && scanned < maxScan) {
+			if (!isCurrent() || Thread.currentThread().isInterrupted) return null
+			val requestSize = (limit + 1 - members.size).coerceAtLeast(1)
+			val chunk = nextChunk.invoke(iterator, requestSize) as? List<*> ?: break
+			if (chunk.isEmpty()) break
+			scanned += chunk.size
+			lastChunkFull = chunk.size >= requestSize
+			for (raw in chunk) {
+				val mapped = raw?.let(::mapRoomMember) ?: continue
+				if (members.size < limit) {
+					members.add(mapped)
+				} else {
+					hasMore = true
+					break
+				}
+			}
+			if (hasMore || !lastChunkFull) break
+		}
+		if (!hasMore && lastChunkFull && scanned >= maxScan && members.isNotEmpty()) {
+			hasMore = true
+		}
+		if (!isCurrent() || Thread.currentThread().isInterrupted) return null
+		return ConnectorRoomMembers.MemberPage(members, hasMore)
+	}
+
+	private fun mapRoomMember(raw: Any): ConnectorRoomMembers.Member? {
+		val cls = raw.javaClass
+		val userId = (cls.getMethod("getUserId").invoke(raw) as? String)?.trim()
+			?.takeIf { it.isNotEmpty() } ?: return null
+		val membershipObj = cls.getMethod("getMembership").invoke(raw) ?: return null
+		val membership = when (membershipObj.javaClass.simpleName) {
+			"Join" -> ConnectorRoomMembers.Membership.JOINED
+			"Invite" -> ConnectorRoomMembers.Membership.INVITED
+			else -> return null
+		}
+		val displayName = (cls.getMethod("getDisplayName").invoke(raw) as? String)
+			?.let(::sanitizeMemberDisplayName)
+		return ConnectorRoomMembers.Member(userId, displayName, membership)
+	}
+
+	private fun sanitizeMemberDisplayName(raw: String): String? {
+		val sb = StringBuilder(raw.length)
+		var index = 0
+		while (index < raw.length) {
+			val point = raw.codePointAt(index)
+			index += Character.charCount(point)
+			when {
+				Character.isWhitespace(point) || Character.isSpaceChar(point) -> {
+					if (sb.isNotEmpty() && sb.last() != ' ') sb.append(' ')
+				}
+				Character.getType(point).toByte() !in
+					listOf(Character.CONTROL, Character.FORMAT, Character.SURROGATE) ->
+					sb.appendCodePoint(point)
+			}
+		}
+		return sb.toString().trim().ifEmpty { null }
+	}
 
 	override fun prepareRoomNotifications(roomId: String): PreparedNotifications? {
 		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
@@ -4257,6 +4376,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		const val ULONG_CLASS_NAME = "kotlin.ULong"
 		const val DEFAULT_CONSTRUCTOR_MARKER_CLASS_NAME = "kotlin.jvm.internal.DefaultConstructorMarker"
 		const val PAGINATE_BACKWARDS_METHOD_NAME = "paginateBackwards-vckuEUM"
+		const val MEMBERS_NEXT_CHUNK_METHOD_NAME = "nextChunk-WZ4Q5Ns"
+		const val MAX_ROOM_MEMBERS_PAGE_SIZE = 100
 		const val TIMESTAMP_GETTER_NAME = "getTimestamp-s-VKNKU"
 		const val MAX_UNSIGNED_SHORT = 0xFFFF
 		const val DEVICE_NAME = "Harbor"

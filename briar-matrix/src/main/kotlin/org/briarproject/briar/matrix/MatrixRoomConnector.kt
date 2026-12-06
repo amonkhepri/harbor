@@ -1,5 +1,6 @@
 package org.briarproject.briar.matrix
 
+import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.bramble.api.system.Clock
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
@@ -74,6 +75,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	private val fileDownloadClient: MatrixFileDownloadClient? = null,
 	private val maxInvitations: Int = DEFAULT_INVITATION_LIMIT,
 ) : MatrixConnector,
+	ConnectorRoomMembers,
 	org.briarproject.briar.api.connector.ConnectorRoomNotifications,
 	ConnectorTextSender,
 	ConnectorReplySender,
@@ -113,6 +115,16 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override val navigationContext: ConnectorNavigationContext? = navigationContext
 			override fun isCurrent(): Boolean = isSessionExpired()
 			override fun reconnect(): Boolean = isCurrent()
+		}
+	}
+
+	override fun prepareRoomMembers(threadId: String): ConnectorRoomMembers.PreparedMembers? {
+		if (!isAuthorized()) return null
+		val prepared = roomSnapshotClient.prepareRoomMembers(threadId) ?: return null
+		return object : ConnectorRoomMembers.PreparedMembers {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun loadMembers(limit: Int) =
+				if (isCurrent()) prepared.loadMembers(limit)?.takeIf { isCurrent() } else null
 		}
 	}
 

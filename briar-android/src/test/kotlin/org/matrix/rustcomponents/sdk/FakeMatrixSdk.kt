@@ -58,6 +58,40 @@ interface VerificationStateListener {
 
 enum class Membership { INVITED, JOINED, LEFT, KNOCKED, BANNED }
 
+sealed class MembershipState {
+	object Join : MembershipState()
+	object Invite : MembershipState()
+	object Leave : MembershipState()
+	object Ban : MembershipState()
+	object Knock : MembershipState()
+}
+
+data class RoomMember(
+	val userId: String,
+	val displayName: String? = null,
+	val membership: MembershipState = MembershipState.Join,
+)
+
+class RoomMembersIterator(private val members: List<RoomMember>) : AutoCloseable {
+	private var cursor = 0
+
+	fun len(): UInt = (members.size - cursor).coerceAtLeast(0).toUInt()
+
+	fun nextChunk(chunkSize: UInt): List<RoomMember>? {
+		FakeMatrixSdkState.roomMembersChunkSizes.add(chunkSize.toInt())
+		val size = chunkSize.toInt()
+		if (size <= 0 || cursor >= members.size) return null
+		val end = minOf(cursor + size, members.size)
+		val chunk = members.subList(cursor, end)
+		cursor = end
+		return chunk
+	}
+
+	override fun close() {
+		FakeMatrixSdkState.roomMembersIteratorCloseCount++
+	}
+}
+
 open class RoomVisibility {
 	class Private : RoomVisibility() {
 		companion object {
@@ -206,6 +240,18 @@ class Room(
 		FakeMatrixSdkState.leaveCalls++
 		if (FakeMatrixSdkState.leaveFails) throw ClientException.Generic("failed", "failed")
 		FakeMatrixSdkState.roomsToReturn = FakeMatrixSdkState.roomsToReturn.filter { it.roomId != roomId }
+	}
+
+	suspend fun members(): RoomMembersIterator {
+		FakeMatrixSdkState.roomMembersCallCount++
+		FakeMatrixSdkState.onRoomMembers?.invoke()
+		FakeMatrixSdkState.roomMembersFailureToThrow?.let { throw it }
+		val iterator = RoomMembersIterator(FakeMatrixSdkState.roomMembersByRoom[roomId].orEmpty())
+		val onContinuation = FakeMatrixSdkState.onRoomMembersContinuation
+		if (onContinuation != null) {
+			return suspendCoroutine { continuation -> onContinuation(continuation, iterator) }
+		}
+		return iterator
 	}
 }
 
@@ -1562,6 +1608,14 @@ object FakeMatrixSdkState {
 	var roomInfoCallCount = 0
 	var roomInfoDestroyCount = 0
 	var roomInfoFailureToThrow: Exception? = null
+	var roomMembersByRoom: Map<String, List<RoomMember>> = emptyMap()
+	var roomMembersCallCount = 0
+	var roomMembersIteratorCloseCount = 0
+	val roomMembersChunkSizes = mutableListOf<Int>()
+	var roomMembersFailureToThrow: Exception? = null
+	var onRoomMembers: (() -> Unit)? = null
+	var onRoomMembersContinuation:
+		((kotlin.coroutines.Continuation<RoomMembersIterator>, RoomMembersIterator) -> Unit)? = null
 	var getMediaFileCallCount = 0
 	var getMediaFileException: Exception? = null
 	var onGetMediaFile: (suspend () -> Unit)? = null
@@ -1637,6 +1691,13 @@ object FakeMatrixSdkState {
 		roomInfoCallCount = 0
 		roomInfoDestroyCount = 0
 		roomInfoFailureToThrow = null
+		roomMembersByRoom = emptyMap()
+		roomMembersCallCount = 0
+		roomMembersIteratorCloseCount = 0
+		roomMembersChunkSizes.clear()
+		roomMembersFailureToThrow = null
+		onRoomMembers = null
+		onRoomMembersContinuation = null
 		onSessionConstruct = null
 		onSessionRead = null
 		onLogin = null
