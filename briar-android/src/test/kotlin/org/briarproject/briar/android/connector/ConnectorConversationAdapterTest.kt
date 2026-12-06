@@ -992,6 +992,58 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun testVideoPlaceholderDoesNotLoadMediaAndRecycles() {
+		val context = RuntimeEnvironment.getApplication()
+		val view = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)
+		var thumbnailRequests = 0
+		var downloads = 0
+		val manager = ConnectorThumbnailManager({ _, _, _, _, _ ->
+			thumbnailRequests++
+			null
+		}, java.util.concurrent.Executor { it.run() })
+		val holder = ConnectorConversationAdapter.MessageViewHolder(
+			view,
+			onFileClicked = { downloads++ },
+			thumbnailManager = manager,
+		)
+		val video = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"event",
+			1000L,
+			false,
+			"clip",
+			ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(
+				fileName = "clip.mp4",
+				mimeType = "Video/mp4",
+				durationMillis = 42_000,
+			),
+		)
+		val details = view.findViewById<TextView>(R.id.connectorFileDetails)
+		val file = view.findViewById<View>(R.id.connectorFileLayout)
+		holder.bind(video)
+		assertTrue(details.text.toString().contains("Video"))
+		assertTrue(details.text.toString().contains("0:42"))
+		assertTrue(file.contentDescription.toString().contains("Video"))
+		assertEquals(View.GONE, view.findViewById<View>(R.id.connectorMessageThumbnail).visibility)
+		assertEquals(0, thumbnailRequests)
+		assertEquals(0, downloads)
+		assertTrue(file.performClick())
+		assertEquals(1, downloads)
+		holder.bind(video.copy(attachment = video.attachment!!.copy(durationMillis = null)))
+		assertTrue(details.text.toString().contains("Video"))
+		assertFalse(details.text.toString().contains("0:42"))
+		holder.bind(video.copy(attachment = ConnectorAttachmentMetadata(mimeType = "application/pdf")))
+		assertFalse(details.text.toString().contains("Video"))
+		assertTrue(details.text.toString().contains("application/pdf"))
+		holder.bind(video.copy(type = ConnectorMessageType.TEXT, attachment = null))
+		assertEquals(View.GONE, file.visibility)
+		assertEquals(0, thumbnailRequests)
+		assertEquals(1, downloads)
+	}
+
+	@Test
 	fun testMatrixAudioRowAndRecycledFileRow() {
 		val context = RuntimeEnvironment.getApplication()
 		val view = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)

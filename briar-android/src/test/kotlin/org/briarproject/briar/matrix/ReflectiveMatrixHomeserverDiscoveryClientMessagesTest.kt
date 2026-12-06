@@ -337,6 +337,35 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 	}
 
 	@Test
+	fun `getRecentMessages maps video metadata and duration`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val info = org.matrix.rustcomponents.sdk.VideoInfo(
+			java.time.Duration.ofMillis(42_000),
+			"video/mp4",
+			5000uL,
+		)
+		val content = org.matrix.rustcomponents.sdk.VideoMessageContent("clip.mp4", info)
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent(
+						"\$video:example.org",
+						"clip",
+						2_000uL,
+						messageType = MessageType.Video(content),
+					),
+				),
+			),
+		)
+		val message = client.getRecentMessages("!room:example.org", 1)?.single()
+		assertEquals(ConnectorMessageType.FILE, message?.type)
+		assertEquals("video/mp4", message?.attachment?.mimeType)
+		assertEquals("clip.mp4", message?.attachment?.fileName)
+		assertEquals(42_000L, message?.attachment?.durationMillis)
+	}
+
+	@Test
 	fun `getRecentMessages maps audio duration`() {
 		val client = loggedInClient()
 		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))

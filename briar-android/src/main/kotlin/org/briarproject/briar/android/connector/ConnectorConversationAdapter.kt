@@ -334,7 +334,8 @@ internal class ConnectorConversationAdapter(
 					item.attachment?.size,
 				)
 				val isAudio = item.attachment?.isAudio == true
-				val duration = if (isAudio) {
+				val isVideo = mimeType?.startsWith("video/", ignoreCase = true) == true
+				val duration = if (isAudio || isVideo) {
 					ConnectorFileMetadataFormatter.formatDuration(item.attachment?.durationMillis)
 				} else {
 					null
@@ -346,19 +347,27 @@ internal class ConnectorConversationAdapter(
 					mimeType,
 					formattedSize,
 				)
-				val audioDetails = listOfNotNull(duration, baseDetails.takeIf { it.isNotEmpty() })
+				val mediaDetails = listOfNotNull(
+					if (isVideo) text.resources.getString(R.string.connector_message_video) else null,
+					duration,
+					baseDetails.takeIf { it.isNotEmpty() },
+				)
 					.joinToString(" • ")
 				val details = if (downloadStatus != null) {
-					if (audioDetails.isNotEmpty()) "$audioDetails • $downloadStatus" else downloadStatus
+					if (mediaDetails.isNotEmpty()) "$mediaDetails • $downloadStatus" else downloadStatus
 				} else {
-					audioDetails
+					mediaDetails
 				}
 				fileDetails.text = details
 				fileDetails.visibility = if (details.isNotEmpty()) View.VISIBLE else View.GONE
 				fileLayout.contentDescription =
 					ConnectorFileMetadataFormatter.formatFileAccessibility(
 						text.resources,
-						decoratedText,
+						if (isVideo) {
+							"${text.resources.getString(R.string.connector_message_video)}: $decoratedText"
+						} else {
+							decoratedText
+						},
 						mimeType,
 						listOfNotNull(formattedSize, duration).joinToString(", ").ifEmpty { null },
 						allReactions,

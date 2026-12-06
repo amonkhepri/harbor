@@ -560,7 +560,9 @@ sealed class MessageType {
 	open class Image(val content: ImageMessageContent? = null) : MessageType() {
 		companion object : Image(null)
 	}
-	object Video : MessageType()
+	open class Video(val content: VideoMessageContent? = null) : MessageType() {
+		companion object : Video(null)
+	}
 	open class Audio(val content: AudioMessageContent? = null) : MessageType() {
 		companion object : Audio(null)
 	}
@@ -577,6 +579,10 @@ sealed class MessageType {
 }
 
 class EmoteMessageContent(val body: String = "", val formatted: FormattedBody? = null)
+
+class VideoInfo(val duration: java.time.Duration?, val mimetype: String?, val size: ULong?)
+
+class VideoMessageContent(val filename: String, val info: VideoInfo?)
 
 class AudioInfo(val duration: java.time.Duration?, val mimetype: String?, val size: ULong?)
 

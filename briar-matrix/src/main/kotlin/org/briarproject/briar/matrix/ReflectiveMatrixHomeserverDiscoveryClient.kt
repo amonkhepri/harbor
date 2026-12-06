@@ -3336,13 +3336,15 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				val sizeObj = sizeMethod?.invoke(info)
 				rawSize = sizeObj?.toString()?.toLongOrNull()?.takeIf { it >= 0L }
 			}
-			if (typeName == "Audio") {
+			if (typeName == "Audio" || typeName == "Video") {
 				durationMillis = readDurationMillis(info)
-					?: readDurationMillis(
-						contentClass.methods.firstOrNull {
-							it.name == "getAudio" && it.parameterTypes.isEmpty()
-						}?.invoke(content),
-					)
+			}
+			if (typeName == "Audio" && durationMillis == null) {
+				durationMillis = readDurationMillis(
+					contentClass.methods.firstOrNull {
+						it.name == "getAudio" && it.parameterTypes.isEmpty()
+					}?.invoke(content),
+				)
 			}
 			val sourceMethod = contentClass.methods.firstOrNull {
 				it.name == "getSource" && it.parameterTypes.isEmpty()
