@@ -33,6 +33,7 @@ internal class ConnectorConversationAdapter(
 	private val onFileClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var thumbnailManager: ConnectorThumbnailManager? = null,
 	var onReplyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+	var onReplyPreviewClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	/** True when the own-message action opens the edit dialog for text rows (MX-058). */
 	var editsOwnText: Boolean = false,
 	var onReactClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
@@ -77,6 +78,7 @@ internal class ConnectorConversationAdapter(
 	override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
 		when (val row = getItem(position)) {
 			is ConnectorConversationRow.Message -> (holder as MessageViewHolder).let {
+				it.onReplyPreviewClicked = onReplyPreviewClicked
 				it.onLinkClicked = onLinkClicked
 				it.onCopyClicked = onCopyClicked
 				it.onForwardClicked = onForwardClicked
@@ -127,6 +129,7 @@ internal class ConnectorConversationAdapter(
 		constructor(itemView: View, onDeleteClicked: ((ConnectorConversationMessageItem) -> Unit)?) :
 			this(itemView, onDeleteClicked, null, null, null, null, false, null, null, null, null)
 
+		var onReplyPreviewClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		private val sender: TextView =
@@ -181,6 +184,7 @@ internal class ConnectorConversationAdapter(
 			thumbnail.visibility = View.GONE
 			sender.text = ""
 			sender.visibility = View.GONE
+			replyPreview.setOnClickListener(null)
 			replyPreview.text = ""
 			replyPreview.visibility = View.GONE
 			text.movementMethod = null
@@ -200,6 +204,15 @@ internal class ConnectorConversationAdapter(
 				R.string.connector_reply_original_unavailable,
 			)
 			replyPreview.visibility = if (reply == null) View.GONE else View.VISIBLE
+			replyPreview.setOnClickListener(
+				if (reply == null) {
+					null
+				} else {
+					View.OnClickListener {
+						onReplyPreviewClicked?.invoke(item)
+					}
+				},
+			)
 			thumbnailCancellation?.cancel()
 			thumbnailCancellation = null
 			boundThreadId = item.connectorThreadId

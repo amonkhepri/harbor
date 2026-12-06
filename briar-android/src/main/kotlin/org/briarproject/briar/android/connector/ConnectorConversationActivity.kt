@@ -103,6 +103,20 @@ internal fun layoutManagerStateToSave(
 	currentLayoutManagerState: Parcelable?,
 ): Parcelable? = pendingRestoreState ?: currentLayoutManagerState
 
+internal fun replyTargetRowIndex(
+	rows: List<ConnectorConversationRow>,
+	reply: ConnectorConversationMessageItem,
+	eventId: String,
+): Int = rows.indexOfFirst { row ->
+	val target = (row as? ConnectorConversationRow.Message)?.item
+	target != null &&
+		target.connectorSource == reply.connectorSource &&
+		target.connectorThreadId == reply.connectorThreadId &&
+		target.connectorMessageId == eventId &&
+		target.localEchoStatus == null &&
+		target.type != ConnectorMessageType.DELETED
+}
+
 internal fun shouldShowJumpToLatest(lastVisibleItemPosition: Int, itemCount: Int): Boolean {
 	if (itemCount <= 0 || lastVisibleItemPosition < 0) return false
 	return lastVisibleItemPosition < itemCount - 1
@@ -456,6 +470,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			::onDeleteMessageClicked,
 			::onRetrySendClicked,
 			::onFileClicked,
+			onReplyPreviewClicked = ::onReplyPreviewClicked,
 			onCopyClicked = ::onCopyMessageClicked,
 			onForwardClicked = ::onForwardMessageClicked,
 		)
@@ -1827,6 +1842,20 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	} catch (e: RuntimeException) {
 		false
+	}
+
+	private fun onReplyPreviewClicked(item: ConnectorConversationMessageItem) {
+		val eventId = item.replyReference?.eventId ?: return
+		val index = replyTargetRowIndex(adapter.currentList, item, eventId)
+		if (index >= 0) {
+			list.scrollToPosition(index)
+		} else {
+			BriarSnackbarBuilder().make(
+				list,
+				getString(R.string.connector_reply_original_unavailable),
+				Snackbar.LENGTH_LONG,
+			).show()
+		}
 	}
 
 	private fun onReplyClicked(item: ConnectorConversationMessageItem) {
