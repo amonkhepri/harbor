@@ -1397,7 +1397,9 @@ class ConnectorConversationActivity : BriarActivity() {
 							clearMessageDownload(item.stableId)
 						}
 					}
-					messageState.reconcile(mergeOlderRows(olderRows, state.messages)).copy(isLoading = false)
+					val serverRows = mergeOlderRows(olderRows, state.messages)
+					if (olderRows.isNotEmpty()) olderRows = serverRows
+					messageState.reconcile(serverRows).copy(isLoading = false)
 				} else {
 					state
 				}
@@ -1662,7 +1664,10 @@ class ConnectorConversationActivity : BriarActivity() {
 					is ConnectorOlderMessageReadResult.Success -> {
 						olderReachedStart = result.reachedStart
 						val page = ConnectorConversationMessageItem.fromMessages(result.messages)
-						olderRows = mergeOlderRows(page, olderRows)
+						olderRows = mergeOlderRows(
+							page,
+							messageState.messages.filter { it.localEchoStatus == null },
+						)
 						submitMessageState(
 							messageState.copy(
 								messages = mergeOlderRows(page, messageState.messages),

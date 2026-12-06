@@ -178,6 +178,61 @@ class ConnectorSearchOlderTest {
 		assertEquals(1, fakeConnector.calls)
 	}
 
+	@Test fun refreshRetainsRowsThatLeaveRecentWindowAfterOlderSearch() {
+		val activity = createActivity()
+		val current = ConnectorConversationMessageItem.fromMessages(
+			listOf(message("2", "hit"), message("3", "recent")),
+		)
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = current))
+		setField(activity, "searchState", ConnectorConversationSearchState().withQuery("hit", current))
+		fakeConnector.result =
+			ConnectorOlderMessageReadResult.Success(listOf(message("1", "older")), false)
+		invoke(activity, "searchOlder")
+		drainWork()
+		val owner = ConnectorConversationActivity::class.java.getDeclaredField("loadOwner").apply {
+			isAccessible = true
+		}.get(activity) as ConnectorConversationLoadOwner
+		val show = ConnectorConversationActivity::class.java.getDeclaredMethod(
+			"showMessages",
+			Long::class.javaPrimitiveType,
+			ConnectorConversationMessageListState::class.java,
+			ConnectorConversationAvailabilityState::class.java,
+			String::class.java,
+			java.lang.Boolean::class.java,
+			Integer::class.java,
+			String::class.java,
+		).apply { isAccessible = true }
+		for (window in listOf(
+			listOf(message("3", "updated"), message("4", "new")),
+			listOf(message("4", "new"), message("5", "newer")),
+		)) {
+			show.invoke(
+				activity,
+				owner.begin(),
+				ConnectorConversationMessageListState(
+					messages = ConnectorConversationMessageItem.fromMessages(window),
+				),
+				ConnectorConversationAvailabilityState.EMPTY,
+				null,
+				null,
+				null,
+				null,
+			)
+			drainWork()
+		}
+		assertEquals(
+			listOf("1", "2", "3", "4", "5"),
+			messageState(activity).messages.map {
+				it.connectorMessageId
+			},
+		)
+		assertEquals("updated", messageState(activity).messages[2].text)
+		val search = ConnectorConversationActivity::class.java.getDeclaredField("searchState").apply {
+			isAccessible = true
+		}.get(activity) as ConnectorConversationSearchState
+		assertEquals(messageState(activity).messages[1].stableId, search.selectedId)
+	}
+
 	@Test fun failedAndExpiredRequestsCanBeRetried() {
 		val activity = createActivity()
 		val current = ConnectorConversationMessageItem.fromMessages(listOf(message("2", "current")))
