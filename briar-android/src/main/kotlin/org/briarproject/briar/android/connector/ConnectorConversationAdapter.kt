@@ -39,6 +39,7 @@ internal class ConnectorConversationAdapter(
 	var onLinkClicked: ((String) -> Unit)? = null,
 	var onCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onForwardClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+	var onSaveCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
 
 	override fun getItemViewType(position: Int): Int = when (getItem(position)) {
@@ -67,6 +68,7 @@ internal class ConnectorConversationAdapter(
 			onReactClicked,
 			onCopyClicked,
 			onForwardClicked,
+			onSaveCopyClicked,
 		).apply {
 			onLinkClicked = this@ConnectorConversationAdapter.onLinkClicked
 		}
@@ -78,6 +80,7 @@ internal class ConnectorConversationAdapter(
 				it.onLinkClicked = onLinkClicked
 				it.onCopyClicked = onCopyClicked
 				it.onForwardClicked = onForwardClicked
+				it.onSaveCopyClicked = onSaveCopyClicked
 				it.bind(row.item)
 			}
 			is ConnectorConversationRow.DaySeparator ->
@@ -119,9 +122,10 @@ internal class ConnectorConversationAdapter(
 		private val onReactClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 		var onCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 		var onForwardClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+		var onSaveCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	) : RecyclerView.ViewHolder(itemView) {
 		constructor(itemView: View, onDeleteClicked: ((ConnectorConversationMessageItem) -> Unit)?) :
-			this(itemView, onDeleteClicked, null, null, null, null, false, null, null, null)
+			this(itemView, onDeleteClicked, null, null, null, null, false, null, null, null, null)
 
 		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
@@ -181,6 +185,8 @@ internal class ConnectorConversationAdapter(
 			text.isClickable = false
 			text.isLongClickable = false
 			text.setOnLongClickListener(null)
+			fileLayout.setOnLongClickListener(null)
+			fileLayout.isLongClickable = false
 			text.typeface = defaultTypeface
 			text.setTextColor(defaultTextColors)
 		}
@@ -387,6 +393,7 @@ internal class ConnectorConversationAdapter(
 					fileLayout.setOnClickListener(null)
 					fileLayout.isClickable = false
 				}
+				fileLayout.setOnLongClickListener { itemView.performLongClick() }
 				if (reactionSummary != null) {
 					text.text = reactionSummary
 					text.visibility = View.VISIBLE
@@ -402,6 +409,8 @@ internal class ConnectorConversationAdapter(
 				fileLayout.contentDescription = null
 				fileLayout.setOnClickListener(null)
 				fileLayout.isClickable = false
+				fileLayout.setOnLongClickListener(null)
+				fileLayout.isLongClickable = false
 				fileName.text = ""
 				fileDetails.text = ""
 				fileDetails.visibility = View.GONE
@@ -509,12 +518,17 @@ internal class ConnectorConversationAdapter(
 					item.connectorMessageId.isNotBlank()
 				val canCopy = onCopyClicked != null && item.type == ConnectorMessageType.TEXT
 				val canForward = onForwardClicked != null && item.type == ConnectorMessageType.TEXT
+				val canSaveCopy = onSaveCopyClicked != null &&
+					(item.type == ConnectorMessageType.FILE || item.type == ConnectorMessageType.PHOTO) &&
+					item.downloadState == ConnectorDownloadState.DOWNLOADED &&
+					item.downloadedFile != null
 				val actionCount =
 					(if (canDelete) 1 else 0) +
 						(if (canReply) 1 else 0) +
 						(if (canReact) 1 else 0) +
 						(if (canCopy) 1 else 0) +
-						(if (canForward) 1 else 0)
+						(if (canForward) 1 else 0) +
+						(if (canSaveCopy) 1 else 0)
 				when {
 					actionCount > 1 ->
 						showMessageActions(
@@ -524,12 +538,14 @@ internal class ConnectorConversationAdapter(
 							canReact,
 							canCopy,
 							canForward,
+							canSaveCopy,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
 					canReact -> onReactClicked?.invoke(item)
 					canCopy -> onCopyClicked?.invoke(item)
 					canForward -> onForwardClicked?.invoke(item)
+					canSaveCopy -> onSaveCopyClicked?.invoke(item)
 				}
 				actionCount > 0
 			}
@@ -560,6 +576,7 @@ internal class ConnectorConversationAdapter(
 			canReact: Boolean,
 			canCopy: Boolean = false,
 			canForward: Boolean = false,
+			canSaveCopy: Boolean = false,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -580,13 +597,16 @@ internal class ConnectorConversationAdapter(
 					R.string.connector_conversation_forward,
 				)
 			}
+			if (canSaveCopy) {
+				popup.menu.add(Menu.NONE, ACTION_SAVE_COPY, 4, R.string.connector_file_save_copy)
+			}
 			if (canDelete) {
 				val ownAction = if (editsOwnText && item.type == ConnectorMessageType.TEXT) {
 					R.string.connector_conversation_edit
 				} else {
 					R.string.delete
 				}
-				popup.menu.add(Menu.NONE, ACTION_OWN, 4, ownAction)
+				popup.menu.add(Menu.NONE, ACTION_OWN, 5, ownAction)
 			}
 			popup.setOnMenuItemClickListener { menuItem ->
 				when (menuItem.itemId) {
@@ -594,6 +614,7 @@ internal class ConnectorConversationAdapter(
 					ACTION_REPLY -> onReplyClicked?.invoke(item)
 					ACTION_COPY -> onCopyClicked?.invoke(item)
 					ACTION_FORWARD -> onForwardClicked?.invoke(item)
+					ACTION_SAVE_COPY -> onSaveCopyClicked?.invoke(item)
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
 				}
 				true
@@ -608,6 +629,7 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_REACT = 3
 			const val ACTION_COPY = 4
 			const val ACTION_FORWARD = 5
+			const val ACTION_SAVE_COPY = 6
 		}
 	}
 

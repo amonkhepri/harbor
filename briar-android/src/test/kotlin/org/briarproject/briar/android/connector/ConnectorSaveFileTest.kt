@@ -1,0 +1,162 @@
+package org.briarproject.briar.android.connector
+
+import android.app.Application
+import android.content.ContentResolver
+import android.content.Intent
+import android.net.Uri
+import android.widget.TextView
+import androidx.activity.result.ActivityResult
+import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import org.briarproject.briar.R
+import org.junit.Assert
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.Mockito
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.Executor
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [21], application = Application::class)
+class ConnectorSaveFileTest {
+	@get:Rule val rule = InstantTaskExecutorRule()
+	private val uri = Uri.parse("content://example.provider/doc/1")
+	private val ok = ActivityResult(android.app.Activity.RESULT_OK, Intent().setData(uri))
+	private val cancel = ActivityResult(android.app.Activity.RESULT_CANCELED, null)
+	private val work = mutableListOf<Runnable>()
+	private val out = ByteArrayOutputStream()
+	private val resolver = Mockito.mock(ContentResolver::class.java)
+	private var observer: androidx.lifecycle.Observer<ConnectorCachedFileCopy.Result?>? = null
+
+	@Before fun setUp() {
+		val app = org.robolectric.RuntimeEnvironment.getApplication()
+		org.briarproject.briar.android.Localizer.initialize(app.getSharedPreferences("test", 0))
+		Mockito.`when`(resolver.openOutputStream(uri, "wt")).thenReturn(out)
+	}
+
+	@Test fun saveCopyHandlesSuccessCancelFailureAndMissingCache() {
+		val a = buildActivity(ConnectorSaveFileState())
+		val (file, item) = seed(a, "../report?.pdf")
+		fun runSave(res: ActivityResult = ok, beforeResult: () -> Unit = {}) {
+			a.onSaveCopyClicked(item)
+			beforeResult()
+			a.onSaveDocumentResult(res)
+			while (work.isNotEmpty()) work.removeAt(0).run()
+		}
+
+		a.onSaveCopyClicked(item)
+		val intent = shadowOf(a).nextStartedActivityForResult?.intent!!
+		Assert.assertEquals(Intent.ACTION_CREATE_DOCUMENT, intent.action)
+		Assert.assertTrue(intent.hasCategory(Intent.CATEGORY_OPENABLE))
+		Assert.assertEquals("application/pdf", intent.type)
+		Assert.assertEquals("report_.pdf", intent.getStringExtra(Intent.EXTRA_TITLE))
+		a.onSaveDocumentResult(ok)
+		Assert.assertEquals(0, out.size())
+		work.removeAt(0).run()
+		Assert.assertArrayEquals("hello".toByteArray(), out.toByteArray())
+		assertSnackbar(a, R.string.connector_file_saved)
+
+		a.saveFileSnackbar = null
+		runSave(cancel)
+		Assert.assertNull(a.saveFileSnackbar)
+
+		Mockito.`when`(resolver.openOutputStream(uri, "wt"))
+			.thenThrow(java.io.FileNotFoundException("denied"))
+		runSave()
+		assertSnackbar(a, R.string.connector_file_save_failed)
+
+		runSave { Assert.assertTrue(file.delete()) }
+		Mockito.verify(resolver, Mockito.times(2)).openOutputStream(uri, "wt")
+		assertSnackbar(a, R.string.connector_file_save_missing)
+		val stateAfter = field("messageState").get(a) as ConnectorConversationMessageListState
+		Assert.assertEquals(ConnectorDownloadState.IDLE, stateAfter.messages.single().downloadState)
+
+		field("messageState").set(a, ConnectorConversationMessageListState(listOf(item)))
+		shadowOf(a).clearNextStartedActivities()
+		a.onSaveCopyClicked(item)
+		Assert.assertNull(shadowOf(a).nextStartedActivityForResult)
+		assertSnackbar(a, R.string.connector_file_save_missing)
+		a.clearOwnedDownloads()
+	}
+
+	@Test fun rotationPreservesCacheAndWritesExactlyOnce() {
+		val state = ConnectorSaveFileState()
+		val a1 = buildActivity(state)
+		val (file, item) = seed(a1, "archive.pdf")
+		a1.onSaveCopyClicked(item)
+		a1.clearOwnedDownloads()
+		ConnectorConversationActivity.sweepOrphanedDownloads(a1.cacheDir)
+		Assert.assertTrue(file.exists())
+
+		buildActivity(state).apply {
+			onSaveDocumentResult(ok)
+			clearOwnedDownloads()
+		}
+		val a3 = buildActivity(state)
+		a3.onSaveDocumentResult(ok)
+		Assert.assertEquals(1, work.size)
+		work.removeAt(0).run()
+		Mockito.verify(resolver, Mockito.times(1)).openOutputStream(uri, "wt")
+		Assert.assertArrayEquals("hello".toByteArray(), out.toByteArray())
+		assertSnackbar(a3, R.string.connector_file_saved)
+		Assert.assertFalse(file.parentFile!!.exists())
+	}
+
+	private fun buildActivity(state: ConnectorSaveFileState): ConnectorConversationActivity {
+		observer?.let(state.result::removeObserver)
+		val a = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		a.setTheme(R.style.BriarTheme)
+		val list = org.briarproject.briar.android.view.BriarRecyclerView(a)
+		list.setLayoutManager(androidx.recyclerview.widget.LinearLayoutManager(a))
+		val root = android.widget.FrameLayout(a).apply { id = android.R.id.content }
+		root.addView(list)
+		val btn = android.widget.ImageButton(a)
+		mapOf(
+			"list" to list, "composeBar" to root, "attachButton" to btn, "fileButton" to btn,
+			"findCount" to TextView(a), "findPrevious" to btn, "findNext" to btn,
+			"sourceName" to "Matrix", "threadId" to "!room:example.org",
+		).forEach { (k, v) -> field(k).set(a, v) }
+		a.ioExecutor = Executor { work.add(it) }
+		a.saveFile = state
+		a.saveFileContentResolver = resolver
+		observer = androidx.lifecycle.Observer<ConnectorCachedFileCopy.Result?> { a.onSaveFileResult(it) }
+			.also(state.result::observeForever)
+		return a
+	}
+
+	@Suppress("UNCHECKED_CAST")
+	private fun seed(
+		a: ConnectorConversationActivity,
+		name: String,
+	): Pair<File, ConnectorConversationMessageItem> {
+		val base = ConnectorConversationActivity.ATTACHMENTS_DIR_NAME
+		val dir = File(a.cacheDir, "$base/s${name.hashCode()}").apply { mkdirs() }
+		val file = File(dir, "cached").apply { writeText("hello") }
+		val meta = org.briarproject.briar.api.connector
+			.ConnectorAttachmentMetadata(name, "application/pdf", 5L, "mxc://e/1")
+		val item = ConnectorConversationMessageItem(
+			org.briarproject.briar.api.connector.ConnectorSources.MATRIX, "!room:example.org", "\$m1",
+			1_000L, false, name, org.briarproject.briar.api.connector.ConnectorMessageType.FILE,
+			attachment = meta, downloadState = ConnectorDownloadState.DOWNLOADED, downloadedFile = file,
+		)
+		a.ownedDownloadDirs.add(dir)
+		(field("downloadDirs").get(a) as MutableMap<String, File>)[item.stableId] = dir
+		(field("activeProcessDownloadDirs").get(null) as MutableSet<File>).add(dir)
+		field("messageState").set(a, ConnectorConversationMessageListState(listOf(item)))
+		return file to item
+	}
+
+	private fun assertSnackbar(a: ConnectorConversationActivity, res: Int) {
+		val id = com.google.android.material.R.id.snackbar_text
+		Assert.assertEquals(a.getString(res), a.saveFileSnackbar!!.view.findViewById<TextView>(id).text)
+	}
+
+	private fun field(name: String) =
+		ConnectorConversationActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
+}

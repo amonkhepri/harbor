@@ -4,6 +4,7 @@ import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -22,11 +23,14 @@ import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.ActionBar
 import androidx.core.content.FileProvider
 import androidx.fragment.app.DialogFragment
+import androidx.lifecycle.MutableLiveData
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -304,6 +308,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			} catch (ignored: Exception) {}
 		}
 
+		internal fun deleteRetainedDownloadDir(dir: File) {
+			activeProcessDownloadDirs.remove(dir)
+			runCatching { dir.deleteRecursively() }
+		}
+
 		private const val MESSAGE_LIMIT = 50
 		private const val REFRESH_INTERVAL_MS = 15_000L
 		internal const val TYPING_EXPIRY_MS = 5_000L
@@ -493,6 +502,13 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var fileUpload: ConnectorFileUploadState
 	private val fileLauncher =
 		registerForActivityResult(ActivityResultContracts.GetContent(), ::onFileChosen)
+	internal lateinit var saveFile: ConnectorSaveFileState
+	internal var saveFileSnackbar: Snackbar? = null
+	internal var saveFileContentResolver: ContentResolver? = null
+	private val saveFileLauncher = registerForActivityResult(
+		ActivityResultContracts.StartActivityForResult(),
+		::onSaveDocumentResult,
+	)
 	private lateinit var sourceName: String
 	private var threadId = ""
 	private var roomAlias: String? = null
@@ -594,6 +610,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		} else {
 			adapter.onForwardClicked = null
 		}
+		adapter.onSaveCopyClicked =
+			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onSaveCopyClicked else null
 		imageSender = connector as? ConnectorImageSender
 		fileSender = connector as? ConnectorFileSender
 		readMarker = connector as? ConnectorReadMarker
@@ -604,6 +622,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			adapter.thumbnailManager = manager
 		}
 		fileUpload = ViewModelProvider(this)[ConnectorFileUploadState::class.java]
+		saveFile = ViewModelProvider(this)[ConnectorSaveFileState::class.java]
+		saveFile.result.observe(this, ::onSaveFileResult)
 		sourceName = connector?.source?.displayName
 			?: getString(R.string.connector_conversation_label)
 		val title = titleText(
@@ -797,6 +817,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			} else {
 				adapter.onForwardClicked = null
 			}
+			adapter.onSaveCopyClicked =
+				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onSaveCopyClicked else null
 			imageSender = connector as? ConnectorImageSender
 			fileSender = connector as? ConnectorFileSender
 			readMarker = connector as? ConnectorReadMarker
@@ -1063,6 +1085,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeForwardDialog = null
 		forwardFailedSnackbar?.dismiss()
 		forwardFailedSnackbar = null
+		saveFileSnackbar?.dismiss()
+		saveFileSnackbar = null
 		loadFailedSnackbar?.dismiss()
 		loadFailedSnackbar = null
 		lastLoadFailed = false
@@ -2462,6 +2486,78 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	internal fun onSaveCopyClicked(clickedItem: ConnectorConversationMessageItem) {
+		if (isFinishing || isDestroyed || !::saveFile.isInitialized || saveFile.isBusy) return
+		val item = messageState.messages.firstOrNull {
+			it.stableId == clickedItem.stableId && it.type == clickedItem.type
+		} ?: return
+		val media = item.type == ConnectorMessageType.FILE || item.type == ConnectorMessageType.PHOTO
+		if (item.connectorSource != ConnectorSources.MATRIX ||
+			!media ||
+			item.downloadState != ConnectorDownloadState.DOWNLOADED
+		) {
+			return
+		}
+		val source = item.downloadedFile?.takeIf { it.isFile } ?: run {
+			clearMissingCachedDownload(item.stableId)
+			return showSaveFileFeedback(R.string.connector_file_save_missing)
+		}
+		val mime = ConnectorCachedFileCopy.mimeType(
+			item.attachment?.mimeType,
+			item.attachment?.fileName ?: source.name,
+		)
+		val name = ConnectorCachedFileCopy.suggestedName(item.attachment?.fileName, mime)
+		if (!saveFile.beginPick(item.stableId, source, downloadDirs[item.stableId])) return
+		val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+			.setType(mime).putExtra(Intent.EXTRA_TITLE, name)
+		runCatching { saveFileLauncher.launch(intent) }.onFailure {
+			saveFile.finish(ConnectorCachedFileCopy.Result.FAILED, ConnectorSaveFileState.Phase.PICKING)
+		}
+	}
+
+	internal fun onSaveDocumentResult(result: ActivityResult) {
+		if (!::saveFile.isInitialized) return
+		val uri = if (result.resultCode == RESULT_OK) result.data?.data else null
+		val request = saveFile.beginCopy(uri != null) ?: return
+		val resolver = saveFileContentResolver ?: contentResolver
+		runCatching {
+			ConnectorCachedFileCopy.copy(request.source, uri!!, resolver, ioExecutor, saveFile::deliver)
+		}.onFailure { saveFile.deliver(ConnectorCachedFileCopy.Result.FAILED) }
+	}
+
+	internal fun onSaveFileResult(result: ConnectorCachedFileCopy.Result?) {
+		if (result == null || isFinishing || isDestroyed) return
+		val msg = when (result) {
+			ConnectorCachedFileCopy.Result.SAVED -> R.string.connector_file_saved
+			ConnectorCachedFileCopy.Result.MISSING_SOURCE -> {
+				saveFile.lastMessageId?.let(::clearMissingCachedDownload)
+				R.string.connector_file_save_missing
+			}
+			ConnectorCachedFileCopy.Result.FAILED -> R.string.connector_file_save_failed
+		}
+		showSaveFileFeedback(msg)
+		saveFile.acknowledge()
+	}
+
+	private fun clearMissingCachedDownload(id: String) {
+		clearMessageDownload(id)
+		val had = messageState.messages.any {
+			it.stableId == id && it.downloadState == ConnectorDownloadState.DOWNLOADED
+		}
+		if (had) {
+			submitMessageState(
+				messageState.updateDownloadState(id, ConnectorDownloadState.IDLE, null),
+			)
+		}
+	}
+
+	private fun showSaveFileFeedback(messageRes: Int) {
+		if (!::list.isInitialized) return
+		saveFileSnackbar?.dismiss()
+		saveFileSnackbar =
+			BriarSnackbarBuilder().make(list, messageRes, Snackbar.LENGTH_LONG).also { it.show() }
+	}
+
 	internal fun clearOwnedDownloads() {
 		downloadDirs.clear()
 		val dirs = synchronized(ownedDownloadDirs) {
@@ -2469,11 +2565,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			ownedDownloadDirs.clear()
 			copy
 		}
+		val activeSave = if (::saveFile.isInitialized) saveFile else null
 		for (dir in dirs) {
-			activeProcessDownloadDirs.remove(dir)
-			try {
-				dir.deleteRecursively()
-			} catch (ignored: Exception) {}
+			if (activeSave?.retainDir(dir) == true) continue
+			deleteRetainedDownloadDir(dir)
 		}
 	}
 
@@ -2696,5 +2791,64 @@ class ConnectorReactionDialogFragment : DialogFragment() {
 			}
 			.setNegativeButton(R.string.cancel, null)
 			.create()
+	}
+}
+
+/** Retains a pending SAF picker request and copy result across rotation (MX-114). */
+internal class ConnectorSaveFileState : ViewModel() {
+	enum class Phase { IDLE, PICKING, SAVING }
+	data class Request(val messageId: String, val source: File, val sourceDir: File?)
+
+	val result = MutableLiveData<ConnectorCachedFileCopy.Result?>(null)
+	private var phase = Phase.IDLE
+	private var request: Request? = null
+	private var detachedDir: File? = null
+	var lastMessageId: String? = null
+		private set
+	val isBusy get() = phase != Phase.IDLE
+
+	fun beginPick(messageId: String, source: File, sourceDir: File?): Boolean {
+		if (isBusy) return false
+		request = Request(messageId, source, sourceDir)
+		lastMessageId = messageId
+		phase = Phase.PICKING
+		return true
+	}
+
+	fun beginCopy(hasSelection: Boolean): Request? = when {
+		!hasSelection -> null.also { finish(null, Phase.PICKING) }
+		phase == Phase.PICKING -> request?.also { phase = Phase.SAVING }
+		phase == Phase.IDLE -> null.also { result.value = ConnectorCachedFileCopy.Result.MISSING_SOURCE }
+		else -> null
+	}
+
+	fun deliver(res: ConnectorCachedFileCopy.Result) {
+		if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+			finish(res, Phase.SAVING)
+		} else {
+			android.os.Handler(android.os.Looper.getMainLooper()).post { finish(res, Phase.SAVING) }
+		}
+	}
+
+	fun finish(res: ConnectorCachedFileCopy.Result?, expected: Phase) {
+		if (phase != expected) return
+		phase = Phase.IDLE
+		request = null
+		detachedDir?.let(ConnectorConversationActivity::deleteRetainedDownloadDir)
+		detachedDir = null
+		if (res != null) result.value = res
+	}
+
+	fun acknowledge() {
+		if (isBusy) return
+		lastMessageId = null
+		result.value = null
+	}
+
+	fun retainDir(dir: File): Boolean =
+		(isBusy && request?.sourceDir == dir).also { if (it) detachedDir = dir }
+
+	public override fun onCleared() {
+		if (phase != Phase.SAVING) finish(null, phase)
 	}
 }

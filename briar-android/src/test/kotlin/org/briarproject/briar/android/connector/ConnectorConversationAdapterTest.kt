@@ -1905,4 +1905,49 @@ class ConnectorConversationAdapterTest {
 
 		assertEquals("https://matrix.org", clickedUrl)
 	}
+
+	@Test
+	fun saveCopyActionOnlyAppearsForCompletedDownloads() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false).also(parent::addView)
+		var saved: ConnectorConversationMessageItem? = null
+		val holder = ConnectorConversationAdapter.MessageViewHolder(
+			view,
+			onReplyClicked = { },
+			onSaveCopyClicked = { saved = it },
+		)
+		val file = java.io.File("/tmp/cached.pdf")
+		val base = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!r",
+			"\$f",
+			1_000L,
+			false,
+			"report.pdf",
+			ConnectorMessageType.FILE,
+		)
+		val actionId = ConnectorConversationAdapter.MessageViewHolder.ACTION_SAVE_COPY
+		val done = base.copy(downloadState = ConnectorDownloadState.DOWNLOADED, downloadedFile = file)
+		val ineligible = ConnectorDownloadState.values().map { base.copy(downloadState = it) } +
+			base + done.copy(type = ConnectorMessageType.TEXT) +
+			done.copy(type = ConnectorMessageType.DELETED)
+		for (item in ineligible) {
+			holder.latestPopupMenu = null
+			holder.bind(item)
+			view.performLongClick()
+			assertNull(holder.latestPopupMenu?.menu?.findItem(actionId))
+		}
+		holder.bind(done)
+		assertTrue(view.findViewById<View>(R.id.connectorFileLayout).performLongClick())
+		val menu = holder.latestPopupMenu!!.menu
+		assertEquals(activity.getString(R.string.connector_file_save_copy), menu.findItem(actionId).title)
+		menu.performIdentifierAction(actionId, 0)
+		assertEquals(done, saved)
+		holder.bind(done.copy(type = ConnectorMessageType.PHOTO))
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu?.menu?.findItem(actionId))
+		assertFalse(view.findViewById<View>(R.id.connectorFileLayout).isLongClickable)
+	}
 }
