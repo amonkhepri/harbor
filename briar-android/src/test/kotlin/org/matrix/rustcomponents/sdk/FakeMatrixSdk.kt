@@ -426,12 +426,14 @@ class Timeline {
 
 	private fun deliverTimelineUpdate(listener: TimelineListener) {
 		val delayMs = FakeMatrixSdkState.timelineUpdateDelayMs
-		val diffs = if (FakeMatrixSdkState.listenerAddCount > 1) {
-			FakeMatrixSdkState.timelineDiffsAfterPagination
-				?: FakeMatrixSdkState.timelineDiffsToReturn
-		} else {
-			FakeMatrixSdkState.timelineDiffsToReturn
-		}
+		val diffs = FakeMatrixSdkState.timelinePaginationSnapshots
+			.getOrNull(FakeMatrixSdkState.paginationCallCount - 1)
+			?: if (FakeMatrixSdkState.listenerAddCount > 1) {
+				FakeMatrixSdkState.timelineDiffsAfterPagination
+					?: FakeMatrixSdkState.timelineDiffsToReturn
+			} else {
+				FakeMatrixSdkState.timelineDiffsToReturn
+			}
 		if (delayMs <= 0) {
 			listener.onUpdate(diffs)
 			return
@@ -1520,6 +1522,7 @@ object FakeMatrixSdkState {
 	var timelineUpdateDelayMs = 0L
 	var timelineDiffsToReturn: List<TimelineDiff> = emptyList()
 	var timelineDiffsAfterPagination: List<TimelineDiff>? = null
+	val timelinePaginationSnapshots = mutableListOf<List<TimelineDiff>>()
 	var paginationCallCount = 0
 	val paginationRequestedEventCounts = mutableListOf<Int>()
 	val timelineOperationOrder = mutableListOf<String>()
@@ -1745,6 +1748,7 @@ object FakeMatrixSdkState {
 		timelineUpdateDelayMs = 0L
 		timelineDiffsToReturn = emptyList()
 		timelineDiffsAfterPagination = null
+		timelinePaginationSnapshots.clear()
 		paginationCallCount = 0
 		paginationRequestedEventCounts.clear()
 		timelineOperationOrder.clear()

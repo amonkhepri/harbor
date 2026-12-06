@@ -910,6 +910,42 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 	}
 
 	@Test
+	fun `older page recovers anchor from a shrunk timeline`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val newest = remoteEvent("\$new", "new", 4_000uL)
+		val anchor = remoteEvent("\$anchor", "anchor", 3_000uL)
+		val old = remoteEvent("\$old", "old", 2_000uL)
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(TimelineDiff.Reset(listOf(newest)))
+		FakeMatrixSdkState.timelinePaginationSnapshots.addAll(
+			listOf(
+				listOf(TimelineDiff.Reset(listOf(newest))),
+				listOf(TimelineDiff.Reset(listOf(anchor, newest))),
+				listOf(TimelineDiff.Reset(listOf(old, anchor, newest))),
+			),
+		)
+
+		val page = client.loadOlderMessages("!room:example.org", "\$anchor", 1)!!
+
+		assertEquals(listOf("\$old"), page.messages.map { it.eventId })
+		assertEquals(false, page.reachedStart)
+		assertEquals(3, FakeMatrixSdkState.paginationCallCount)
+		assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
+		assertEquals(1, FakeMatrixSdkState.roomCloseCount)
+	}
+
+	@Test
+	fun `older page stops at timeline start when anchor is missing`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.paginationHitTimelineStart = true
+
+		assertEquals(null, client.loadOlderMessages("!room:example.org", "\$missing", 10))
+		assertEquals(1, FakeMatrixSdkState.paginationCallCount)
+		assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
+	}
+
+	@Test
 	fun `older page fails when anchor is absent`() {
 		val client = loggedInClient()
 		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
@@ -918,7 +954,7 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		)
 
 		assertEquals(null, client.loadOlderMessages("!room:example.org", "\$missing", 10))
-		assertEquals(0, FakeMatrixSdkState.paginationCallCount)
+		assertEquals(10, FakeMatrixSdkState.paginationCallCount)
 		assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
 		assertEquals(1, FakeMatrixSdkState.roomCloseCount)
 	}

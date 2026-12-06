@@ -1323,18 +1323,26 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			timeline = loadedTimeline
 			val listenerClass = Class.forName(TIMELINE_LISTENER_CLASS_NAME)
 			val initial = deduplicateSnapshots(readTimelineSnapshot(loadedTimeline, listenerClass))
-			if (initial.none { it.eventId == beforeMessageId }) return null
-			val reachedStart = invokeValue(
-				loadedTimeline,
-				PAGINATE_BACKWARDS_METHOD_NAME,
-				arrayOf(Short::class.javaPrimitiveType ?: throw SnapshotAdapterFailure()),
-				arrayOf(limit.coerceAtMost(MAX_UNSIGNED_SHORT).toShort()),
-			) as? Boolean ?: throw SnapshotAdapterFailure()
-			val snapshot = deduplicateSnapshots(readTimelineSnapshot(loadedTimeline, listenerClass))
-			val anchorIndex = snapshot.indexOfFirst { it.eventId == beforeMessageId }
-			if (anchorIndex < 0) return null
-			val older = snapshot.take(anchorIndex)
-			MatrixOlderMessagePage(older.takeLast(limit), reachedStart && older.size <= limit)
+			val anchorInitiallyPresent = initial.any { it.eventId == beforeMessageId }
+			var reachedStart: Boolean
+			var steps = 0
+			// Always request a page, then continue if a fresh timeline has lost the anchor.
+			do {
+				reachedStart = invokeValue(
+					loadedTimeline,
+					PAGINATE_BACKWARDS_METHOD_NAME,
+					arrayOf(Short::class.javaPrimitiveType ?: throw SnapshotAdapterFailure()),
+					arrayOf(limit.coerceAtMost(MAX_UNSIGNED_SHORT).toShort()),
+				) as? Boolean ?: throw SnapshotAdapterFailure()
+				steps++
+				val snapshot = deduplicateSnapshots(readTimelineSnapshot(loadedTimeline, listenerClass))
+				val anchorIndex = snapshot.indexOfFirst { it.eventId == beforeMessageId }
+				if (anchorIndex >= 0 && (anchorInitiallyPresent || anchorIndex > 0 || reachedStart)) {
+					val older = snapshot.take(anchorIndex)
+					return MatrixOlderMessagePage(older.takeLast(limit), reachedStart && older.size <= limit)
+				}
+			} while (!reachedStart && steps < MAX_OLDER_PAGINATION_STEPS)
+			null
 		} catch (e: InterruptedException) {
 			Thread.currentThread().interrupt()
 			null
@@ -4381,6 +4389,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		const val MAX_ROOM_MEMBERS_PAGE_SIZE = 100
 		const val TIMESTAMP_GETTER_NAME = "getTimestamp-s-VKNKU"
 		const val MAX_UNSIGNED_SHORT = 0xFFFF
+		const val MAX_OLDER_PAGINATION_STEPS = 10
 		const val DEVICE_NAME = "Harbor"
 		const val AEAD_TRANSFORMATION = "AES/GCM/NoPadding"
 		const val GCM_NONCE_LENGTH_BYTES = 12
