@@ -53,8 +53,15 @@ class ConnectorIncomingTypingTest {
 		override fun isAuthorized() = true
 		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
 
-		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
-			ConnectorMessageReadResult.Success(emptyList())
+		val loadedRooms = mutableListOf<String>()
+
+		override fun getRecentMessageReadResult(
+			threadId: String,
+			limit: Int,
+		): ConnectorMessageReadResult {
+			loadedRooms.add(threadId)
+			return ConnectorMessageReadResult.Success(emptyList())
+		}
 
 		override fun sendText(threadId: String, text: String) = true
 
@@ -177,16 +184,26 @@ class ConnectorIncomingTypingTest {
 		navigate(activity, "!room1:matrix.org")
 		assertFalse(oldRoom.cancelled)
 		assertFalse(oldTyping.cancelled)
+		// Queue a room A callback on the UI thread, then navigate before it runs.
+		Thread { oldRoom.update() }.apply {
+			start()
+			join()
+		}
 		navigate(activity, "!room2:matrix.org")
 		assertTrue(oldRoom.cancelled)
 		assertTrue(oldTyping.cancelled)
 		drainWork()
 		assertEquals("!room2:matrix.org", fakeConnector.rooms.last().room)
 		assertEquals("!room2:matrix.org", fakeConnector.subscriptions.last().room)
+		assertEquals(listOf("!room2:matrix.org"), fakeConnector.loadedRooms)
 		oldRoom.update()
 		oldTyping.onTypingChanged(true)
 		drainWork()
 		assertEquals(View.GONE, activity.getTypingIndicator().visibility)
+		assertEquals(listOf("!room2:matrix.org"), fakeConnector.loadedRooms)
+		fakeConnector.rooms.last().update()
+		drainWork()
+		assertEquals(listOf("!room2:matrix.org", "!room2:matrix.org"), fakeConnector.loadedRooms)
 		fakeConnector.subscriptions.last().onTypingChanged(true)
 		drainWork()
 		assertEquals(View.VISIBLE, activity.getTypingIndicator().visibility)
