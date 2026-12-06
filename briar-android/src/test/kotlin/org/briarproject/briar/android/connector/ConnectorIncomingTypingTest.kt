@@ -172,6 +172,21 @@ class ConnectorIncomingTypingTest {
 			)
 	}
 
+	@Test fun navigationClearsReplyOnlyForAnotherRoom() {
+		val activity = createActivity()
+		val preview = TextView(activity)
+		val bar = FrameLayout(activity)
+		setField(activity, "replyPreview", preview)
+		setField(activity, "replyBar", bar)
+		activity.setReplyTarget(ConnectorReplyTarget("event-a", "message"))
+		navigate(activity, "!room1:matrix.org")
+		assertEquals(View.VISIBLE, bar.visibility)
+		assertTrue(preview.text.isNotEmpty())
+		navigate(activity, "!room2:matrix.org")
+		assertEquals(View.GONE, bar.visibility)
+		assertEquals("", preview.text.toString())
+	}
+
 	@Test
 	fun navigationRebindsOnlyWhileStartedAndFencesOldCallbacks() {
 		val activity = createActivity()

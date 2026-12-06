@@ -808,6 +808,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val newThreadId = newIntent.getStringExtra(THREAD_ID) ?: ""
 		val newSourceId = newIntent.getStringExtra(SOURCE_ID)
 		if (newSourceId != connector?.source?.id || newThreadId != threadId) {
+			setReplyTarget(null)
 			stopRoomObserver()
 			stopTypingObserver()
 			activeMembersDialog?.dismiss()
