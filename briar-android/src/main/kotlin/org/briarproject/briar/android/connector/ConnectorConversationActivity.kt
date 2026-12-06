@@ -1574,9 +1574,15 @@ class ConnectorConversationActivity : BriarActivity() {
 		jumpToLatestButton.visibility = if (show) View.VISIBLE else View.GONE
 	}
 
-	private fun submitMessageState(state: ConnectorConversationMessageListState) {
+	private fun submitMessageState(
+		state: ConnectorConversationMessageListState,
+		scrollToMatch: Boolean = false,
+	) {
 		list.setEmptyText(state.emptyText)
 		val rows = state.messages.toTimelineRows(unreadAnchorId = unreadAnchorId)
+		val previousStatus = messageState.visibleStatusText
+		messageState = state
+		searchState = searchState.withMessages(state.messages)
 		adapter.submitList(rows) {
 			if (!state.isLoading) list.showData()
 			val savedLayoutManagerState = layoutManagerState
@@ -1585,6 +1591,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				// jumping to the end now that the async adapter update has landed.
 				layoutManager.onRestoreInstanceState(savedLayoutManagerState)
 				layoutManagerState = null
+			} else if (scrollToMatch && searchState.selectedId != null) {
+				scrollToSelectedMatch()
 			} else if (!list.recyclerView.canScrollVertically(1)) {
 				list.scrollToPosition(rows.lastIndex)
 			}
@@ -1593,15 +1601,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		if (state.isLoading && state.messages.isEmpty()) list.showProgressBar()
 		state.visibleStatusText?.takeIf {
-			it != messageState.visibleStatusText &&
+			it != previousStatus &&
 				it != getString(R.string.connector_conversation_load_failed, sourceName)
 		}?.let {
 			BriarSnackbarBuilder()
 				.make(list, it, Snackbar.LENGTH_LONG)
 				.show()
 		}
-		messageState = state
-		searchState = searchState.withMessages(state.messages)
 		updateFindUi()
 		invalidateOptionsMenu()
 		updateComposeBarVisibility()
@@ -1661,9 +1667,9 @@ class ConnectorConversationActivity : BriarActivity() {
 							messageState.copy(
 								messages = mergeOlderRows(page, messageState.messages),
 							),
+							scrollToMatch = true,
 						)
 						if (result.reachedStart) showOlderFeedback(R.string.connector_search_older_end)
-						scrollToSelectedMatch()
 					}
 					ConnectorOlderMessageReadResult.LoadFailed ->
 						showOlderFeedback(R.string.connector_search_older_failed)
@@ -1689,15 +1695,17 @@ class ConnectorConversationActivity : BriarActivity() {
 				searchState.matchCount,
 			)
 		}
-		findOlder.visibility = if (connector is ConnectorOlderMessageLoader) View.VISIBLE else View.GONE
-		findOlder.isEnabled = searchState.isActive &&
-			!olderLoading &&
-			!olderReachedStart &&
-			messageState.messages.any {
-				it.localEchoStatus == null &&
-					it.connectorThreadId == threadId &&
-					it.connectorSource == connector?.source
-			}
+		if (::findOlder.isInitialized) {
+			findOlder.visibility = if (connector is ConnectorOlderMessageLoader) View.VISIBLE else View.GONE
+			findOlder.isEnabled = searchState.isActive &&
+				!olderLoading &&
+				!olderReachedStart &&
+				messageState.messages.any {
+					it.localEchoStatus == null &&
+						it.connectorThreadId == threadId &&
+						it.connectorSource == connector?.source
+				}
+		}
 		findPrevious.isEnabled = searchState.matchCount > 0
 		findNext.isEnabled = searchState.matchCount > 0
 	}
@@ -2137,6 +2145,12 @@ class ConnectorConversationActivity : BriarActivity() {
 					Snackbar.make(list, R.string.connector_conversation_edit_failed, Snackbar.LENGTH_LONG).show()
 					return@runOnUiThread
 				}
+				olderRows = markMessageEdited(
+					messageState.copy(messages = olderRows),
+					targetThreadId,
+					connectorMessageId,
+					text,
+				).messages
 				submitMessageState(markMessageEdited(messageState, targetThreadId, connectorMessageId, text))
 			}
 		}
@@ -2165,6 +2179,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					it.connectorThreadId == targetThreadId && it.connectorMessageId == connectorMessageId
 				} ?: return@runOnUiThread
 				clearMessageDownload(item.stableId)
+				olderRows = markMessageDeleted(messageState.copy(messages = olderRows), item).messages
 				submitMessageState(markMessageDeleted(messageState, item))
 			}
 		}
