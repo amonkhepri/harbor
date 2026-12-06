@@ -44,6 +44,7 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var roomIdentifier: EditText
 	private lateinit var joinRoom: Button
 	private lateinit var deviceTrust: TextView
+	private lateinit var recoveryUnavailable: TextView
 	private lateinit var verifyDevice: Button
 	private lateinit var verificationData: TextView
 	private lateinit var verificationActions: View
@@ -74,6 +75,7 @@ class MatrixSetupActivity : BriarActivity() {
 		joinRoom = findViewById(R.id.matrixJoinRoom)
 		joinRoom.setOnClickListener { model.joinRoom(roomIdentifier.text.toString()) }
 		deviceTrust = findViewById(R.id.matrixDeviceTrust)
+		recoveryUnavailable = findViewById(R.id.matrixRecoveryUnavailable)
 		verifyDevice = findViewById(R.id.matrixVerifyDevice)
 		verificationData = findViewById(R.id.matrixVerificationData)
 		verificationActions = findViewById(R.id.matrixVerificationActions)
@@ -182,6 +184,7 @@ class MatrixSetupActivity : BriarActivity() {
 		renderConnectedHomeserver(connectedHomeserver, state.snapshot)
 
 		val ready = step == MatrixSetupStep.READY
+		renderRecoveryUnavailable(recoveryUnavailable, state)
 		deviceTrust.visibility = if (ready) View.VISIBLE else View.GONE
 		deviceTrust.setText(
 			if (state.deviceTrustState == MatrixDeviceTrustState.VERIFIED) {
@@ -283,3 +286,8 @@ internal fun renderConnectedHomeserver(view: TextView, snapshot: MatrixAuthSessi
 }
 
 internal fun rateLimitMessage(): Int = R.string.matrix_rate_limited
+
+internal fun renderRecoveryUnavailable(view: TextView, state: MatrixSetupState) {
+	val ready = state.snapshot?.let(::setupStep) == MatrixSetupStep.READY
+	view.visibility = if (ready) View.VISIBLE else View.GONE
+}

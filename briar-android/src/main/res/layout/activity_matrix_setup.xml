@@ -71,6 +71,12 @@
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
 			android:visibility="gone" />
+		<TextView
+			android:id="@+id/matrixRecoveryUnavailable"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_recovery_unavailable"
+			android:visibility="gone" />
 		<Button
 			android:id="@+id/matrixVerifyDevice"
 			android:layout_width="match_parent"

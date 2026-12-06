@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="matrix_recovery_unavailable">This build cannot recover missing room keys from a backup. To read affected messages, use another Matrix client or device that already has the keys. Verifying this device does not recover them.</string>
+</resources>
