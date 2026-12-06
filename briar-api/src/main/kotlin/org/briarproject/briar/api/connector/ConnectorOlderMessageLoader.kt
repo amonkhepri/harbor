@@ -1,8 +1,12 @@
 package org.briarproject.briar.api.connector
 
-/** Optional capability to request one older page. Messages are oldest-first. */
+/** Requests messages before the oldest displayed message ID, oldest-first. */
 interface ConnectorOlderMessageLoader {
-	fun loadOlderMessages(threadId: String, limit: Int): ConnectorOlderMessageReadResult
+	fun loadOlderMessages(
+		threadId: String,
+		beforeMessageId: String,
+		limit: Int,
+	): ConnectorOlderMessageReadResult
 }
 
 sealed class ConnectorOlderMessageReadResult {

@@ -432,7 +432,7 @@ class MatrixRoomConnectorTest {
 		val connector = connector(messageSnapshotClient = client, authSession = auth)
 		client.olderPage = MatrixOlderMessagePage(listOf(snapshot), true)
 
-		val result = connector.loadOlderMessages("!room", 5) as
+		val result = connector.loadOlderMessages("!room", "\$anchor", 5) as
 			org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult.Success
 		assertEquals(true, result.reachedStart)
 		assertEquals("\$old", result.messages.single().messageId)
@@ -442,12 +442,12 @@ class MatrixRoomConnectorTest {
 		client.olderPage = null
 		assertEquals(
 			org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult.LoadFailed,
-			connector.loadOlderMessages("!room", 5),
+			connector.loadOlderMessages("!room", "\$anchor", 5),
 		)
 		auth.expireSession()
 		assertEquals(
 			org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult.SessionExpired,
-			connector.loadOlderMessages("!room", 5),
+			connector.loadOlderMessages("!room", "\$anchor", 5),
 		)
 	}
 
@@ -1228,7 +1228,11 @@ class MatrixRoomConnectorTest {
 		var thumbnailToReturn: ByteArray? = null
 		var olderPage: MatrixOlderMessagePage? = null
 
-		override fun loadOlderMessages(roomId: String, limit: Int): MatrixOlderMessagePage? {
+		override fun loadOlderMessages(
+			roomId: String,
+			beforeMessageId: String,
+			limit: Int,
+		): MatrixOlderMessagePage? {
 			lastRequestedRoomId = roomId
 			lastRequestedLimit = limit
 			return olderPage

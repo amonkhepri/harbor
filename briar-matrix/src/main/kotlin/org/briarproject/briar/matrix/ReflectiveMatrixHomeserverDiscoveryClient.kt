@@ -1183,7 +1183,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	}
 
 	@Synchronized
-	override fun loadOlderMessages(roomId: String, limit: Int): MatrixOlderMessagePage? {
+	override fun loadOlderMessages(
+		roomId: String,
+		beforeMessageId: String,
+		limit: Int,
+	): MatrixOlderMessagePage? {
 		if (limit <= 0) return null
 		val client = loginClient ?: return null
 		var room: Any? = null
@@ -1197,16 +1201,19 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				invokeCloseableValue(room, "timeline", emptyArray(), emptyArray(), ::closeQuietly)
 			timeline = loadedTimeline
 			val listenerClass = Class.forName(TIMELINE_LISTENER_CLASS_NAME)
-			val initialIds = readTimelineSnapshot(loadedTimeline, listenerClass).map { it.eventId }.toSet()
+			val initial = deduplicateSnapshots(readTimelineSnapshot(loadedTimeline, listenerClass))
+			if (initial.none { it.eventId == beforeMessageId }) return null
 			val reachedStart = invokeValue(
 				loadedTimeline,
 				PAGINATE_BACKWARDS_METHOD_NAME,
 				arrayOf(Short::class.javaPrimitiveType ?: throw SnapshotAdapterFailure()),
 				arrayOf(limit.coerceAtMost(MAX_UNSIGNED_SHORT).toShort()),
 			) as? Boolean ?: throw SnapshotAdapterFailure()
-			val messages = deduplicateSnapshots(readTimelineSnapshot(loadedTimeline, listenerClass))
-				.filterNot { it.eventId in initialIds }
-			MatrixOlderMessagePage(messages, reachedStart)
+			val snapshot = deduplicateSnapshots(readTimelineSnapshot(loadedTimeline, listenerClass))
+			val anchorIndex = snapshot.indexOfFirst { it.eventId == beforeMessageId }
+			if (anchorIndex < 0) return null
+			val older = snapshot.take(anchorIndex)
+			MatrixOlderMessagePage(older.takeLast(limit), reachedStart && older.size <= limit)
 		} catch (e: InterruptedException) {
 			Thread.currentThread().interrupt()
 			null

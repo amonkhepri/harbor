@@ -848,7 +848,7 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 			)
 			FakeMatrixSdkState.paginationHitTimelineStart = reachedStart
 
-			val page = client.loadOlderMessages("!room:example.org", 10)!!
+			val page = client.loadOlderMessages("!room:example.org", "\$new:example.org", 10)!!
 
 			assertEquals(listOf("\$old:example.org"), page.messages.map { it.eventId })
 			assertEquals(reachedStart, page.reachedStart)
@@ -858,6 +858,51 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 			assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
 			assertEquals(1, FakeMatrixSdkState.roomCloseCount)
 		}
+	}
+
+	@Test
+	fun `older page includes cached history before anchor and excludes live tail`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent("\$cached:example.org", "cached", 2_000uL),
+					remoteEvent("\$anchor:example.org", "anchor", 3_000uL),
+				),
+			),
+		)
+		FakeMatrixSdkState.timelineDiffsAfterPagination = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent("\$old:example.org", "old", 1_000uL),
+					remoteEvent("\$cached:example.org", "cached", 2_000uL),
+					remoteEvent("\$anchor:example.org", "anchor", 3_000uL),
+					remoteEvent("\$live:example.org", "live", 4_000uL),
+				),
+			),
+		)
+		FakeMatrixSdkState.paginationHitTimelineStart = true
+
+		val page = client.loadOlderMessages("!room:example.org", "\$anchor:example.org", 1)!!
+
+		assertEquals(listOf("\$cached:example.org"), page.messages.map { it.eventId })
+		assertEquals(false, page.reachedStart)
+		assertEquals(1, FakeMatrixSdkState.paginationCallCount)
+	}
+
+	@Test
+	fun `older page fails when anchor is absent`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(listOf(remoteEvent("\$new:example.org", "new", 2_000uL))),
+		)
+
+		assertEquals(null, client.loadOlderMessages("!room:example.org", "\$missing", 10))
+		assertEquals(0, FakeMatrixSdkState.paginationCallCount)
+		assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
+		assertEquals(1, FakeMatrixSdkState.roomCloseCount)
 	}
 
 	@Test
@@ -875,7 +920,7 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 				if (unauthorized) "M_UNKNOWN_TOKEN" else "failed",
 			)
 
-			assertEquals(null, client.loadOlderMessages("!room:example.org", 10))
+			assertEquals(null, client.loadOlderMessages("!room:example.org", "\$new:example.org", 10))
 			assertEquals(unauthorized, expired)
 			assertEquals(1, FakeMatrixSdkState.paginationCallCount)
 			assertEquals(1, FakeMatrixSdkState.taskCloseCount)

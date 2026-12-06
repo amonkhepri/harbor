@@ -242,10 +242,14 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		return Success(mapMessages(threadId, snapshots))
 	}
 
-	override fun loadOlderMessages(threadId: String, limit: Int): ConnectorOlderMessageReadResult {
+	override fun loadOlderMessages(
+		threadId: String,
+		beforeMessageId: String,
+		limit: Int,
+	): ConnectorOlderMessageReadResult {
 		if (isSessionExpired()) return ConnectorOlderMessageReadResult.SessionExpired
 		if (!isAuthorized()) return ConnectorOlderMessageReadResult.LoadFailed
-		val page = messageSnapshotClient.loadOlderMessages(threadId, limit)
+		val page = messageSnapshotClient.loadOlderMessages(threadId, beforeMessageId, limit)
 			?: return if (isSessionExpired()) {
 				ConnectorOlderMessageReadResult.SessionExpired
 			} else {

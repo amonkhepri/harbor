@@ -33,8 +33,12 @@ interface MatrixMessageSnapshotClient {
 	 */
 	fun getRecentMessages(roomId: String, limit: Int): List<MatrixMessageSnapshot>?
 
-	/** Requests one older page; null means the request or snapshot failed. */
-	fun loadOlderMessages(roomId: String, limit: Int): MatrixOlderMessagePage? = null
+	/** Requests messages before [beforeMessageId]; null means the request or anchor lookup failed. */
+	fun loadOlderMessages(
+		roomId: String,
+		beforeMessageId: String,
+		limit: Int,
+	): MatrixOlderMessagePage? = null
 
 	/**
 	 * Subscribes to live timeline updates for [roomId] (MX-045). Returns null if no session
