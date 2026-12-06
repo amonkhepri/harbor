@@ -538,6 +538,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var lastLoadFailed = false
 	private var roomObserverSubscription: ConnectorRoomObserver.RoomSubscription? = null
 	private var roomUpdateCoalescer: ConnectorRoomUpdateCoalescer? = null
+	private var observersStarted = false
 	private lateinit var typingIndicator: TextView
 	private val typingIndicatorHandler = android.os.Handler(android.os.Looper.getMainLooper())
 	private val typingExpiryRunnable = Runnable { clearTypingIndicator() }
@@ -768,6 +769,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		val newThreadId = newIntent.getStringExtra(THREAD_ID) ?: ""
 		val newSourceId = newIntent.getStringExtra(SOURCE_ID)
 		if (newSourceId != connector?.source?.id || newThreadId != threadId) {
+			stopRoomObserver()
+			stopTypingObserver()
 			synchronized(unreadAnchorLock) {
 				loadOwner.invalidate()
 				unreadCaptured = false
@@ -806,6 +809,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			supportActionBar?.title = title
 			retryOwner.invalidate()
 			loadMessages(isInitialOpen = true)
+			if (observersStarted) {
+				startRoomObserver()
+				startTypingObserver()
+			}
 		}
 	}
 
@@ -836,6 +843,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onStart() {
 		super.onStart()
+		observersStarted = true
 		list.startPeriodicUpdate(REFRESH_INTERVAL_MS, automaticRefresh)
 		startRoomObserver()
 		startTypingObserver()
@@ -854,6 +862,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	override fun onStop() {
+		observersStarted = false
 		stopRoomObserver()
 		stopTypingObserver()
 		list.stopPeriodicUpdate()
@@ -1477,9 +1486,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (!hasValidThreadId(threadId)) return
 		stopRoomObserver()
 		val room = threadId
-		val coalescer = ConnectorRoomUpdateCoalescer {
+		lateinit var coalescer: ConnectorRoomUpdateCoalescer
+		coalescer = ConnectorRoomUpdateCoalescer {
 			runOnUiThread {
-				if (!isFinishing && !isDestroyed) {
+				val stillObserving = synchronized(this) { roomUpdateCoalescer === coalescer }
+				if (stillObserving && !isFinishing && !isDestroyed) {
 					loadMessages(showLoading = false)
 				}
 			}

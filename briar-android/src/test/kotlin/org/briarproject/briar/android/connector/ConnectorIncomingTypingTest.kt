@@ -13,6 +13,8 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
+import org.briarproject.briar.api.connector.ConnectorRegistry
+import org.briarproject.briar.api.connector.ConnectorRoomObserver
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorTextSender
 import org.briarproject.briar.api.connector.ConnectorThread
@@ -44,6 +46,7 @@ class ConnectorIncomingTypingTest {
 	private class FakeTypingConnector :
 		ReadOnlyConnector,
 		ConnectorTextSender,
+		ConnectorRoomObserver,
 		ConnectorTypingObserver {
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
@@ -56,19 +59,32 @@ class ConnectorIncomingTypingTest {
 		override fun sendText(threadId: String, text: String) = true
 
 		val subscriptions = mutableListOf<FakeSubscription>()
+		val rooms = mutableListOf<RoomSub>()
 		var activeSubscription: FakeSubscription? = null
+
+		override fun observeRoom(threadId: String, onUpdate: () -> Unit): RoomSub =
+			RoomSub(threadId, onUpdate).also { rooms.add(it) }
+
+		class RoomSub(val room: String, val update: () -> Unit) : ConnectorRoomObserver.RoomSubscription {
+			var cancelled = false
+			override fun cancel() {
+				cancelled = true
+			}
+			override fun close() = cancel()
+		}
 
 		override fun observeTyping(
 			threadId: String,
 			onTypingChanged: (Boolean) -> Unit,
 		): TypingSubscription {
-			val sub = FakeSubscription(onTypingChanged)
+			val sub = FakeSubscription(threadId, onTypingChanged)
 			subscriptions.add(sub)
 			activeSubscription = sub
 			return sub
 		}
 
-		class FakeSubscription(val onTypingChanged: (Boolean) -> Unit) : TypingSubscription {
+		class FakeSubscription(val room: String, val onTypingChanged: (Boolean) -> Unit) :
+			TypingSubscription {
 			var cancelled = false
 			override fun cancel() {
 				cancelled = true
@@ -131,8 +147,70 @@ class ConnectorIncomingTypingTest {
 		setField(activity, "textSender", fakeConnector)
 		setField(activity, "sourceName", fakeConnector.source.displayName)
 		setField(activity, "threadId", threadId)
+		activity.connectorRegistry = object : ConnectorRegistry {
+			override val connectors = listOf(fakeConnector)
+		}
 		activity.ioExecutor = Executor { work.add(it) }
 		return activity
+	}
+
+	private fun navigate(activity: ConnectorConversationActivity, room: String) {
+		ConnectorConversationActivity::class.java.getDeclaredMethod("onNewIntent", Intent::class.java)
+			.apply { isAccessible = true }.invoke(
+				activity,
+				Intent().apply {
+					putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+					putExtra(ConnectorConversationActivity.THREAD_ID, room)
+				},
+			)
+	}
+
+	@Test
+	fun navigationRebindsOnlyWhileStartedAndFencesOldCallbacks() {
+		val activity = createActivity()
+		setField(activity, "observersStarted", true)
+		activity.startRoomObserver()
+		activity.startTypingObserver()
+		drainWork()
+		val oldRoom = fakeConnector.rooms.single()
+		val oldTyping = fakeConnector.subscriptions.single()
+		navigate(activity, "!room1:matrix.org")
+		assertFalse(oldRoom.cancelled)
+		assertFalse(oldTyping.cancelled)
+		navigate(activity, "!room2:matrix.org")
+		assertTrue(oldRoom.cancelled)
+		assertTrue(oldTyping.cancelled)
+		drainWork()
+		assertEquals("!room2:matrix.org", fakeConnector.rooms.last().room)
+		assertEquals("!room2:matrix.org", fakeConnector.subscriptions.last().room)
+		oldRoom.update()
+		oldTyping.onTypingChanged(true)
+		drainWork()
+		assertEquals(View.GONE, activity.getTypingIndicator().visibility)
+		fakeConnector.subscriptions.last().onTypingChanged(true)
+		drainWork()
+		assertEquals(View.VISIBLE, activity.getTypingIndicator().visibility)
+		setField(activity, "observersStarted", false)
+		activity.stopRoomObserver()
+		activity.stopTypingObserver()
+		navigate(activity, "!room3:matrix.org")
+		drainWork()
+		assertEquals(2, fakeConnector.rooms.size)
+		assertEquals(2, fakeConnector.subscriptions.size)
+	}
+
+	@Test
+	fun delayedSubscriptionsAreCancelledAfterNavigation() {
+		val activity = createActivity()
+		setField(activity, "observersStarted", true)
+		activity.startRoomObserver()
+		activity.startTypingObserver()
+		navigate(activity, "!room2:matrix.org")
+		drainWork()
+		assertTrue(fakeConnector.rooms.first().cancelled)
+		assertTrue(fakeConnector.subscriptions.first().cancelled)
+		assertFalse(fakeConnector.rooms.last().cancelled)
+		assertFalse(fakeConnector.subscriptions.last().cancelled)
 	}
 
 	private fun setField(target: Any, name: String, value: Any?) {
