@@ -765,15 +765,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				status == ConnectorFileUploadState.Status.FAILED
 			) {
 				completeFileEcho(status == ConnectorFileUploadState.Status.SENT)
-				BriarSnackbarBuilder().make(
-					list,
-					if (status == ConnectorFileUploadState.Status.SENT) {
-						R.string.connector_file_sent
-					} else {
-						R.string.connector_file_failed
-					},
-					Snackbar.LENGTH_LONG,
-				).show()
+				showFileResult(status == ConnectorFileUploadState.Status.SENT)
 				if (status == ConnectorFileUploadState.Status.SENT) loadMessages(showLoading = false)
 				fileUpload.acknowledge()
 			}
@@ -2099,6 +2091,28 @@ class ConnectorConversationActivity : BriarActivity() {
 		val id = pendingFileEchoId ?: return
 		pendingFileEchoId = null
 		submitMessageState(messageState.completeSend(id, sent))
+	}
+
+	internal fun showFileResult(sent: Boolean): Snackbar? {
+		if (isFinishing || isDestroyed) return null
+		if (sent) {
+			return BriarSnackbarBuilder()
+				.make(list, R.string.connector_file_sent, Snackbar.LENGTH_LONG)
+				.also { it.show() }
+		}
+		val expired = connector?.isSessionExpired() == true
+		if (expired) loadMessages(showLoading = false)
+		val builder = BriarSnackbarBuilder()
+		if (expired) builder.setAction(R.string.connector_reconnect) { launchReconnect() }
+		return builder.make(
+			list,
+			if (expired) {
+				getString(R.string.connector_conversation_session_expired, sourceName)
+			} else {
+				getString(R.string.connector_file_failed)
+			},
+			Snackbar.LENGTH_LONG,
+		).also { it.show() }
 	}
 
 	private fun onSendCompleted(sent: Boolean, clearComposeText: Boolean) {

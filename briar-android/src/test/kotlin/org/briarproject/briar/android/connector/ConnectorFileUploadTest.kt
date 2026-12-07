@@ -1,14 +1,22 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Application
+import android.content.Intent
 import android.view.LayoutInflater
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import org.briarproject.bramble.test.SettableClock
 import org.briarproject.briar.R
 import org.briarproject.briar.api.connector.ConnectorFileSender
+import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.Success
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorSources
+import org.briarproject.briar.api.connector.ConnectorThread
+import org.briarproject.briar.api.connector.ReadOnlyConnector
+import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthState
 import org.briarproject.briar.matrix.MatrixRoomConnector
@@ -31,10 +39,12 @@ import org.matrix.rustcomponents.sdk.RoomException
 import org.matrix.rustcomponents.sdk.TimelineDiff
 import org.matrix.rustcomponents.sdk.TimelineItem
 import org.matrix.rustcomponents.sdk.UploadSource
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(RobolectricTestRunner::class)
@@ -204,6 +214,82 @@ class ConnectorFileUploadTest {
 		assertEquals(1, FakeMatrixSdkState.fileInfoDestroyCount)
 		assertEquals(1, FakeMatrixSdkState.sendAttachmentJoinHandleCloseCount)
 		assertTrue(FakeMatrixSdkState.joinFinished.await(2, java.util.concurrent.TimeUnit.SECONDS))
+	}
+
+	@Test fun expiredSessionFileFailureOffersReconnect() {
+		val activity = fileFailureActivity(expired = true)
+		val snackbar = activity.showFileResult(false)!!
+		val text = RuntimeEnvironment.getApplication().getString(
+			R.string.connector_conversation_session_expired,
+			"Matrix",
+		)
+		assertEquals(text, snackbarText(snackbar))
+		val action = snackbar.view.findViewById<android.widget.Button>(
+			com.google.android.material.R.id.snackbar_action,
+		)
+		assertEquals(
+			RuntimeEnvironment.getApplication().getString(R.string.connector_reconnect),
+			action.text.toString(),
+		)
+	}
+
+	@Test fun otherFileFailureKeepsGenericMessageWithoutAction() {
+		val activity = fileFailureActivity(expired = false)
+		val snackbar = activity.showFileResult(false)!!
+		assertEquals(
+			RuntimeEnvironment.getApplication().getString(R.string.connector_file_failed),
+			snackbarText(snackbar),
+		)
+		val action = snackbar.view.findViewById<android.widget.Button>(
+			com.google.android.material.R.id.snackbar_action,
+		)
+		assertEquals(android.view.View.GONE, action.visibility)
+	}
+
+	@Test fun fileFailureAfterNavigationShowsNoSnackbar() {
+		val activity = fileFailureActivity(expired = true)
+		activity.finish()
+		assertNull(activity.showFileResult(false))
+	}
+
+	private fun snackbarText(snackbar: com.google.android.material.snackbar.Snackbar) =
+		snackbar.view.findViewById<TextView>(
+			com.google.android.material.R.id.snackbar_text,
+		).text.toString()
+
+	private fun fileFailureActivity(expired: Boolean): ConnectorConversationActivity {
+		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+		val intent = Intent().apply {
+			putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			putExtra(ConnectorConversationActivity.THREAD_ID, roomId)
+		}
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent).get()
+		activity.setTheme(R.style.BriarTheme)
+		val root = FrameLayout(activity).apply { id = android.R.id.content }
+		val list = BriarRecyclerView(activity)
+		root.addView(list)
+		activity.setContentView(root)
+		val fake = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.LoadFailed
+			override fun isSessionExpired() = expired
+		}
+		setField(activity, "list", list)
+		setField(activity, "connector", fake)
+		setField(activity, "sourceName", "Matrix")
+		setField(activity, "threadId", roomId)
+		activity.ioExecutor = Executor { }
+		return activity
+	}
+
+	private fun setField(target: Any, name: String, value: Any?) {
+		val field = target.javaClass.getDeclaredField(name)
+		field.isAccessible = true
+		field.set(target, value)
 	}
 
 	private fun connector(): MatrixRoomConnector {
