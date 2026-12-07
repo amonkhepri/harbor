@@ -527,6 +527,58 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun recycledMessageHolderUsesCurrentConnectorActions() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val adapter = ConnectorConversationAdapter(
+			onDeleteClicked = { },
+			onReplyClicked = { },
+			onReactClicked = { },
+			editsOwnText = true,
+			onCopyClicked = { },
+		)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX, "!room:example.org", "\$1", 1_000L,
+			true, "hello", ConnectorMessageType.TEXT,
+		)
+		adapter.submitList(listOf(ConnectorConversationRow.Message(item)))
+		val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
+			as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holder.itemView)
+		adapter.onBindViewHolder(holder, 0)
+		assertTrue(holder.itemView.performLongClick())
+		var menu = holder.latestPopupMenu!!.menu
+		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY))
+		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REACT))
+		assertEquals(activity.getString(R.string.connector_conversation_edit),
+			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title)
+
+		adapter.onReplyClicked = null
+		adapter.onReactClicked = null
+		adapter.editsOwnText = false
+		adapter.onViewRecycled(holder)
+		adapter.onBindViewHolder(holder, 0)
+		assertTrue(holder.itemView.performLongClick())
+		menu = holder.latestPopupMenu!!.menu
+		assertNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY))
+		assertNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REACT))
+		assertEquals(activity.getString(R.string.delete),
+			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title)
+
+		adapter.onReplyClicked = { }
+		adapter.onReactClicked = { }
+		adapter.editsOwnText = true
+		adapter.onViewRecycled(holder)
+		adapter.onBindViewHolder(holder, 0)
+		assertTrue(holder.itemView.performLongClick())
+		menu = holder.latestPopupMenu!!.menu
+		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY))
+		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REACT))
+		assertEquals(activity.getString(R.string.connector_conversation_edit),
+			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title)
+	}
+
+	@Test
 	fun testEditedMessageRendersVisibleMarker() {
 		val view = LayoutInflater.from(RuntimeEnvironment.getApplication())
 			.inflate(R.layout.list_item_connector_message, null)

@@ -78,6 +78,9 @@ internal class ConnectorConversationAdapter(
 	override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
 		when (val row = getItem(position)) {
 			is ConnectorConversationRow.Message -> (holder as MessageViewHolder).let {
+				it.onReplyClicked = onReplyClicked
+				it.onReactClicked = onReactClicked
+				it.editsOwnText = editsOwnText
 				it.onReplyPreviewClicked = onReplyPreviewClicked
 				it.onLinkClicked = onLinkClicked
 				it.onCopyClicked = onCopyClicked
@@ -119,9 +122,9 @@ internal class ConnectorConversationAdapter(
 		private val onRetrySendClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 		private val onFileClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 		private val thumbnailManager: ConnectorThumbnailManager? = null,
-		private val onReplyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
-		private val editsOwnText: Boolean = false,
-		private val onReactClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+		var onReplyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+		var editsOwnText: Boolean = false,
+		var onReactClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 		var onCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 		var onForwardClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 		var onSaveCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
