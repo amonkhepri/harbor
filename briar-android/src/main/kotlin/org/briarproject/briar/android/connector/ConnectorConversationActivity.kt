@@ -2185,14 +2185,27 @@ class ConnectorConversationActivity : BriarActivity() {
 			val candidateThreads = try {
 				activeConnector.getRecentThreads(ConnectorForwardTargetPicker.ROOM_LIMIT)
 			} catch (e: RuntimeException) {
-				emptyList()
+				null
 			}
-			val targets = ConnectorForwardTargetPicker.filterTargets(
-				candidateThreads,
-				sourceRoomId,
-			)
+			val targets = candidateThreads?.let {
+				ConnectorForwardTargetPicker.filterTargets(it, sourceRoomId)
+			}
 			runOnUiThread {
 				if (isFinishing || isDestroyed || threadId != sourceRoomId) return@runOnUiThread
+				if (targets == null) {
+					if (::list.isInitialized) {
+						BriarSnackbarBuilder()
+							.setAction(R.string.connector_conversation_retry_refresh) {
+								onForwardMessageClicked(item)
+							}
+							.make(
+								list,
+								R.string.connector_forward_load_failed,
+								Snackbar.LENGTH_LONG,
+							).show()
+					}
+					return@runOnUiThread
+				}
 				if (targets.isEmpty()) {
 					if (::list.isInitialized) {
 						BriarSnackbarBuilder().make(

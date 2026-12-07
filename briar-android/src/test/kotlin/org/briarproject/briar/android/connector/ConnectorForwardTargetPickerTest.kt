@@ -297,6 +297,44 @@ class ConnectorForwardTargetPickerTest {
 		assertFalse("Message body must not be logged during forward", loggedSecret)
 	}
 
+	@Test
+	fun testLoadFailureThenRetryOpensPicker() {
+		var fail = true
+		val target = createThread(targetRoomId, "Target Room")
+		val (activity, _) = buildActivity(threadsProvider = {
+			if (fail) throw RuntimeException("boom") else listOf(target)
+		})
+		val item = createMessageItem("Sample")
+		activity.onForwardMessageClicked(item)
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.getActiveForwardDialog())
+		fail = false
+		activity.onForwardMessageClicked(item)
+		ShadowLooper.idleMainLooper()
+		assertNotNull(activity.getActiveForwardDialog())
+	}
+
+	@Test
+	fun testEmptyResultShowsNoPicker() {
+		val (activity, _) = buildActivity()
+		activity.onForwardMessageClicked(createMessageItem("Sample"))
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.getActiveForwardDialog())
+	}
+
+	@Test
+	fun testNavigationDuringLookupOpensNoStalePicker() {
+		val target = createThread(targetRoomId, "Target Room")
+		val (activity, _) = buildActivity(threadsProvider = { listOf(target) })
+		val queued = mutableListOf<Runnable>()
+		activity.ioExecutor = Executor { queued.add(it) }
+		activity.onForwardMessageClicked(createMessageItem("Sample"))
+		setField(activity, "threadId", "!other:example.org")
+		queued.forEach { it.run() }
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.getActiveForwardDialog())
+	}
+
 	private fun createThread(
 		id: String,
 		title: String,
@@ -326,6 +364,7 @@ class ConnectorForwardTargetPickerTest {
 	private fun buildActivity(
 		sendSuccess: Boolean = true,
 		throwOnSend: Boolean = false,
+		threadsProvider: () -> List<ConnectorThread> = { emptyList() },
 	): Pair<ConnectorConversationActivity, FakeMatrixConnector> {
 		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
 		activity.setTheme(R.style.BriarTheme)
@@ -334,7 +373,7 @@ class ConnectorForwardTargetPickerTest {
 		root.addView(list)
 		setField(activity, "list", list)
 		setField(activity, "threadId", sourceRoomId)
-		val connector = FakeMatrixConnector(sendSuccess, throwOnSend)
+		val connector = FakeMatrixConnector(sendSuccess, throwOnSend, threadsProvider)
 		setField(activity, "connector", connector)
 		setField(activity, "textSender", connector)
 		activity.ioExecutor = Executor { it.run() }
@@ -359,6 +398,7 @@ class ConnectorForwardTargetPickerTest {
 	private class FakeMatrixConnector(
 		var sendSuccess: Boolean = true,
 		var throwOnSend: Boolean = false,
+		val threadsProvider: () -> List<ConnectorThread> = { emptyList() },
 	) : ReadOnlyConnector,
 		ConnectorTextSender {
 		override val source: ConnectorSource = ConnectorSources.MATRIX
@@ -366,7 +406,7 @@ class ConnectorForwardTargetPickerTest {
 		override fun isAuthorized(): Boolean = true
 		var sendAttempts = 0
 		val sentMessages = mutableListOf<Pair<String, String>>()
-		override fun getRecentThreads(limit: Int): List<ConnectorThread> = emptyList()
+		override fun getRecentThreads(limit: Int): List<ConnectorThread> = threadsProvider()
 		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
 			ConnectorMessageReadResult.Success(emptyList())
 		override fun sendText(threadId: String, text: String): Boolean {
