@@ -40,6 +40,12 @@ internal object ConnectorFileMetadataFormatter {
 		return if (trimmed.matches(MIME_TYPE_REGEX)) trimmed else null
 	}
 
+	fun formatDuration(durationMillis: Long?): String? {
+		if (durationMillis == null || durationMillis < 0) return null
+		val seconds = durationMillis / 1000
+		return "%d:%02d".format(java.util.Locale.ROOT, seconds / 60, seconds % 60)
+	}
+
 	fun formatFileSize(context: Context, size: Long?): String? {
 		if (size == null || size <= 0L) return null
 		return Formatter.formatFileSize(context, size)

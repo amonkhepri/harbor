@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_file_save_copy">Save copy</string>
+	<string name="connector_file_saved">Saved copy</string>
+	<string name="connector_file_save_missing">File is no longer available to save</string>
+	<string name="connector_file_save_failed">Could not save copy</string>
+</resources>

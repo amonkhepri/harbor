@@ -35,8 +35,15 @@ sealed class ClientBuildException(message: String) : Exception(message) {
  * [Exception], not `@Throws`-annotated here — annotating it would make the fake claim a
  * declared-throws contract the real interface does not have.
  */
+sealed class ErrorKind {
+	data class LimitExceeded(val retryAfterMs: ULong?) : ErrorKind()
+	object Forbidden : ErrorKind()
+}
+
 sealed class ClientException(message: String) : Exception(message) {
 	class Generic(val msg: String, val details: String) : ClientException(msg)
+	class MatrixApi(val kind: ErrorKind, val code: String, val msg: String, val details: String) :
+		ClientException(msg)
 }
 
 enum class SlidingSyncVersion { NONE, NATIVE }
@@ -51,11 +58,85 @@ interface VerificationStateListener {
 
 enum class Membership { INVITED, JOINED, LEFT, KNOCKED, BANNED }
 
+sealed class MembershipState {
+	object Join : MembershipState()
+	object Invite : MembershipState()
+	object Leave : MembershipState()
+	object Ban : MembershipState()
+	object Knock : MembershipState()
+}
+
+data class RoomMember(
+	val userId: String,
+	val displayName: String? = null,
+	val membership: MembershipState = MembershipState.Join,
+)
+
+class RoomMembersIterator(private val members: List<RoomMember>) : AutoCloseable {
+	private var cursor = 0
+
+	fun nextChunk(chunkSize: UInt): List<RoomMember>? {
+		FakeMatrixSdkState.roomMembersChunkSizes.add(chunkSize.toInt())
+		val size = chunkSize.toInt()
+		if (size <= 0 || cursor >= members.size) return null
+		val end = minOf(cursor + size, members.size)
+		val chunk = members.subList(cursor, end)
+		cursor = end
+		return chunk
+	}
+
+	override fun close() {
+		FakeMatrixSdkState.roomMembersIteratorCloseCount++
+	}
+}
+
+open class RoomVisibility {
+	class Private : RoomVisibility() {
+		companion object {
+			@JvmField
+			val INSTANCE = Private()
+		}
+	}
+
+	class Public : RoomVisibility() {
+		companion object {
+			@JvmField
+			val INSTANCE = Public()
+		}
+	}
+}
+
+enum class RoomPreset {
+	PRIVATE_CHAT,
+	PUBLIC_CHAT,
+	TRUSTED_PRIVATE_CHAT,
+}
+
+class CreateRoomParameters(
+	val name: String? = null,
+	val topic: String? = null,
+	val isEncrypted: Boolean = true,
+	val isDirect: Boolean = false,
+	val visibility: RoomVisibility? = null,
+	val preset: RoomPreset = RoomPreset.TRUSTED_PRIVATE_CHAT,
+	val invite: List<String>? = null,
+	val avatar: String? = null,
+	val powerLevelContentOverride: Any? = null,
+	val joinRuleOverride: Any? = null,
+	val historyVisibilityOverride: Any? = null,
+	val canonicalAlias: String? = null,
+	val isSpace: Boolean = false,
+)
+
 enum class ReceiptType { READ, READ_PRIVATE, FULLY_READ }
 
 data class Receipt(val timestamp: ULong = 0uL)
 
-class RoomInfo(val numUnreadMessages: ULong = 0uL, val isMarkedUnread: Boolean = false) {
+class RoomInfo(
+	val numUnreadMessages: ULong = 0uL,
+	val isMarkedUnread: Boolean = false,
+	val joinedMembersCount: ULong = 0uL,
+) {
 	fun destroy() {
 		FakeMatrixSdkState.roomInfoDestroyCount++
 	}
@@ -70,21 +151,31 @@ class Room(
 	private val unreadMessagesCount: ULong? = null,
 	private val roomTopic: String? = null,
 	private val direct: Boolean? = null,
+	private val roomEncryptionState: EncryptionState? = null,
+	private val joinedMembersCount: ULong? = null,
+	private val roomAlias: String? = null,
 ) {
 	fun id(): String = roomId
 	fun displayName(): String? = roomDisplayName
 	suspend fun isEncrypted(): Boolean = false
 	suspend fun isDirect(): Boolean = direct ?: error("Direct flag unavailable")
 	fun topic(): String? = roomTopic
+	fun canonicalAlias(): String? = roomAlias
 	fun isSpace(): Boolean = space
 	fun membership(): Membership = roomMembership
-	fun encryptionState(): EncryptionState = FakeMatrixSdkState.encryptionState
+	fun encryptionState(): EncryptionState = roomEncryptionState ?: FakeMatrixSdkState.encryptionState
 
 	suspend fun roomInfo(): RoomInfo {
 		FakeMatrixSdkState.roomInfoCallCount++
 		FakeMatrixSdkState.roomInfoFailureToThrow?.let { throw it }
-		val count = unreadMessagesCount ?: throw ClientException.Generic("no roomInfo", "no roomInfo")
-		return RoomInfo(count, FakeMatrixSdkState.markedUnreadRooms[roomId] == true)
+		if (unreadMessagesCount == null && joinedMembersCount == null) {
+			throw ClientException.Generic("no roomInfo", "no roomInfo")
+		}
+		return RoomInfo(
+			unreadMessagesCount ?: 0uL,
+			FakeMatrixSdkState.markedUnreadRooms[roomId] == true,
+			joinedMembersCount ?: 0uL,
+		)
 	}
 
 	suspend fun timeline(): Timeline {
@@ -147,6 +238,17 @@ class Room(
 		FakeMatrixSdkState.leaveCalls++
 		if (FakeMatrixSdkState.leaveFails) throw ClientException.Generic("failed", "failed")
 		FakeMatrixSdkState.roomsToReturn = FakeMatrixSdkState.roomsToReturn.filter { it.roomId != roomId }
+	}
+
+	suspend fun members(): RoomMembersIterator {
+		FakeMatrixSdkState.roomMembersCallCount++
+		FakeMatrixSdkState.roomMembersFailureToThrow?.let { throw it }
+		val iterator = RoomMembersIterator(FakeMatrixSdkState.roomMembersByRoom[roomId].orEmpty())
+		val onContinuation = FakeMatrixSdkState.onRoomMembersContinuation
+		if (onContinuation != null) {
+			return suspendCoroutine { continuation -> onContinuation(continuation, iterator) }
+		}
+		return iterator
 	}
 }
 
@@ -324,12 +426,14 @@ class Timeline {
 
 	private fun deliverTimelineUpdate(listener: TimelineListener) {
 		val delayMs = FakeMatrixSdkState.timelineUpdateDelayMs
-		val diffs = if (FakeMatrixSdkState.listenerAddCount > 1) {
-			FakeMatrixSdkState.timelineDiffsAfterPagination
-				?: FakeMatrixSdkState.timelineDiffsToReturn
-		} else {
-			FakeMatrixSdkState.timelineDiffsToReturn
-		}
+		val diffs = FakeMatrixSdkState.timelinePaginationSnapshots
+			.getOrNull(FakeMatrixSdkState.paginationCallCount - 1)
+			?: if (FakeMatrixSdkState.listenerAddCount > 1) {
+				FakeMatrixSdkState.timelineDiffsAfterPagination
+					?: FakeMatrixSdkState.timelineDiffsToReturn
+			} else {
+				FakeMatrixSdkState.timelineDiffsToReturn
+			}
 		if (delayMs <= 0) {
 			listener.onUpdate(diffs)
 			return
@@ -375,6 +479,8 @@ data class FakeTimelineEventSpec(
 	val redacted: Boolean = false,
 	val editable: Boolean = own,
 	val readReceipts: Map<String, Receipt> = emptyMap(),
+	val senderProfile: ProfileDetails? = null,
+	val mentions: Mentions? = null,
 ) {
 	fun toEventTimelineItem(): EventTimelineItem {
 		val content = if (redacted) {
@@ -384,14 +490,35 @@ data class FakeTimelineEventSpec(
 		} else {
 			TimelineItemContent.MsgLike(
 				MsgLikeContent(
-					MsgLikeKind.Message(MessageContent(messageType, body, edited)),
+					MsgLikeKind.Message(MessageContent(messageType, body, edited, mentions)),
 					inReplyTo = if (isReply) InReplyToDetails() else null,
 					reactions = reactions,
 				),
 			)
 		}
-		return EventTimelineItem(identifier, sender, own, content, timestamp, editable, readReceipts)
+		return EventTimelineItem(
+			identifier,
+			sender,
+			own,
+			content,
+			timestamp,
+			editable,
+			readReceipts,
+			senderProfile,
+		)
 	}
+}
+
+sealed class ProfileDetails {
+	class Ready(
+		val displayName: String? = null,
+		val displayNameAmbiguous: Boolean = false,
+		val avatarUrl: String? = null,
+	) : ProfileDetails()
+
+	object Unavailable : ProfileDetails()
+	object Pending : ProfileDetails()
+	class Error(val message: String) : ProfileDetails()
 }
 
 sealed class EventOrTransactionId {
@@ -407,6 +534,7 @@ class EventTimelineItem(
 	val timestamp: ULong,
 	private val editable: Boolean = own,
 	val readReceipts: Map<String, Receipt> = emptyMap(),
+	val senderProfile: ProfileDetails? = null,
 ) {
 	fun isOwn(): Boolean = own
 	fun isEditable(): Boolean = editable
@@ -449,8 +577,31 @@ data class Reaction(val key: String, val senders: List<ReactionSenderData>)
 data class ReactionSenderData(val senderId: String = "", val timestamp: ULong = 0uL)
 
 class InReplyToDetails {
+	fun eventId(): String = "\$original:example.org"
+	fun event(): EmbeddedEventDetails = if (FakeMatrixSdkState.replyUnavailable) {
+		EmbeddedEventDetails.Unavailable
+	} else {
+		EmbeddedEventDetails.Ready(
+			TimelineItemContent.MsgLike(
+				MsgLikeContent(
+					MsgLikeKind.Message(MessageContent(MessageType.Text(), "original", false, null)),
+				),
+			),
+		)
+	}
 	fun destroy() {
 		FakeMatrixSdkState.inReplyToDetailsDestroyCount++
+	}
+}
+
+sealed class EmbeddedEventDetails {
+	object Unavailable : EmbeddedEventDetails() {
+		fun destroy() = Unit
+	}
+	class Ready(val content: TimelineItemContent) : EmbeddedEventDetails() {
+		fun destroy() {
+			content.destroy()
+		}
 	}
 }
 
@@ -477,17 +628,39 @@ sealed class MessageType {
 	open class Image(val content: ImageMessageContent? = null) : MessageType() {
 		companion object : Image(null)
 	}
-	object Video : MessageType()
-	object Audio : MessageType()
+	open class Video(val content: VideoMessageContent? = null) : MessageType() {
+		companion object : Video(null)
+	}
+	open class Audio(val content: AudioMessageContent? = null) : MessageType() {
+		companion object : Audio(null)
+	}
 	open class File(val content: FileMessageContent? = null) : MessageType() {
 		companion object : File(null)
 	}
 	object Gallery : MessageType()
 	object Location : MessageType()
 	object Notice : MessageType()
-	object Emote : MessageType()
+	open class Emote(val content: EmoteMessageContent? = null) : MessageType() {
+		companion object : Emote(null)
+	}
 	object Other : MessageType()
 }
+
+class EmoteMessageContent(val body: String = "", val formatted: FormattedBody? = null)
+
+class VideoInfo(val duration: java.time.Duration?, val mimetype: String?, val size: ULong?)
+
+class VideoMessageContent(val filename: String, val info: VideoInfo?)
+
+class AudioInfo(val duration: java.time.Duration?, val mimetype: String?, val size: ULong?)
+
+class UnstableAudioDetailsContent(val duration: java.time.Duration?)
+
+class AudioMessageContent(
+	val filename: String,
+	val info: AudioInfo?,
+	val audio: UnstableAudioDetailsContent? = null,
+)
 
 class FileMessageContent(
 	val filename: String,
@@ -520,7 +693,12 @@ class TextMessageContent(val body: String, val formatted: FormattedBody?)
  * exercised by any current send path, which always passes a null `formatted` body. */
 class FormattedBody(val format: Any? = null, val body: String = "")
 
-class MessageContent(val msgType: MessageType, val body: String, val isEdited: Boolean) {
+class MessageContent(
+	val msgType: MessageType,
+	val body: String,
+	val isEdited: Boolean,
+	val mentions: Mentions? = null,
+) {
 	fun destroy() {
 		FakeMatrixSdkState.messageContentDestroyCount++
 	}
@@ -568,8 +746,8 @@ class UploadParameters(
 	val extraContentJson: String?,
 )
 
-/** Unconstructed stand-in for the pinned AAR's `Mentions`; no current send path sends mentions. */
-class Mentions
+/** Mirrors the pinned AAR's structured mentions; send paths do not populate them. */
+class Mentions(val userIds: List<String> = emptyList(), val room: Boolean = false)
 
 /** Unconstructed stand-in for the pinned AAR's `ThumbnailInfo`; MX-014 sends no thumbnail. */
 class ThumbnailInfo
@@ -804,6 +982,34 @@ class Client internal constructor(
 		return getRoom(id)!!
 	}
 
+	suspend fun createRoom(parameters: CreateRoomParameters): String {
+		FakeMatrixSdkState.createRoomCalls++
+		FakeMatrixSdkState.lastCreateRoomParameters = parameters
+		val onContinuation = FakeMatrixSdkState.onCreateRoomContinuation
+		if (onContinuation != null) {
+			return suspendCoroutine { continuation ->
+				onContinuation(continuation)
+			}
+		}
+		val custom = FakeMatrixSdkState.createRoomCustom
+		if (custom != null) {
+			return custom(parameters)
+		}
+		val error = FakeMatrixSdkState.createRoomError
+		if (error != null) throw error
+		if (FakeMatrixSdkState.createRoomFails) {
+			throw ClientException.Generic(
+				"denied",
+				"private response",
+			)
+		}
+		val id = FakeMatrixSdkState.roomIdToReturnOnCreate ?: "!created:example.org"
+		FakeMatrixSdkState.roomsToReturn = listOf(
+			FakeRoomSpec(id, membership = Membership.JOINED, isDirect = parameters.isDirect),
+		)
+		return id
+	}
+
 	fun homeserver(): String? = homeserverUrl
 
 	/** Throws like the real SDK until a session exists from [login] or [restoreSession]. */
@@ -823,6 +1029,9 @@ class Client internal constructor(
 				fake.unreadMessagesCount,
 				fake.topic,
 				fake.isDirect,
+				fake.encryptionState,
+				fake.joinedMembersCount,
+				fake.canonicalAlias,
 			)
 		}
 	} as List<Room>
@@ -838,6 +1047,9 @@ class Client internal constructor(
 				fake.unreadMessagesCount,
 				fake.topic,
 				fake.isDirect,
+				fake.encryptionState,
+				fake.joinedMembersCount,
+				fake.canonicalAlias,
 			)
 		}
 
@@ -848,6 +1060,7 @@ class Client internal constructor(
 		deviceId: String?,
 	) {
 		FakeMatrixSdkState.loginCallCount++
+		FakeMatrixSdkState.loginException?.let { throw it }
 		session = Session(
 			accessToken = "fake-access-token",
 			refreshToken = null,
@@ -1044,6 +1257,9 @@ data class FakeRoomSpec(
 	val unreadMessagesCount: ULong? = null,
 	val topic: String? = null,
 	val isDirect: Boolean? = null,
+	val encryptionState: EncryptionState? = null,
+	val joinedMembersCount: ULong? = null,
+	val canonicalAlias: String? = null,
 )
 
 /** Test-only malformed runtime handle returned through `Client.rooms()`'s erased list type. */
@@ -1272,6 +1488,7 @@ object FakeMatrixSdkState {
 	var lastPassphrase: String? = null
 	var loginCallCount = 0
 	var restoreSessionCallCount = 0
+	var loginException: Exception? = null
 	var restoreSessionException: Exception? = null
 	var logoutCallCount = 0
 	var tokenRefreshCallCount = 0
@@ -1286,6 +1503,13 @@ object FakeMatrixSdkState {
 	var joinCalls = 0
 	var joinFails = false
 	var onJoin: (() -> Unit)? = null
+	var createRoomCalls = 0
+	var lastCreateRoomParameters: CreateRoomParameters? = null
+	var createRoomFails = false
+	var createRoomError: Exception? = null
+	var createRoomCustom: (suspend (CreateRoomParameters) -> String)? = null
+	var onCreateRoomContinuation: ((kotlin.coroutines.Continuation<String>) -> Unit)? = null
+	var roomIdToReturnOnCreate: String? = "!created:example.org"
 	var leaveCalls = 0
 	var leaveFails = false
 	val closedRoomHandles = mutableListOf<String>()
@@ -1298,6 +1522,7 @@ object FakeMatrixSdkState {
 	var timelineUpdateDelayMs = 0L
 	var timelineDiffsToReturn: List<TimelineDiff> = emptyList()
 	var timelineDiffsAfterPagination: List<TimelineDiff>? = null
+	val timelinePaginationSnapshots = mutableListOf<List<TimelineDiff>>()
 	var paginationCallCount = 0
 	val paginationRequestedEventCounts = mutableListOf<Int>()
 	val timelineOperationOrder = mutableListOf<String>()
@@ -1328,6 +1553,7 @@ object FakeMatrixSdkState {
 	var eventTimelineItemDestroyCount = 0
 	var messageContentDestroyCount = 0
 	var otherContentDestroyCount = 0
+	var replyUnavailable = false
 	var inReplyToDetailsDestroyCount = 0
 	var createMessageContentCallCount = 0
 	var lastCreatedMessageType: MessageType? = null
@@ -1382,6 +1608,13 @@ object FakeMatrixSdkState {
 	var roomInfoCallCount = 0
 	var roomInfoDestroyCount = 0
 	var roomInfoFailureToThrow: Exception? = null
+	var roomMembersByRoom: Map<String, List<RoomMember>> = emptyMap()
+	var roomMembersCallCount = 0
+	var roomMembersIteratorCloseCount = 0
+	val roomMembersChunkSizes = mutableListOf<Int>()
+	var roomMembersFailureToThrow: Exception? = null
+	var onRoomMembersContinuation:
+		((kotlin.coroutines.Continuation<RoomMembersIterator>, RoomMembersIterator) -> Unit)? = null
 	var getMediaFileCallCount = 0
 	var getMediaFileException: Exception? = null
 	var onGetMediaFile: (suspend () -> Unit)? = null
@@ -1457,6 +1690,12 @@ object FakeMatrixSdkState {
 		roomInfoCallCount = 0
 		roomInfoDestroyCount = 0
 		roomInfoFailureToThrow = null
+		roomMembersByRoom = emptyMap()
+		roomMembersCallCount = 0
+		roomMembersIteratorCloseCount = 0
+		roomMembersChunkSizes.clear()
+		roomMembersFailureToThrow = null
+		onRoomMembersContinuation = null
 		onSessionConstruct = null
 		onSessionRead = null
 		onLogin = null
@@ -1479,6 +1718,7 @@ object FakeMatrixSdkState {
 		lastPassphrase = null
 		loginCallCount = 0
 		restoreSessionCallCount = 0
+		loginException = null
 		restoreSessionException = null
 		logoutCallCount = 0
 		tokenRefreshCallCount = 0
@@ -1489,6 +1729,13 @@ object FakeMatrixSdkState {
 		joinCalls = 0
 		joinFails = false
 		onJoin = null
+		createRoomCalls = 0
+		lastCreateRoomParameters = null
+		createRoomFails = false
+		createRoomError = null
+		createRoomCustom = null
+		onCreateRoomContinuation = null
+		roomIdToReturnOnCreate = "!created:example.org"
 		leaveCalls = 0
 		leaveFails = false
 		closedRoomHandles.clear()
@@ -1501,6 +1748,7 @@ object FakeMatrixSdkState {
 		timelineUpdateDelayMs = 0L
 		timelineDiffsToReturn = emptyList()
 		timelineDiffsAfterPagination = null
+		timelinePaginationSnapshots.clear()
 		paginationCallCount = 0
 		paginationRequestedEventCounts.clear()
 		timelineOperationOrder.clear()
@@ -1518,6 +1766,7 @@ object FakeMatrixSdkState {
 		eventTimelineItemDestroyCount = 0
 		messageContentDestroyCount = 0
 		otherContentDestroyCount = 0
+		replyUnavailable = false
 		inReplyToDetailsDestroyCount = 0
 		createMessageContentCallCount = 0
 		lastCreatedMessageType = null

@@ -13,12 +13,14 @@ import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
 import org.briarproject.briar.R
 import org.briarproject.briar.android.util.UiUtils.formatDate
+import org.briarproject.briar.api.connector.ConnectorMediaKind
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorMessageType
 
 @UiThread
 class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view) {
 	private val sourceIcon: ImageView = view.findViewById(R.id.connectorThreadIcon)
+	private val avatarInitials: TextView = view.findViewById(R.id.connectorThreadInitials)
 	private val title: TextView = view.findViewById(R.id.connectorThreadTitle)
 	private val date: TextView = view.findViewById(R.id.connectorThreadDate)
 	private val badge: TextView = view.findViewById(R.id.connectorThreadBadge)
@@ -32,7 +34,22 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		title.text = titleText(title.resources, item)
 		date.visibility = dateVisibility(item)
 		date.text = dateText(date.context, item)
-		sourceIcon.setImageResource(sourceIconRes(item))
+		val matrix = item.connectorSource.id == ConnectorSources.MATRIX_ID
+		avatarInitials.visibility = if (matrix) View.VISIBLE else View.GONE
+		avatarInitials.text =
+			if (matrix) ConnectorAvatarBadgeHelper.initials(title.text.toString()) else ""
+		sourceIcon.backgroundTintList = if (matrix) {
+			ColorStateList.valueOf(ConnectorAvatarBadgeHelper.color(title.text.toString()))
+		} else {
+			null
+		}
+		if (matrix) {
+			sourceIcon.setImageDrawable(
+				null,
+			)
+		} else {
+			sourceIcon.setImageResource(sourceIconRes(item))
+		}
 		sourceIcon.imageTintList =
 			if (isMatrixGroup(item)) ColorStateList.valueOf(Color.WHITE) else null
 		sourceIcon.contentDescription =
@@ -73,6 +90,9 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 				}
 			item.previewType == ConnectorMessageType.PHOTO ->
 				previewText(preview.resources, item, R.string.connector_message_photo)
+			item.previewType == ConnectorMessageType.FILE &&
+				item.previewMediaKind == ConnectorMediaKind.AUDIO ->
+				previewText(preview.resources, item, R.string.connector_message_audio_preview)
 			item.previewType == ConnectorMessageType.FILE ->
 				previewText(preview.resources, item, R.string.connector_message_file)
 			item.previewType == ConnectorMessageType.DELETED ->

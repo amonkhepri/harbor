@@ -43,6 +43,7 @@ class MatrixSetupViewModelTest {
 		var starts = 0
 		var submissions = 0
 		var failLogin = false
+		var rateLimited = false
 		var failStart = false
 		var logouts = 0
 		var failLogout = false
@@ -53,6 +54,17 @@ class MatrixSetupViewModelTest {
 			joins++
 			joinAllowed
 		}
+		var directChats = 0
+		var directChatRoomId: String? = "!direct:example.org"
+		override fun prepareDirectChat(userId: String): (() -> String?)? =
+			if (userId.startsWith("@") && !userId.contains("invalid")) {
+				{
+					directChats++
+					directChatRoomId
+				}
+			} else {
+				null
+			}
 		override fun getSnapshot(): Snapshot {
 			if (failSnapshot) error("sensitive snapshot response")
 			return current
@@ -72,6 +84,14 @@ class MatrixSetupViewModelTest {
 		override fun submitCredentials(username: String, password: String) {
 			submissions++
 			if (failLogin) throw IllegalStateException("sensitive SDK response")
+			if (rateLimited) {
+				current = current.copy(
+					authState = MatrixAuthState.RECOVERABLE_ERROR,
+					errorDetail = RecoverableErrorDetail.RATE_LIMITED,
+					retryAfterMs = 2000,
+				)
+				return
+			}
 			current = current.copy(authState = MatrixAuthState.READY)
 		}
 		override fun close() = error("UI must not close the shared session")
@@ -194,6 +214,28 @@ class MatrixSetupViewModelTest {
 		model.submitCredentials("user", "test password")
 		assertTrue(queue.actions.isEmpty())
 		assertEquals(0, session.submissions)
+	}
+
+	@Test fun rateLimitStaysOnCredentialsAndAllowsRetry() {
+		val session = Session()
+		val queue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, queue, true)
+		model.start()
+		queue.runNext()
+		model.submitHomeserver("https://example.org")
+		queue.runNext()
+		session.rateLimited = true
+		model.submitCredentials("user", "password")
+		queue.runNext()
+		val state = model.state.value!!
+		assertEquals(RecoverableErrorDetail.RATE_LIMITED, state.snapshot!!.errorDetail)
+		assertEquals(2000L, state.snapshot!!.retryAfterMs)
+		assertEquals(MatrixSetupStep.CREDENTIALS, setupStep(state.snapshot!!))
+		assertFalse(state.busy)
+		session.rateLimited = false
+		model.submitCredentials("user", "password")
+		queue.runNext()
+		assertEquals(MatrixSetupStep.READY, setupStep(model.state.value!!.snapshot!!))
 	}
 
 	@Test fun loginActionsAreSerializedAndFailureAllowsCredentialRetry() {
@@ -332,6 +374,17 @@ class MatrixSetupViewModelTest {
 			homeserverUrl = "https://example.org",
 		)
 		assertEquals(MatrixSetupStep.CREDENTIALS, setupStep(loginFailure))
+	}
+
+	@Test fun connectedHomeserverIsShownOnlyWhenReadyAndAvailable() {
+		val ready = Snapshot(MatrixAuthState.READY, RecoverableErrorDetail.NONE, "https://example.org")
+		assertEquals("https://example.org", connectedHomeserverUrl(ready))
+		assertNull(connectedHomeserverUrl(ready.copy(homeserverUrl = null)))
+		assertNull(connectedHomeserverUrl(ready.copy(homeserverUrl = " ")))
+		assertNull(connectedHomeserverUrl(null))
+		for (state in MatrixAuthState.values().filter { it != MatrixAuthState.READY }) {
+			assertNull(connectedHomeserverUrl(ready.copy(authState = state)))
+		}
 	}
 
 	@Test fun signedInUserIdIsShownOnlyOnTheReadyStep() {
@@ -713,5 +766,49 @@ class MatrixSetupViewModelTest {
 		assertTrue(model.state.value!!.roomJoined)
 		assertEquals(MatrixVerificationState.Verified, model.state.value!!.verificationState)
 		assertEquals(MatrixDeviceTrustState.VERIFIED, model.state.value!!.deviceTrustState)
+	}
+
+	@Test fun joinRoomWithUserIdStartsDirectChatAndSetsOpenedRoomId() {
+		val session = Session().apply { restored = true }
+		val bgQueue = QueueExecutor()
+		val mainQueue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, bgQueue, true, mainQueue)
+		model.start()
+		bgQueue.runNext()
+
+		model.joinRoom("  @bob:example.org  ")
+		bgQueue.runNext()
+
+		assertEquals(1, session.directChats)
+		assertEquals("!direct:example.org", model.state.value!!.openedRoomId)
+		assertFalse(model.state.value!!.roomJoined)
+		assertFalse(model.state.value!!.actionFailed)
+		assertFalse(model.state.value!!.directChatFailed)
+
+		model.clearOpenedRoom()
+		assertNull(model.state.value!!.openedRoomId)
+	}
+
+	@Test fun joinRoomWithMalformedOrFailedUserIdSetsActionFailed() {
+		val session = Session().apply { restored = true }
+		val bgQueue = QueueExecutor()
+		val mainQueue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, bgQueue, true, mainQueue)
+		model.start()
+		bgQueue.runNext()
+
+		model.joinRoom("@invalid")
+		assertTrue(model.state.value!!.actionFailed)
+		assertTrue(model.state.value!!.directChatFailed)
+		assertNull(model.state.value!!.openedRoomId)
+		assertFalse(model.state.value!!.roomJoined)
+
+		session.directChatRoomId = null
+		model.joinRoom("@bob:example.org")
+		bgQueue.runNext()
+		assertTrue(model.state.value!!.actionFailed)
+		assertTrue(model.state.value!!.directChatFailed)
+		assertNull(model.state.value!!.openedRoomId)
+		assertFalse(model.state.value!!.roomJoined)
 	}
 }

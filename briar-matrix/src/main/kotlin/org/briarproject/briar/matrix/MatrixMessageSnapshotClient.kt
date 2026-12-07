@@ -1,5 +1,6 @@
 package org.briarproject.briar.matrix
 
+import org.briarproject.briar.api.connector.ConnectorReplyReference
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
@@ -32,6 +33,13 @@ interface MatrixMessageSnapshotClient {
 	 * "loaded, zero messages". A non-positive [limit] returns an empty list immediately.
 	 */
 	fun getRecentMessages(roomId: String, limit: Int): List<MatrixMessageSnapshot>?
+
+	/** Requests messages before [beforeMessageId]; null means the request or anchor lookup failed. */
+	fun loadOlderMessages(
+		roomId: String,
+		beforeMessageId: String,
+		limit: Int,
+	): MatrixOlderMessagePage? = null
 
 	/**
 	 * Subscribes to live timeline updates for [roomId] (MX-045). Returns null if no session
@@ -77,8 +85,25 @@ data class MatrixMessageSnapshot(
 	val type: ConnectorMessageType = ConnectorMessageType.TEXT,
 	val isEdited: Boolean = false,
 	val isReply: Boolean = false,
+	val replyReference: ConnectorReplyReference? = null,
 	val reactions: List<ConnectorReactionSummary> = emptyList(),
 	val attachment: ConnectorAttachmentMetadata? = null,
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
 	val hasPeerReceipt: Boolean = false,
+	val senderDisplayName: String? = null,
+	val isEmote: Boolean = false,
+	val isHighlighted: Boolean = false,
+	val isNotice: Boolean = false,
+	val isAudio: Boolean = false,
+) {
+	val senderName: String?
+		get() = senderDisplayName
+	val isAction: Boolean
+		get() = isEmote
+}
+
+/** The newly loaded messages and the SDK's end-of-history result. */
+data class MatrixOlderMessagePage(
+	val messages: List<MatrixMessageSnapshot>,
+	val reachedStart: Boolean,
 )

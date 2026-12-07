@@ -4,6 +4,7 @@ import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorReplyReference
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorSource
 import java.io.File
@@ -28,7 +29,17 @@ data class ConnectorConversationMessageItem(
 	val downloadState: ConnectorDownloadState? = null,
 	val downloadedFile: File? = null,
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
+	val sender: String? = null,
+	val isEmote: Boolean = false,
+	val isHighlighted: Boolean = false,
+	val isNotice: Boolean = false,
+	val replyReference: ConnectorReplyReference? = null,
 ) {
+	val senderLabel: String?
+		get() = sender
+	val isAction: Boolean
+		get() = isEmote
+
 	val stableId: String
 		get() = "${connectorSource.id}:$connectorThreadId:$connectorMessageId" +
 			if (localEchoStatus != null) ":local" else ""
@@ -91,6 +102,7 @@ data class ConnectorConversationMessageItem(
 				second.type == ConnectorMessageType.DELETED
 			) {
 				val deletedBase = if (second.type == ConnectorMessageType.DELETED) second else first
+				val sender = deletedBase.sender ?: second.sender ?: first.sender
 				return deletedBase.copy(
 					text = "",
 					type = ConnectorMessageType.DELETED,
@@ -100,6 +112,11 @@ data class ConnectorConversationMessageItem(
 					downloadState = null,
 					downloadedFile = null,
 					receiptState = receiptState,
+					sender = sender,
+					isEmote = false,
+					isHighlighted = false,
+					isNotice = false,
+					replyReference = null,
 				)
 			}
 			val base = when {
@@ -115,13 +132,18 @@ data class ConnectorConversationMessageItem(
 			val downloadState = second.downloadState ?: first.downloadState
 			val downloadedFile = second.downloadedFile ?: first.downloadedFile
 			val isReply = second.isReply || first.isReply
+			val sender = base.sender ?: second.sender ?: first.sender
+			val isEmote = base.isEmote || first.isEmote || second.isEmote
 			return base.copy(
 				reactions = base.reactions,
 				attachment = attachment,
 				isReply = isReply,
+				replyReference = base.replyReference ?: first.replyReference ?: second.replyReference,
 				downloadState = downloadState,
 				downloadedFile = downloadedFile,
 				receiptState = receiptState,
+				sender = sender,
+				isEmote = isEmote,
 			)
 		}
 
@@ -139,6 +161,11 @@ data class ConnectorConversationMessageItem(
 				message.reactions,
 				attachment = message.attachment,
 				receiptState = message.receiptState,
+				sender = message.sender,
+				isEmote = message.isEmote,
+				isHighlighted = message.isHighlighted,
+				isNotice = message.isNotice,
+				replyReference = message.replyReference,
 			)
 	}
 }

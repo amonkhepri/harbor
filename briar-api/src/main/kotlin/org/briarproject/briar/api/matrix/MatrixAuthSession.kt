@@ -16,6 +16,7 @@ interface MatrixAuthSession {
 		 * [MatrixAuthState.READY]; deliberately omitted from [toString].
 		 */
 		val userId: String? = null,
+		val retryAfterMs: Long? = null,
 	) {
 		override fun toString(): String =
 			"Snapshot(authState=$authState, errorDetail=$errorDetail, hasHomeserverUrl=${homeserverUrl != null})"
@@ -27,6 +28,7 @@ interface MatrixAuthSession {
 		HOMESERVER_DISCOVERY_FAILED,
 		INVALID_CREDENTIALS,
 		LOGIN_FAILED,
+		RATE_LIMITED,
 		UNSUPPORTED_AUTH_STEP,
 		DEVICE_KEYSTORE_UNAVAILABLE,
 		PERSISTED_SESSION_IDENTITY_UNVERIFIED,
@@ -40,6 +42,9 @@ interface MatrixAuthSession {
 
 	/** Captures the current session before queued join work; failures never expose SDK text. */
 	fun prepareJoinRoom(identifier: String): (() -> Boolean)? = null
+
+	/** Captures the current session before queued direct chat creation; failures never expose SDK text. */
+	fun prepareDirectChat(userId: String): (() -> String?)? = null
 
 	fun getDeviceTrustState(): MatrixDeviceTrustState = MatrixDeviceTrustState.UNVERIFIED
 	fun startDeviceVerification(

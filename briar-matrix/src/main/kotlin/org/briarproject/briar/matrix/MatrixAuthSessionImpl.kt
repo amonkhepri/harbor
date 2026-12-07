@@ -68,6 +68,7 @@ class MatrixAuthSessionImpl(
 					MatrixAuthState.RECOVERABLE_ERROR,
 					result.detail,
 					result.homeserverUrl ?: snapshot.homeserverUrl,
+					retryAfterMs = result.retryAfterMs,
 				)
 			}
 		}
@@ -97,13 +98,23 @@ class MatrixAuthSessionImpl(
 			return
 		}
 		pendingExpiry.set(false)
+		val previousStore = storeConfigurationProvider?.getStoreConfiguration()
 		val storeConfiguration = storeConfigurationProvider?.newStoreConfiguration()
 		val result = loginClient.login(homeserverUrl, username, password, storeConfiguration)
 		snapshot = if (result == NONE) {
 			Snapshot(MatrixAuthState.READY, NONE, homeserverUrl, loginClient.currentUserId())
 		} else {
-			storeConfigurationProvider?.invalidateStore()
-			Snapshot(MatrixAuthState.RECOVERABLE_ERROR, result, homeserverUrl)
+			if (result == MatrixAuthSession.RecoverableErrorDetail.RATE_LIMITED) {
+				storeConfigurationProvider?.restoreStoreSelection(previousStore)
+			} else {
+				storeConfigurationProvider?.invalidateStore()
+			}
+			Snapshot(
+				MatrixAuthState.RECOVERABLE_ERROR,
+				result,
+				homeserverUrl,
+				retryAfterMs = loginClient.loginRetryAfterMs(),
+			)
 		}
 	}
 
@@ -111,6 +122,13 @@ class MatrixAuthSessionImpl(
 	override fun prepareJoinRoom(identifier: String): (() -> Boolean)? {
 		if (getSnapshot().authState != MatrixAuthState.READY) return null
 		return (loginClient as? MatrixRoomSnapshotClient)?.prepareJoinRoom(identifier)
+	}
+
+	@Synchronized
+	override fun prepareDirectChat(userId: String): (() -> String?)? {
+		if (getSnapshot().authState != MatrixAuthState.READY) return null
+		val starter = (loginClient as? MatrixRoomSnapshotClient)?.prepareDirectChat(userId) ?: return null
+		return { starter.start() }
 	}
 
 	@Synchronized

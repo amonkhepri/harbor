@@ -1,5 +1,6 @@
 package org.briarproject.briar.matrix
 
+import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.bramble.api.system.Clock
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
@@ -16,6 +17,9 @@ import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.LoadFailed
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.SessionExpired
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.Success
+import org.briarproject.briar.api.connector.ConnectorMediaKind
+import org.briarproject.briar.api.connector.ConnectorOlderMessageLoader
+import org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorNavigationContext
 import org.briarproject.briar.api.connector.ConnectorReadMarker
@@ -71,6 +75,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	private val fileDownloadClient: MatrixFileDownloadClient? = null,
 	private val maxInvitations: Int = DEFAULT_INVITATION_LIMIT,
 ) : MatrixConnector,
+	ConnectorRoomMembers,
 	org.briarproject.briar.api.connector.ConnectorRoomNotifications,
 	ConnectorTextSender,
 	ConnectorReplySender,
@@ -82,6 +87,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorRoomLeaver,
 	ConnectorRoomInvitationAccepter,
 	ConnectorRoomInvitationDecliner,
+	org.briarproject.briar.api.connector.ConnectorDirectChatStarter,
 	ConnectorTypingSender,
 	ConnectorMessageDeleter,
 	ConnectorMessageEditor,
@@ -90,6 +96,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorRoomObserver,
 	ConnectorTypingObserver,
 	ConnectorThumbnailLoader,
+	ConnectorOlderMessageLoader,
 	ConnectorReconnectAction {
 	override val source: ConnectorSource = ConnectorSources.MATRIX
 
@@ -111,6 +118,16 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		}
 	}
 
+	override fun prepareRoomMembers(threadId: String): ConnectorRoomMembers.PreparedMembers? {
+		if (!isAuthorized()) return null
+		val prepared = roomSnapshotClient.prepareRoomMembers(threadId) ?: return null
+		return object : ConnectorRoomMembers.PreparedMembers {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun loadMembers(limit: Int) =
+				if (isCurrent()) prepared.loadMembers(limit)?.takeIf { isCurrent() } else null
+		}
+	}
+
 	override fun prepareRoomNotifications(threadId: String): PreparedNotifications? {
 		if (!isAuthorized()) return null
 		val prepared = roomSnapshotClient.prepareRoomNotifications(threadId) ?: return null
@@ -123,6 +140,30 @@ class MatrixRoomConnector @JvmOverloads constructor(
 
 	override fun getThreadTopic(threadId: String): String? = if (isAuthorized()) {
 		roomSnapshotClient.getRoomTopic(threadId)
+	} else {
+		null
+	}
+
+	override fun getThreadCanonicalAlias(threadId: String): String? = if (isAuthorized()) {
+		roomSnapshotClient.getRoomCanonicalAlias(threadId)
+	} else {
+		null
+	}
+
+	override fun getThreadUnreadCount(threadId: String): Int? = if (isAuthorized()) {
+		roomSnapshotClient.getRoomUnreadCount(threadId)
+	} else {
+		null
+	}
+
+	override fun getThreadMemberCount(threadId: String): Int? = if (isAuthorized()) {
+		roomSnapshotClient.getRoomMemberCount(threadId)
+	} else {
+		null
+	}
+
+	override fun getThreadEncryption(threadId: String): Boolean? = if (isAuthorized()) {
+		roomSnapshotClient.getRoomEncryption(threadId)
 	} else {
 		null
 	}
@@ -158,11 +199,15 @@ class MatrixRoomConnector @JvmOverloads constructor(
 				latestMessageText = latest?.bodyText ?: "",
 				isLatestMessageOutgoing = latest?.isOutgoing ?: false,
 				latestMessageType = latest?.type ?: ConnectorMessageType.TEXT,
+				latestMediaKind = if (latest?.isAudio == true) ConnectorMediaKind.AUDIO else null,
 				unreadCount = snapshot.unreadCount,
 				isMarkedUnread = snapshot.isMarkedUnread,
 				topic = snapshot.topic,
 				isInvited = false,
 				isDirect = snapshot.isDirect,
+				isEncrypted = snapshot.isEncrypted,
+				memberCount = snapshot.memberCount,
+				canonicalAlias = snapshot.canonicalAlias,
 			)
 		}
 
@@ -180,6 +225,9 @@ class MatrixRoomConnector @JvmOverloads constructor(
 				topic = snapshot.topic,
 				isInvited = true,
 				isDirect = snapshot.isDirect,
+				isEncrypted = snapshot.isEncrypted,
+				memberCount = snapshot.memberCount,
+				canonicalAlias = snapshot.canonicalAlias,
 			)
 		}
 
@@ -203,26 +251,57 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		if (!isAuthorized()) return LoadFailed
 		val snapshots = messageSnapshotClient.getRecentMessages(threadId, limit)
 			?: return if (isSessionExpired()) SessionExpired else LoadFailed
-		return Success(
-			snapshots.map { snapshot ->
-				ConnectorMessage(
-					source = source,
-					threadId = threadId,
-					messageId = snapshot.eventId,
-					dateSeconds = snapshot.originServerTimestampSeconds
-						.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
-						.toInt(),
-					isOutgoing = snapshot.isOutgoing,
-					text = snapshot.bodyText,
-					sourceMessageOrder = snapshot.originServerTimestampSeconds,
-					type = snapshot.type,
-					isEdited = snapshot.isEdited,
-					isReply = snapshot.isReply,
-					reactions = snapshot.reactions,
-					attachment = snapshot.attachment,
-					receiptState = snapshot.receiptState,
-				)
+		return Success(mapMessages(threadId, snapshots))
+	}
+
+	override fun loadOlderMessages(
+		threadId: String,
+		beforeMessageId: String,
+		limit: Int,
+	): ConnectorOlderMessageReadResult {
+		if (isSessionExpired()) return ConnectorOlderMessageReadResult.SessionExpired
+		if (!isAuthorized()) return ConnectorOlderMessageReadResult.LoadFailed
+		val page = messageSnapshotClient.loadOlderMessages(threadId, beforeMessageId, limit)
+			?: return if (isSessionExpired()) {
+				ConnectorOlderMessageReadResult.SessionExpired
+			} else {
+				ConnectorOlderMessageReadResult.LoadFailed
+			}
+		return ConnectorOlderMessageReadResult.Success(
+			mapMessages(threadId, page.messages),
+			page.reachedStart,
+		)
+	}
+
+	private fun mapMessages(
+		threadId: String,
+		snapshots: List<MatrixMessageSnapshot>,
+	): List<ConnectorMessage> = snapshots.map { snapshot ->
+		ConnectorMessage(
+			source = source,
+			threadId = threadId,
+			messageId = snapshot.eventId,
+			dateSeconds = snapshot.originServerTimestampSeconds
+				.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
+				.toInt(),
+			isOutgoing = snapshot.isOutgoing,
+			text = snapshot.bodyText,
+			sourceMessageOrder = snapshot.originServerTimestampSeconds,
+			type = snapshot.type,
+			isEdited = snapshot.isEdited,
+			isReply = snapshot.isReply,
+			replyReference = snapshot.replyReference,
+			reactions = snapshot.reactions,
+			attachment = snapshot.attachment,
+			receiptState = snapshot.receiptState,
+			sender = if (snapshot.isOutgoing && !snapshot.isEmote) {
+				null
+			} else {
+				snapshot.senderDisplayName?.takeIf { it.isNotBlank() } ?: snapshot.senderId
 			},
+			isEmote = snapshot.isEmote,
+			isHighlighted = snapshot.isHighlighted,
+			isNotice = snapshot.isNotice,
 		)
 	}
 
@@ -281,6 +360,11 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		threadId: String,
 	): ConnectorRoomInvitationDecliner.PreparedDecline? =
 		if (isAuthorized()) roomSnapshotClient.prepareDeclineInvitation(threadId) else null
+
+	override fun prepareDirectChat(
+		userId: String,
+	): org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat? =
+		if (isAuthorized()) roomSnapshotClient.prepareDirectChat(userId) else null
 
 	override fun prepareLeave(threadId: String): ConnectorRoomLeaver.PreparedLeave? =
 		if (isAuthorized()) messageSendClient.prepareLeave(threadId) else null

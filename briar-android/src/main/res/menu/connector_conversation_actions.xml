@@ -3,6 +3,11 @@
 	xmlns:app="http://schemas.android.com/apk/res-auto">
 
 	<item
+		android:id="@+id/action_share_connector_room"
+		android:title="@string/connector_share_room_link"
+		app:showAsAction="never" />
+
+	<item
 		android:id="@+id/action_refresh_connector_conversation"
 		android:title="@string/connector_conversation_refresh"
 		app:showAsAction="never" />
@@ -21,6 +26,11 @@
 		android:id="@+id/action_leave_connector_room"
 		android:title="@string/connector_leave_room"
 		app:showAsAction="never" />
+	<item
+		android:id="@+id/action_connector_room_members"
+		android:title="@string/connector_room_members"
+		app:showAsAction="never" />
+
 	<item
 		android:id="@+id/action_connector_notifications"
 		android:title="@string/connector_room_notifications"

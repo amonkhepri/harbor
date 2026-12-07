@@ -154,6 +154,7 @@
 	<string name="connector_message_photo">Photo</string>
 	<string name="connector_message_file">File</string>
 	<string name="connector_message_deleted">Message deleted</string>
+	<string name="connector_message_notice">Notice: %1$s</string>
 	<string name="connector_message_edited">%1$s (edited)</string>
 	<string name="connector_message_reply">↩ %1$s</string>
 	<string name="connector_message_reaction_summary">%1$s %2$d</string>
@@ -186,6 +187,12 @@
 	<string name="connector_conversation_edit">Edit message</string>
 	<string name="connector_conversation_edit_save">Save</string>
 	<string name="connector_conversation_edit_failed">Message could not be edited</string>
+	<string name="connector_conversation_copy_text">Copy text</string>
+	<string name="connector_conversation_text_copied_toast">Text copied</string>
+	<string name="connector_conversation_forward">Forward</string>
+	<string name="connector_forward_target_title">Forward to…</string>
+	<string name="connector_forward_confirm_message">Forward this message to %1$s?</string>
+	<string name="connector_forward_no_targets">No other Matrix rooms available</string>
 	<string name="connector_conversation_react">React</string>
 	<string name="connector_conversation_reaction_failed">Reaction could not be added</string>
 	<string name="connector_conversation_reaction_remove_failed">Reaction could not be removed</string>
@@ -196,6 +203,8 @@
 	<string name="connector_reaction_surprised">😮 Surprised</string>
 	<string name="connector_reaction_sad">😢 Sad</string>
 	<string name="connector_reaction_celebrate">🎉 Celebrate</string>
+	<string name="connector_conversation_encrypted">Encrypted</string>
+	<string name="connector_conversation_not_encrypted">Not encrypted</string>
 	<string name="connector_conversation_find">Search loaded messages</string>
 	<string name="connector_conversation_find_hint">Search loaded messages</string>
 	<string name="connector_conversation_find_count">%1$d/%2$d</string>
@@ -1052,7 +1061,7 @@
 	<string name="connector_mark_unread">Mark unread and return to inbox</string>
 	<string name="connector_mark_unread_failed">Could not mark unread. Please try again.</string>
 	<string name="connector_leave_room">Leave room</string>
-	<string name="connector_leave_room_confirm">Leave room? You will need an invitation to rejoin private rooms.</string>
+	<string name="connector_leave_room_confirm">Leave room? You may not be able to rejoin without an invite.</string>
 	<string name="connector_leave_room_failed">Could not leave room.</string>
 	<string name="connector_leave_room_retry">Retry</string>
 	<string name="connector_leave_room_action">Leave</string>
@@ -1073,4 +1082,12 @@
 	<string name="connector_decline_invitation_action">Decline invitation</string>
 	<string name="connector_decline_invitation_confirm">Decline this room invitation?</string>
 	<string name="connector_decline_invitation_failed">Could not decline invitation. Tap the invitation to retry.</string>
+	<string name="connector_new_messages">New messages</string>
+	<string name="connector_conversation_jump_to_latest">Jump to latest</string>
+	<plurals name="connector_conversation_members">
+		<item quantity="one">%d member</item>
+		<item quantity="other">%d members</item>
+	</plurals>
+    <string name="matrix_rate_limited">Homeserver rate limit reached. Please wait before retrying.</string>
+	<string name="connector_share_room_link">Share room link</string>
 </resources>

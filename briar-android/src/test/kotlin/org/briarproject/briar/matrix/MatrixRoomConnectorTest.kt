@@ -3,6 +3,7 @@ package org.briarproject.briar.matrix
 import org.briarproject.bramble.api.system.Clock
 import org.briarproject.bramble.test.SettableClock
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.LoadFailed
@@ -24,6 +25,26 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicLong
 
 class MatrixRoomConnectorTest {
+	@Test
+	fun unreadCountUsesOnlyTheRequestedRoomAndRequiresAuthorization() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.CREDENTIAL_ENTRY)
+		var requestedRoom: String? = null
+		val rooms = object : MatrixRoomSnapshotClient {
+			override fun getJoinedRooms(limit: Int): List<MatrixRoomSnapshot> =
+				error("Unread lookup must not list rooms")
+			override fun getRoomUnreadCount(roomId: String): Int {
+				requestedRoom = roomId
+				return 3
+			}
+		}
+		val connector = connector(authSession = auth, roomSnapshotClient = rooms)
+		assertNull(connector.getThreadUnreadCount("room"))
+		assertNull(requestedRoom)
+		auth.state = MatrixAuthState.READY
+		assertEquals(3, connector.getThreadUnreadCount("room"))
+		assertEquals("room", requestedRoom)
+	}
+
 	@Test fun typingRequiresAuthorizationAndFencesQueuedStarts() {
 		val auth = FakeMatrixAuthSession(MatrixAuthState.CREDENTIAL_ENTRY)
 		var preparations = 0
@@ -70,6 +91,28 @@ class MatrixRoomConnectorTest {
 		auth.state = MatrixAuthState.READY
 		connector.prepareLeave("room")
 		assertEquals("room", preparedRoom)
+	}
+
+	@Test fun directChatRequiresAuthorizationAndDelegatesToClient() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.CREDENTIAL_ENTRY)
+		var preparedUser: String? = null
+		val rooms = object : MatrixRoomSnapshotClient by FakeRoomSnapshotClient(emptyList()) {
+			override fun prepareDirectChat(userId: String): PreparedDirectChat? {
+				preparedUser = userId
+				return object : PreparedDirectChat {
+					override fun isCurrent() = true
+					override fun start(): String? = "!created:example.org"
+				}
+			}
+		}
+		val connector = connector(authSession = auth, roomSnapshotClient = rooms)
+		assertNull(connector.prepareDirectChat("@bob:example.org"))
+		assertNull(preparedUser)
+		auth.state = MatrixAuthState.READY
+		val prepared = connector.prepareDirectChat("@bob:example.org")
+		org.junit.Assert.assertNotNull(prepared)
+		assertEquals("@bob:example.org", preparedUser)
+		assertEquals("!created:example.org", prepared!!.start())
 	}
 
 	@Test
@@ -136,7 +179,7 @@ class MatrixRoomConnectorTest {
 	fun `topics follow selected room and disappear without authorization`() {
 		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
 		val rooms = listOf(
-			MatrixRoomSnapshot("!a", "Alpha", topic = "Purpose"),
+			MatrixRoomSnapshot("!a", "Alpha", topic = "Purpose", canonicalAlias = "#alpha:example.org"),
 			MatrixRoomSnapshot("!b", "Beta", topic = ""),
 			MatrixRoomSnapshot("!c", "Gamma"),
 		)
@@ -146,6 +189,12 @@ class MatrixRoomConnectorTest {
 			authSession = auth,
 		)
 		for (room in rooms) {
+			assertEquals(
+				room.canonicalAlias,
+				connector.getRecentThreads(10).first {
+					it.threadId == room.roomId
+				}.canonicalAlias,
+			)
 			assertEquals(room.topic, connector.getThreadTopic(room.roomId))
 			assertEquals(
 				room.topic,
@@ -157,6 +206,78 @@ class MatrixRoomConnectorTest {
 		assertNull(connector.getThreadTopic("!missing"))
 		auth.state = MatrixAuthState.CREDENTIAL_ENTRY
 		assertNull(connector.getThreadTopic("!a"))
+	}
+
+	@Test
+	fun `canonical alias lookup and invited snapshot respect authorization`() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
+		val requested = mutableListOf<String>()
+		val invited =
+			MatrixRoomSnapshot("!invite", "Invite", isInvited = true, canonicalAlias = "#invite:example.org")
+		val rooms = object : MatrixRoomSnapshotClient {
+			override fun getJoinedRooms(limit: Int) = emptyList<MatrixRoomSnapshot>()
+			override fun getInvitedRooms(limit: Int) = listOf(invited)
+			override fun getRoomCanonicalAlias(roomId: String): String? {
+				requested.add(roomId)
+				return if (roomId == invited.roomId) invited.canonicalAlias else null
+			}
+		}
+		val connector = connector(roomSnapshotClient = rooms, authSession = auth)
+		assertEquals(invited.canonicalAlias, connector.getRecentThreads(10).single().canonicalAlias)
+		assertEquals(invited.canonicalAlias, connector.getThreadCanonicalAlias("!invite"))
+		assertNull(connector.getThreadCanonicalAlias("!missing"))
+		auth.state = MatrixAuthState.CREDENTIAL_ENTRY
+		assertNull(connector.getThreadCanonicalAlias("!invite"))
+		assertEquals(listOf("!invite", "!missing"), requested)
+	}
+
+	@Test
+	fun `encryption flag follows room snapshots and disappears without authorization`() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
+		val joined = listOf(
+			MatrixRoomSnapshot("!a", "Alpha", isEncrypted = true),
+			MatrixRoomSnapshot("!b", "Beta", isEncrypted = false),
+			MatrixRoomSnapshot("!c", "Gamma"),
+		)
+		val invited = listOf(MatrixRoomSnapshot("!d", "Delta", isInvited = true, isEncrypted = true))
+		val connector = connector(
+			roomSnapshotClient = FakeRoomSnapshotClient(joined, invited),
+			messageSnapshotClient = FakeMessageSnapshotClient(emptyList()),
+			authSession = auth,
+		)
+		val threads = connector.getRecentThreads(10)
+		for (room in joined + invited) {
+			assertEquals(room.isEncrypted, threads.first { it.threadId == room.roomId }.isEncrypted)
+			assertEquals(room.isEncrypted, connector.getThreadEncryption(room.roomId))
+		}
+		assertNull(connector.getThreadEncryption("!missing"))
+		auth.state = MatrixAuthState.CREDENTIAL_ENTRY
+		assertNull(connector.getThreadEncryption("!a"))
+	}
+
+	@Test
+	fun `member counts follow room snapshots and disappear without authorization`() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
+		val joined = listOf(
+			MatrixRoomSnapshot("!a", "Alpha", memberCount = 7),
+			MatrixRoomSnapshot("!b", "Beta", memberCount = 0),
+			MatrixRoomSnapshot("!c", "Gamma"),
+		)
+		val invited = listOf(MatrixRoomSnapshot("!d", "Delta", isInvited = true, memberCount = 4))
+		val connector = connector(
+			roomSnapshotClient = FakeRoomSnapshotClient(joined, invited),
+			authSession = auth,
+		)
+		val threads = connector.getRecentThreads(10)
+		for (room in joined + invited) {
+			assertEquals(room.memberCount, threads.first { it.threadId == room.roomId }.memberCount)
+			assertEquals(room.memberCount, connector.getThreadMemberCount(room.roomId))
+		}
+		assertNull(connector.getThreadMemberCount("!missing"))
+		auth.expireSession()
+		assertNull(connector.getThreadMemberCount("!a"))
+		auth.state = MatrixAuthState.CREDENTIAL_ENTRY
+		assertNull(connector.getThreadMemberCount("!a"))
 	}
 
 	@Test
@@ -278,6 +399,59 @@ class MatrixRoomConnectorTest {
 	}
 
 	@Test
+	fun `audio hint reaches inbox threads while generic files stay generic`() {
+		val snapshot = MatrixMessageSnapshot(
+			eventId = "\$file:example.org",
+			senderId = "@alice:example.org",
+			bodyText = "file",
+			originServerTimestampSeconds = 42L,
+			isOutgoing = false,
+			type = ConnectorMessageType.FILE,
+			isAudio = true,
+		)
+		fun thread(message: MatrixMessageSnapshot) = connector(
+			roomSnapshotClient = FakeRoomSnapshotClient(
+				listOf(MatrixRoomSnapshot("!a:example.org", "Alpha")),
+			),
+			messageSnapshotClient = FakeMessageSnapshotClient(listOf(message)),
+			authSession = FakeMatrixAuthSession(MatrixAuthState.READY),
+		).getRecentThreads(10).single()
+
+		assertEquals(
+			org.briarproject.briar.api.connector.ConnectorMediaKind.AUDIO,
+			thread(snapshot).latestMediaKind,
+		)
+		assertEquals(null, thread(snapshot.copy(isAudio = false)).latestMediaKind)
+	}
+
+	@Test
+	fun `older page maps messages and distinguishes failure and session expiry`() {
+		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
+		val snapshot = MatrixMessageSnapshot("\$old", "@alice", "older", 42L, false)
+		val client = FakeMessageSnapshotClient(emptyList())
+		val connector = connector(messageSnapshotClient = client, authSession = auth)
+		client.olderPage = MatrixOlderMessagePage(listOf(snapshot), true)
+
+		val result = connector.loadOlderMessages("!room", "\$anchor", 5) as
+			org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult.Success
+		assertEquals(true, result.reachedStart)
+		assertEquals("\$old", result.messages.single().messageId)
+		assertEquals("!room", client.lastRequestedRoomId)
+		assertEquals(5, client.lastRequestedLimit)
+
+		client.olderPage = null
+		assertEquals(
+			org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult.LoadFailed,
+			connector.loadOlderMessages("!room", "\$anchor", 5),
+		)
+		auth.expireSession()
+		assertEquals(
+			org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult.SessionExpired,
+			connector.loadOlderMessages("!room", "\$anchor", 5),
+		)
+	}
+
+	@Test
 	fun `Matrix image snapshots use shared photo placeholders in inbox and conversation`() {
 		val snapshot = MatrixMessageSnapshot(
 			eventId = "\$image:example.org",
@@ -286,6 +460,7 @@ class MatrixRoomConnectorTest {
 			originServerTimestampSeconds = 42L,
 			isOutgoing = false,
 			type = ConnectorMessageType.PHOTO,
+			isHighlighted = true,
 		)
 		val connector = connector(
 			roomSnapshotClient = FakeRoomSnapshotClient(
@@ -301,6 +476,125 @@ class MatrixRoomConnectorTest {
 
 		assertEquals(ConnectorMessageType.PHOTO, thread.latestMessageType)
 		assertEquals(ConnectorMessageType.PHOTO, message.type)
+		assertTrue(message.isHighlighted)
+	}
+
+	@Test
+	fun `getRecentMessageReadResult maps sender display name, ID fallback, and outgoing null`() {
+		val incomingWithName = MatrixMessageSnapshot(
+			eventId = "\$1:example.org",
+			senderId = "@alice:example.org",
+			bodyText = "msg1",
+			originServerTimestampSeconds = 10L,
+			isOutgoing = false,
+			senderDisplayName = "Alice Wonderland",
+		)
+		val incomingWithoutName = MatrixMessageSnapshot(
+			eventId = "\$2:example.org",
+			senderId = "@bob:example.org",
+			bodyText = "msg2",
+			originServerTimestampSeconds = 20L,
+			isOutgoing = false,
+			senderDisplayName = null,
+		)
+		val incomingWithBlankName = MatrixMessageSnapshot(
+			eventId = "\$3:example.org",
+			senderId = "@charlie:example.org",
+			bodyText = "msg3",
+			originServerTimestampSeconds = 30L,
+			isOutgoing = false,
+			senderDisplayName = "   ",
+		)
+		val outgoingWithName = MatrixMessageSnapshot(
+			eventId = "\$4:example.org",
+			senderId = "@self:example.org",
+			bodyText = "msg4",
+			originServerTimestampSeconds = 40L,
+			isOutgoing = true,
+			senderDisplayName = "My Display Name",
+		)
+		val outgoingWithoutName = MatrixMessageSnapshot(
+			eventId = "\$5:example.org",
+			senderId = "@self:example.org",
+			bodyText = "msg5",
+			originServerTimestampSeconds = 50L,
+			isOutgoing = true,
+			senderDisplayName = null,
+		)
+
+		val connector = connector(
+			messageSnapshotClient = FakeMessageSnapshotClient(
+				listOf(
+					incomingWithName,
+					incomingWithoutName,
+					incomingWithBlankName,
+					outgoingWithName,
+					outgoingWithoutName,
+				),
+			),
+			authSession = FakeMatrixAuthSession(MatrixAuthState.READY),
+		)
+
+		val result = connector.getRecentMessageReadResult("!room:example.org", 10) as Success
+		val messages = result.messages
+		assertEquals(5, messages.size)
+
+		// 1. Display name used when present
+		assertEquals("Alice Wonderland", messages[0].sender)
+		assertEquals("Alice Wonderland", messages[0].senderLabel)
+
+		// 2. Sender ID fallback when display name is null
+		assertEquals("@bob:example.org", messages[1].sender)
+		assertEquals("@bob:example.org", messages[1].senderLabel)
+
+		// 3. Sender ID fallback when display name is blank
+		assertEquals("@charlie:example.org", messages[2].sender)
+		assertEquals("@charlie:example.org", messages[2].senderLabel)
+
+		// 4. Outgoing messages always have null sender even if display name is set
+		assertNull(messages[3].sender)
+		assertNull(messages[3].senderLabel)
+
+		// 5. Outgoing messages have null sender when display name is null
+		assertNull(messages[4].sender)
+		assertNull(messages[4].senderLabel)
+	}
+
+	@Test
+	fun `getRecentMessageReadResult passes isEmote and preserves sender for emote`() {
+		val incomingEmote = MatrixMessageSnapshot(
+			eventId = "\$1:example.org",
+			senderId = "@alice:example.org",
+			bodyText = "waves",
+			originServerTimestampSeconds = 10L,
+			isOutgoing = false,
+			senderDisplayName = "Alice",
+			isEmote = true,
+		)
+		val outgoingEmote = MatrixMessageSnapshot(
+			eventId = "\$2:example.org",
+			senderId = "@self:example.org",
+			bodyText = "smiles",
+			originServerTimestampSeconds = 20L,
+			isOutgoing = true,
+			senderDisplayName = "Self",
+			isEmote = true,
+		)
+
+		val connector = connector(
+			messageSnapshotClient = FakeMessageSnapshotClient(listOf(incomingEmote, outgoingEmote)),
+			authSession = FakeMatrixAuthSession(MatrixAuthState.READY),
+		)
+
+		val result = connector.getRecentMessageReadResult("!room:example.org", 10) as Success
+		val messages = result.messages
+		assertEquals(2, messages.size)
+
+		assertTrue(messages[0].isEmote)
+		assertEquals("Alice", messages[0].sender)
+
+		assertTrue(messages[1].isEmote)
+		assertEquals("Self", messages[1].sender)
 	}
 
 	@Test
@@ -899,6 +1193,12 @@ class MatrixRoomConnectorTest {
 		override fun getRoomTopic(roomId: String): String? =
 			(snapshots + invitedSnapshots).firstOrNull { it.roomId == roomId }?.topic
 
+		override fun getRoomEncryption(roomId: String): Boolean? =
+			(snapshots + invitedSnapshots).firstOrNull { it.roomId == roomId }?.isEncrypted
+
+		override fun getRoomMemberCount(roomId: String): Int? =
+			(snapshots + invitedSnapshots).firstOrNull { it.roomId == roomId }?.memberCount
+
 		var lastRequestedLimit: Int? = null
 			private set
 		var lastRequestedInvitedLimit: Int? = null
@@ -926,6 +1226,17 @@ class MatrixRoomConnectorTest {
 		var lastRequestedAttachment: ConnectorAttachmentMetadata? = null
 			private set
 		var thumbnailToReturn: ByteArray? = null
+		var olderPage: MatrixOlderMessagePage? = null
+
+		override fun loadOlderMessages(
+			roomId: String,
+			beforeMessageId: String,
+			limit: Int,
+		): MatrixOlderMessagePage? {
+			lastRequestedRoomId = roomId
+			lastRequestedLimit = limit
+			return olderPage
+		}
 
 		override fun getRecentMessages(roomId: String, limit: Int): List<MatrixMessageSnapshot>? {
 			lastRequestedRoomId = roomId

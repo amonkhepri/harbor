@@ -66,6 +66,7 @@ class InboxThreadAdapter(private val listener: OnInboxThreadClickListener) :
 					i1.title == t2.title &&
 					i1.isLastMessageOutgoing == t2.isLastMessageOutgoing &&
 					i1.previewType == t2.previewType &&
+					i1.previewMediaKind == t2.previewMediaKind &&
 					i1.previewText == t2.previewText &&
 					i1.unreadCount == t2.unreadCount &&
 					i1.isMarkedUnread == t2.isMarkedUnread &&

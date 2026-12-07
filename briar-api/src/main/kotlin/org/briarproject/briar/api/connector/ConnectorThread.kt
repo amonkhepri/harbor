@@ -14,4 +14,13 @@ data class ConnectorThread(
 	val isInvited: Boolean = false,
 	/** True for a direct chat, false for a group room, null when unknown. */
 	val isDirect: Boolean? = null,
+	/** True for an end-to-end encrypted room, false for a plain one, null when unknown. */
+	val isEncrypted: Boolean? = null,
+	val memberCount: Int? = null,
+	val canonicalAlias: String? = null,
+	val latestMediaKind: ConnectorMediaKind? = null,
 )
+
+enum class ConnectorMediaKind {
+	AUDIO,
+}

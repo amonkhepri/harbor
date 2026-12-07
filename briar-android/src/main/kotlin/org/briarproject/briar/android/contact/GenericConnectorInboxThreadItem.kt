@@ -1,5 +1,6 @@
 package org.briarproject.briar.android.contact
 
+import org.briarproject.briar.api.connector.ConnectorMediaKind
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorThread
@@ -22,6 +23,7 @@ data class GenericConnectorInboxThreadItem(
 	override val isMarkedUnread: Boolean? = null,
 	override val isInvited: Boolean = false,
 	override val isDirect: Boolean? = null,
+	override val previewMediaKind: ConnectorMediaKind? = null,
 ) : ConnectorInboxThreadItem {
 
 	constructor(thread: ConnectorThread) : this(
@@ -36,6 +38,7 @@ data class GenericConnectorInboxThreadItem(
 		thread.isMarkedUnread,
 		thread.isInvited,
 		thread.isDirect,
+		thread.latestMediaKind,
 	)
 }
 

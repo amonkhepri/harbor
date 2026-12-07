@@ -18,6 +18,11 @@
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
 			android:visibility="gone" />
+		<TextView
+			android:id="@+id/matrixConnectedHomeserver"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:visibility="gone" />
 		<EditText
 			android:id="@+id/matrixHomeserver"
 			android:layout_width="match_parent"
@@ -65,6 +70,12 @@
 			android:id="@+id/matrixDeviceTrust"
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
+			android:visibility="gone" />
+		<TextView
+			android:id="@+id/matrixRecoveryUnavailable"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_recovery_unavailable"
 			android:visibility="gone" />
 		<Button
 			android:id="@+id/matrixVerifyDevice"

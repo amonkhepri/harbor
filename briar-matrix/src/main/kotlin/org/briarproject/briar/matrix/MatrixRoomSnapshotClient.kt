@@ -7,11 +7,19 @@ package org.briarproject.briar.matrix
  * so a room-listing regression can't block login/restore/logout.
  */
 interface MatrixRoomSnapshotClient {
+	fun prepareRoomMembers(
+		roomId: String,
+	): org.briarproject.briar.api.connector.ConnectorRoomMembers.PreparedMembers? = null
+
 	fun prepareRoomNotifications(
 		roomId: String,
 	): org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications? = null
 
 	fun prepareJoinRoom(identifier: String): (() -> Boolean)? = null
+
+	fun prepareDirectChat(
+		userId: String,
+	): org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat? = null
 
 	fun prepareAcceptInvitation(
 		roomId: String,
@@ -35,8 +43,20 @@ interface MatrixRoomSnapshotClient {
 	 */
 	fun getInvitedRooms(limit: Int): List<MatrixRoomSnapshot> = emptyList()
 
+	/** Reads only the requested room's unread count. */
+	fun getRoomUnreadCount(roomId: String): Int? = null
+
 	/** Reads only the requested room's topic; null if unavailable or no session is retained. */
 	fun getRoomTopic(roomId: String): String? = null
+
+	/** Canonical public alias for the requested room, when available. */
+	fun getRoomCanonicalAlias(roomId: String): String? = null
+
+	/** Joined member count for a group room, or null when unavailable. */
+	fun getRoomMemberCount(roomId: String): Int? = null
+
+	/** Reads only the requested room's encryption flag; null if unknown or no session is retained. */
+	fun getRoomEncryption(roomId: String): Boolean? = null
 }
 
 data class MatrixRoomSnapshot(
@@ -47,4 +67,7 @@ data class MatrixRoomSnapshot(
 	val topic: String? = null,
 	val isInvited: Boolean = false,
 	val isDirect: Boolean? = null,
+	val isEncrypted: Boolean? = null,
+	val memberCount: Int? = null,
+	val canonicalAlias: String? = null,
 )

@@ -14,6 +14,8 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.matrix.rustcomponents.sdk.ClientException
+import org.matrix.rustcomponents.sdk.ErrorKind
 import org.matrix.rustcomponents.sdk.FakeMatrixSdkState
 
 class MatrixAuthSessionImplTest {
@@ -45,6 +47,25 @@ class MatrixAuthSessionImplTest {
 		assertNull(session.getSnapshot().userId)
 		assertEquals(1, FakeMatrixSdkState.logoutCallCount)
 		assertEquals(2, FakeMatrixSdkState.clientCloseCount)
+	}
+
+	@Test
+	fun `rate limited login exposes delay and keeps credentials step`() {
+		val client = newSessionClient()
+		val session = MatrixAuthSessionImpl(client, client)
+		session.start()
+		session.submitHomeserver("matrix.invalid")
+		FakeMatrixSdkState.loginException = ClientException.MatrixApi(
+			ErrorKind.LimitExceeded(2000uL),
+			"M_LIMIT_EXCEEDED",
+			"private",
+			"private",
+		)
+		session.submitCredentials("alice", "password")
+		val snapshot = session.getSnapshot()
+		assertEquals(RecoverableErrorDetail.RATE_LIMITED, snapshot.errorDetail)
+		assertEquals(2000L, snapshot.retryAfterMs)
+		assertEquals("https://matrix.example.org", snapshot.homeserverUrl)
 	}
 
 	@Test

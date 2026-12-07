@@ -8,6 +8,7 @@ import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetai
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,7 +21,9 @@ import org.matrix.rustcomponents.sdk.FileMessageContent
 import org.matrix.rustcomponents.sdk.ImageInfo
 import org.matrix.rustcomponents.sdk.ImageMessageContent
 import org.matrix.rustcomponents.sdk.MediaSource
+import org.matrix.rustcomponents.sdk.Mentions
 import org.matrix.rustcomponents.sdk.MessageType
+import org.matrix.rustcomponents.sdk.ProfileDetails
 import org.matrix.rustcomponents.sdk.Reaction
 import org.matrix.rustcomponents.sdk.ReactionSenderData
 import org.matrix.rustcomponents.sdk.Receipt
@@ -33,6 +36,33 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 	@After
 	fun tearDown() {
 		FakeMatrixSdkState.reset()
+	}
+
+	@Test
+	fun `structured mentions identify only the signed-in user`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val mentions = listOf(
+			Mentions(listOf("@alice:matrix.example.org")),
+			Mentions(listOf("@other:example.org")),
+			null,
+		)
+		val events = mentions.mapIndexed { index, mention ->
+			TimelineItem(
+				FakeTimelineEventSpec(
+					EventOrTransactionId.EventId("\$event$index"),
+					"@bob:example.org",
+					"hello",
+					(index + 1).toULong(),
+					mentions = mention,
+				),
+			)
+		}
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(TimelineDiff.Reset(events))
+		assertEquals(
+			listOf(true, false, false),
+			client.getRecentMessages("!room:example.org", 10)!!.map { it.isHighlighted },
+		)
 	}
 
 	@Test
@@ -307,6 +337,118 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 	}
 
 	@Test
+	fun `getRecentMessages maps video metadata and duration`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val info = org.matrix.rustcomponents.sdk.VideoInfo(
+			java.time.Duration.ofMillis(42_000),
+			"video/mp4",
+			5000uL,
+		)
+		val content = org.matrix.rustcomponents.sdk.VideoMessageContent("clip.mp4", info)
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent(
+						"\$video:example.org",
+						"clip",
+						2_000uL,
+						messageType = MessageType.Video(content),
+					),
+				),
+			),
+		)
+		val message = client.getRecentMessages("!room:example.org", 1)?.single()
+		assertEquals(ConnectorMessageType.FILE, message?.type)
+		assertEquals(false, message?.isAudio)
+		assertEquals("video/mp4", message?.attachment?.mimeType)
+		assertEquals("clip.mp4", message?.attachment?.fileName)
+		assertEquals(42_000L, message?.attachment?.durationMillis)
+	}
+
+	@Test
+	fun `getRecentMessages maps audio duration`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val info = org.matrix.rustcomponents.sdk.AudioInfo(
+			java.time.Duration.ofMillis(42_000),
+			"audio/ogg",
+			5000uL,
+		)
+		val content = org.matrix.rustcomponents.sdk.AudioMessageContent("voice.ogg", info)
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent(
+						"\$audio:example.org",
+						"voice",
+						2_000uL,
+						messageType = MessageType.Audio(content),
+					),
+				),
+			),
+		)
+		val message = client.getRecentMessages("!room:example.org", 1)?.single()
+		assertEquals(ConnectorMessageType.FILE, message?.type)
+		assertEquals(true, message?.attachment?.isAudio)
+		assertEquals(true, message?.isAudio)
+		assertEquals(42_000L, message?.attachment?.durationMillis)
+	}
+
+	@Test
+	fun `getRecentMessages falls back to voice note audio details and avoids java-time reference`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val voiceContent = org.matrix.rustcomponents.sdk.AudioMessageContent(
+			filename = "voice-note.ogg",
+			info = null,
+			audio = org.matrix.rustcomponents.sdk.UnstableAudioDetailsContent(
+				java.time.Duration.ofMillis(17_500),
+			),
+		)
+		val overflowContent = org.matrix.rustcomponents.sdk.AudioMessageContent(
+			filename = "overflow.ogg",
+			info = org.matrix.rustcomponents.sdk.AudioInfo(
+				java.time.Duration.ofSeconds(Long.MAX_VALUE),
+				"audio/ogg",
+				null,
+			),
+		)
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent(
+						"\$voice:example.org",
+						"voice",
+						2_000uL,
+						messageType = MessageType.Audio(voiceContent),
+					),
+					remoteEvent(
+						"\$overflow:example.org",
+						"overflow",
+						3_000uL,
+						messageType = MessageType.Audio(overflowContent),
+					),
+				),
+			),
+		)
+		val messages = client.getRecentMessages("!room:example.org", 2).orEmpty()
+		assertEquals(2, messages.size)
+		assertEquals(true, messages[0].attachment?.isAudio)
+		assertEquals(17_500L, messages[0].attachment?.durationMillis)
+		assertEquals(true, messages[1].attachment?.isAudio)
+		assertNull(messages[1].attachment?.durationMillis)
+
+		val classBytes = ReflectiveMatrixHomeserverDiscoveryClient::class.java
+			.getResourceAsStream("ReflectiveMatrixHomeserverDiscoveryClient.class")!!
+			.use { it.readBytes() }
+		assertFalse(
+			"must not reference java/time/Duration (Android API 26+) on minSdk 21",
+			String(classBytes, Charsets.ISO_8859_1).contains("java/time/Duration"),
+		)
+	}
+
+	@Test
 	fun `getRecentMessages maps Matrix image attachment metadata`() {
 		val client = loggedInClient()
 		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
@@ -408,7 +550,25 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		val result = client.getRecentMessages("!room:example.org", 2)
 
 		assertEquals(listOf(true, false), result?.map { it.isReply })
+		assertEquals("\$original:example.org", result?.first()?.replyReference?.eventId)
+		assertEquals("original", result?.first()?.replyReference?.preview)
+		assertEquals(null, result?.last()?.replyReference)
 		assertEquals(1, FakeMatrixSdkState.inReplyToDetailsDestroyCount)
+	}
+
+	@Test
+	fun `unavailable reply retains target without original text`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.replyUnavailable = true
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(remoteEvent("\$reply:example.org", "answer", 2_000uL, isReply = true)),
+			),
+		)
+		val reference = client.getRecentMessages("!room:example.org", 1)?.single()?.replyReference
+		assertEquals("\$original:example.org", reference?.eventId)
+		assertEquals(null, reference?.preview)
 	}
 
 	@Test
@@ -556,6 +716,8 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 			List(4) { ConnectorMessageType.TEXT },
 			result?.map { it.type },
 		)
+		assertEquals(listOf(false, true, false, false), result?.map { it.isNotice })
+		assertEquals(listOf(false, false, true, false), result?.map { it.isEmote })
 	}
 
 	@Test
@@ -683,6 +845,142 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		assertEquals(3, FakeMatrixSdkState.timelineItemCloseCount)
 		assertEquals(3, FakeMatrixSdkState.eventTimelineItemDestroyCount)
 		assertEquals(3, FakeMatrixSdkState.messageContentDestroyCount)
+	}
+
+	@Test
+	fun `older page reports messages and end of history from one request`() {
+		for (reachedStart in listOf(false, true)) {
+			FakeMatrixSdkState.reset()
+			val client = loggedInClient()
+			FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+			FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+				TimelineDiff.Reset(listOf(remoteEvent("\$new:example.org", "new", 2_000uL))),
+			)
+			FakeMatrixSdkState.timelineDiffsAfterPagination = listOf(
+				TimelineDiff.Reset(
+					listOf(
+						remoteEvent("\$old:example.org", "old", 1_000uL),
+						remoteEvent("\$new:example.org", "new", 2_000uL),
+					),
+				),
+			)
+			FakeMatrixSdkState.paginationHitTimelineStart = reachedStart
+
+			val page = client.loadOlderMessages("!room:example.org", "\$new:example.org", 10)!!
+
+			assertEquals(listOf("\$old:example.org"), page.messages.map { it.eventId })
+			assertEquals(reachedStart, page.reachedStart)
+			assertEquals(1, FakeMatrixSdkState.paginationCallCount)
+			assertEquals(listOf(10), FakeMatrixSdkState.paginationRequestedEventCounts)
+			assertEquals(2, FakeMatrixSdkState.taskCloseCount)
+			assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
+			assertEquals(1, FakeMatrixSdkState.roomCloseCount)
+		}
+	}
+
+	@Test
+	fun `older page includes cached history before anchor and excludes live tail`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent("\$cached:example.org", "cached", 2_000uL),
+					remoteEvent("\$anchor:example.org", "anchor", 3_000uL),
+				),
+			),
+		)
+		FakeMatrixSdkState.timelineDiffsAfterPagination = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent("\$old:example.org", "old", 1_000uL),
+					remoteEvent("\$cached:example.org", "cached", 2_000uL),
+					remoteEvent("\$anchor:example.org", "anchor", 3_000uL),
+					remoteEvent("\$live:example.org", "live", 4_000uL),
+				),
+			),
+		)
+		FakeMatrixSdkState.paginationHitTimelineStart = true
+
+		val page = client.loadOlderMessages("!room:example.org", "\$anchor:example.org", 1)!!
+
+		assertEquals(listOf("\$cached:example.org"), page.messages.map { it.eventId })
+		assertEquals(false, page.reachedStart)
+		assertEquals(1, FakeMatrixSdkState.paginationCallCount)
+	}
+
+	@Test
+	fun `older page recovers anchor from a shrunk timeline`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val newest = remoteEvent("\$new", "new", 4_000uL)
+		val anchor = remoteEvent("\$anchor", "anchor", 3_000uL)
+		val old = remoteEvent("\$old", "old", 2_000uL)
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(TimelineDiff.Reset(listOf(newest)))
+		FakeMatrixSdkState.timelinePaginationSnapshots.addAll(
+			listOf(
+				listOf(TimelineDiff.Reset(listOf(newest))),
+				listOf(TimelineDiff.Reset(listOf(anchor, newest))),
+				listOf(TimelineDiff.Reset(listOf(old, anchor, newest))),
+			),
+		)
+
+		val page = client.loadOlderMessages("!room:example.org", "\$anchor", 1)!!
+
+		assertEquals(listOf("\$old"), page.messages.map { it.eventId })
+		assertEquals(false, page.reachedStart)
+		assertEquals(3, FakeMatrixSdkState.paginationCallCount)
+		assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
+		assertEquals(1, FakeMatrixSdkState.roomCloseCount)
+	}
+
+	@Test
+	fun `older page stops at timeline start when anchor is missing`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.paginationHitTimelineStart = true
+
+		assertEquals(null, client.loadOlderMessages("!room:example.org", "\$missing", 10))
+		assertEquals(1, FakeMatrixSdkState.paginationCallCount)
+		assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
+	}
+
+	@Test
+	fun `older page fails when anchor is absent`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(listOf(remoteEvent("\$new:example.org", "new", 2_000uL))),
+		)
+
+		assertEquals(null, client.loadOlderMessages("!room:example.org", "\$missing", 10))
+		assertEquals(10, FakeMatrixSdkState.paginationCallCount)
+		assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
+		assertEquals(1, FakeMatrixSdkState.roomCloseCount)
+	}
+
+	@Test
+	fun `older page failure does not return the initial snapshot and expires unauthorized session`() {
+		for (unauthorized in listOf(false, true)) {
+			FakeMatrixSdkState.reset()
+			val client = loggedInClient()
+			var expired = false
+			client.setOnSessionExpiredListener { expired = true }
+			FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+			FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+				TimelineDiff.Reset(listOf(remoteEvent("\$new:example.org", "new", 2_000uL))),
+			)
+			FakeMatrixSdkState.paginationFailureToThrow = IllegalStateException(
+				if (unauthorized) "M_UNKNOWN_TOKEN" else "failed",
+			)
+
+			assertEquals(null, client.loadOlderMessages("!room:example.org", "\$new:example.org", 10))
+			assertEquals(unauthorized, expired)
+			assertEquals(1, FakeMatrixSdkState.paginationCallCount)
+			assertEquals(1, FakeMatrixSdkState.taskCloseCount)
+			assertEquals(1, FakeMatrixSdkState.timelineCloseCount)
+			assertEquals(1, FakeMatrixSdkState.roomCloseCount)
+		}
 	}
 
 	@Test
@@ -1358,6 +1656,7 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		isReply: Boolean = false,
 		reactions: List<Reaction> = emptyList(),
 		readReceipts: Map<String, Receipt> = emptyMap(),
+		senderProfile: ProfileDetails? = null,
 	): TimelineItem = TimelineItem(
 		FakeTimelineEventSpec(
 			EventOrTransactionId.EventId(eventId),
@@ -1370,8 +1669,141 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 			isReply,
 			reactions,
 			readReceipts = readReceipts,
+			senderProfile = senderProfile,
 		),
 	)
+
+	@Test
+	fun `getRecentMessages maps sender profile display name to snapshot and handles blanks`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent(
+						"\$e1:example.org",
+						"with display name",
+						1_000uL,
+						senderProfile = ProfileDetails.Ready(displayName = "Alice In Wonderland"),
+					),
+					remoteEvent(
+						"\$e2:example.org",
+						"null display name",
+						2_000uL,
+						senderProfile = ProfileDetails.Ready(displayName = null),
+					),
+					remoteEvent(
+						"\$e3:example.org",
+						"blank display name",
+						3_000uL,
+						senderProfile = ProfileDetails.Ready(displayName = "   "),
+					),
+					remoteEvent(
+						"\$e4:example.org",
+						"pending profile",
+						4_000uL,
+						senderProfile = ProfileDetails.Pending,
+					),
+				),
+			),
+		)
+
+		val messages = client.getRecentMessages("!room:example.org", 4)!!
+		assertEquals(4, messages.size)
+		assertEquals("Alice In Wonderland", messages[0].senderDisplayName)
+		assertNull(messages[1].senderDisplayName)
+		assertNull(messages[2].senderDisplayName)
+		assertNull(messages[3].senderDisplayName)
+	}
+
+	@Test
+	fun `getRecentMessages maps Emote to text with isEmote true and distinguishes Text and Notice`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					remoteEvent(
+						"\$text:example.org",
+						"plain text",
+						1_000uL,
+						messageType = MessageType.Text(),
+						senderProfile = ProfileDetails.Ready("Alice"),
+					),
+					remoteEvent(
+						"\$notice:example.org",
+						"system notice",
+						2_000uL,
+						messageType = MessageType.Notice,
+						senderProfile = ProfileDetails.Ready("Bot"),
+					),
+					remoteEvent(
+						"\$emote:example.org",
+						"waves happily",
+						3_000uL,
+						messageType = MessageType.Emote,
+						senderProfile = ProfileDetails.Ready("Charlie"),
+					),
+				),
+			),
+		)
+
+		val messages = client.getRecentMessages("!room:example.org", 3)!!
+		assertEquals(3, messages.size)
+
+		assertEquals("\$text:example.org", messages[0].eventId)
+		assertEquals(ConnectorMessageType.TEXT, messages[0].type)
+		assertEquals("plain text", messages[0].bodyText)
+		assertEquals(false, messages[0].isEmote)
+		assertEquals(false, messages[0].isAction)
+		assertEquals("Alice", messages[0].senderDisplayName)
+
+		assertEquals("\$notice:example.org", messages[1].eventId)
+		assertEquals(ConnectorMessageType.TEXT, messages[1].type)
+		assertEquals("system notice", messages[1].bodyText)
+		assertEquals(false, messages[1].isEmote)
+		assertEquals(false, messages[1].isAction)
+		assertEquals("Bot", messages[1].senderDisplayName)
+
+		assertEquals("\$emote:example.org", messages[2].eventId)
+		assertEquals(ConnectorMessageType.TEXT, messages[2].type)
+		assertEquals("waves happily", messages[2].bodyText)
+		assertEquals(true, messages[2].isEmote)
+		assertEquals(true, messages[2].isAction)
+		assertEquals("Charlie", messages[2].senderDisplayName)
+	}
+
+	@Test
+	fun `deduplication preserves isEmote for emotes and clears on redaction`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		val emoteEvent = remoteEvent(
+			"\$e1:example.org",
+			"waves",
+			1_000uL,
+			messageType = MessageType.Emote,
+			senderProfile = ProfileDetails.Ready("Alice"),
+		)
+		val redactedEvent = TimelineItem(
+			FakeTimelineEventSpec(
+				EventOrTransactionId.EventId("\$e1:example.org"),
+				"@alice:example.org",
+				null,
+				1_000uL,
+				redacted = true,
+			),
+		)
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(listOf(emoteEvent)),
+			TimelineDiff.Append(listOf(redactedEvent)),
+		)
+
+		val messages = client.getRecentMessages("!room:example.org", 1)!!
+		assertEquals(1, messages.size)
+		assertEquals(ConnectorMessageType.DELETED, messages[0].type)
+		assertEquals(false, messages[0].isEmote)
+		assertEquals("Alice", messages[0].senderDisplayName)
+	}
 
 	private fun awaitCondition(timeoutMs: Long, condition: () -> Boolean) {
 		val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)

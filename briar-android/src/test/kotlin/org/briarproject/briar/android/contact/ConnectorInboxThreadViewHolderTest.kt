@@ -1,11 +1,11 @@
 package org.briarproject.briar.android.contact
 
 import android.app.Application
-import android.graphics.Color
 import android.view.LayoutInflater
 import android.widget.TextView
 import android.widget.ImageView
 import org.robolectric.Shadows.shadowOf
+import org.briarproject.briar.api.connector.ConnectorMediaKind
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import com.vanniktech.emoji.EmojiManager
@@ -187,6 +187,7 @@ class ConnectorInboxThreadViewHolderTest {
 	fun matrixGroupsAreDistinctAndRecyclingRestoresOtherIcons() {
 		val holder = createHolder()
 		val icon = holder.itemView.findViewById<ImageView>(R.id.connectorThreadIcon)
+		val initials = holder.itemView.findViewById<TextView>(R.id.connectorThreadInitials)
 		val group = ConnectorThread(
 			ConnectorSources.MATRIX,
 			"!room",
@@ -199,13 +200,10 @@ class ConnectorInboxThreadViewHolderTest {
 		)
 		for (direct in listOf(false, true, false, null)) {
 			holder.bind(GenericConnectorInboxThreadItem(group.copy(isDirect = direct))) { _, _ -> }
-			val expected = if (direct == false) R.drawable.ic_group else R.drawable.ic_link_menu
-			assertEquals(expected, shadowOf(icon.drawable).createdFromResId)
-			if (direct == false) {
-				assertEquals(Color.WHITE, icon.imageTintList!!.defaultColor)
-			} else {
-				assertNull(icon.imageTintList)
-			}
+			assertEquals("R", initials.text.toString())
+			assertEquals(android.view.View.VISIBLE, initials.visibility)
+			assertEquals(ConnectorAvatarBadgeHelper.color("Room"), icon.backgroundTintList!!.defaultColor)
+			assertNull(icon.drawable)
 			val description = if (direct == false) "Matrix group room" else "Matrix source"
 			assertEquals(description, icon.contentDescription.toString())
 		}
@@ -218,6 +216,49 @@ class ConnectorInboxThreadViewHolderTest {
 		assertEquals(R.drawable.ic_telegram, shadowOf(icon.drawable).createdFromResId)
 		assertEquals("Telegram source", icon.contentDescription.toString())
 		assertNull(icon.imageTintList)
+		assertNull(icon.backgroundTintList)
+		assertEquals(android.view.View.GONE, initials.visibility)
+		assertEquals("", initials.text.toString())
+	}
+
+	@Test
+	fun audioPreviewAndRecycledRowsRenderTheirOwnLabels() {
+		val holder = createHolder()
+		val preview = holder.itemView.findViewById<TextView>(R.id.connectorThreadPreview)
+		val audio = ConnectorThread(
+			ConnectorSources.MATRIX,
+			"!room",
+			"Room",
+			0,
+			"voice.ogg",
+			false,
+			ConnectorMessageType.FILE,
+			latestMediaKind = ConnectorMediaKind.AUDIO,
+		)
+		fun bind(thread: ConnectorThread) {
+			holder.bind(GenericConnectorInboxThreadItem(thread)) { _, _ -> }
+		}
+		bind(audio)
+		assertEquals("Audio", preview.text.toString())
+		bind(audio.copy(latestMediaKind = null))
+		assertEquals(
+			holder.itemView.context.getString(R.string.connector_message_file),
+			preview.text.toString(),
+		)
+		bind(
+			audio.copy(
+				source = ConnectorSources.TELEGRAM,
+				latestMediaKind = null,
+				latestMessageText = "hello",
+				latestMessageType = ConnectorMessageType.TEXT,
+			),
+		)
+		assertEquals("hello", preview.text.toString())
+		bind(audio.copy(isLatestMessageOutgoing = true))
+		assertEquals(
+			holder.itemView.context.getString(R.string.connector_thread_preview_outgoing, "Audio"),
+			preview.text.toString(),
+		)
 	}
 
 	private fun createHolder(): ConnectorInboxThreadViewHolder {

@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.app.Activity
 import android.app.Application
+import android.graphics.Typeface
 import android.os.Looper
 import android.text.Spannable
 import android.text.style.URLSpan
@@ -14,13 +15,16 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.FragmentActivity
+import androidx.recyclerview.widget.RecyclerView
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
 import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.FAILED
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.PENDING
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.SENT
 import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
@@ -38,10 +42,373 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
 class ConnectorConversationAdapterTest {
+
+	@Test
+	fun timestampTapShowsCurrentMatrixDateAndClearsOnReuse() {
+		val context = RuntimeEnvironment.getApplication()
+		val view = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val date = view.findViewById<TextView>(R.id.connectorMessageDate)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"event",
+			1_000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+		)
+		holder.bind(item)
+		assertTrue(date.performClick())
+		assertEquals(
+			ConnectorTimestampFormatter.format(item.dateMillis, context.resources.configuration.locale),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		val next = item.copy(dateMillis = 2_000L)
+		holder.bind(next)
+		assertTrue(date.performClick())
+		assertEquals(
+			ConnectorTimestampFormatter.format(next.dateMillis, context.resources.configuration.locale),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		holder.bind(item.copy(connectorSource = ConnectorSources.TELEGRAM))
+		assertFalse(date.isClickable)
+		holder.bind(item.copy(dateMillis = 0))
+		assertFalse(date.isClickable)
+		holder.bind(item)
+		holder.recycle()
+		assertFalse(date.isClickable)
+	}
+
+	@Test
+	fun noticeStylingAndLabelAreResetWhenRowIsReused() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val text = view.findViewById<TextView>(R.id.connectorMessageText)
+		val defaultColors = text.textColors
+		val message = ConnectorMessage(
+			ConnectorSources.MATRIX, "room", "event", 1, false, "hello", 1L,
+			ConnectorMessageType.TEXT, isNotice = true,
+		)
+		val item = ConnectorConversationMessageItem.from(message)
+		assertTrue(item.isNotice)
+		holder.bind(item)
+		assertEquals("Notice: hello", text.text.toString())
+		assertEquals(Typeface.ITALIC, text.typeface?.style)
+		val attrs = activity.obtainStyledAttributes(intArrayOf(android.R.attr.textColorSecondary))
+		val secondary = attrs.getColorStateList(0)
+		attrs.recycle()
+		assertEquals(secondary, text.textColors)
+		holder.bind(item.copy(connectorSource = ConnectorSources.TELEGRAM, isNotice = false))
+		assertEquals("hello", text.text.toString())
+		assertEquals(Typeface.NORMAL, text.typeface?.style ?: Typeface.NORMAL)
+		assertEquals(defaultColors, text.textColors)
+	}
+
+	@Test
+	fun mentionHighlightIsClearedWhenRowIsReused() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val text = view.findViewById<TextView>(R.id.connectorMessageText)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"event",
+			1000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+			isHighlighted = true,
+		)
+		holder.bind(item)
+		assertEquals("Mentioned you: hello", text.contentDescription.toString())
+		assertTrue(
+			(view.background as android.graphics.drawable.ColorDrawable).color !=
+				android.graphics.Color.TRANSPARENT,
+		)
+		holder.bind(item.copy(isOutgoing = true))
+		assertNull(text.contentDescription)
+		assertEquals(
+			android.graphics.Color.TRANSPARENT,
+			(view.background as android.graphics.drawable.ColorDrawable).color,
+		)
+	}
+
+	@Test
+	fun mentionMappingAndRebindingPreserveIncomingAndDeletedStates() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val text = view.findViewById<TextView>(R.id.connectorMessageText)
+		val message = ConnectorMessage(
+			source = ConnectorSources.MATRIX,
+			threadId = "room",
+			messageId = "event",
+			dateSeconds = 1000,
+			isOutgoing = false,
+			text = "hello",
+			sourceMessageOrder = 1L,
+			type = ConnectorMessageType.TEXT,
+			isHighlighted = true,
+		)
+		val item = ConnectorConversationMessageItem.from(message)
+		assertTrue(item.isHighlighted)
+		holder.bind(item)
+		assertEquals("Mentioned you: hello", text.contentDescription.toString())
+		holder.bind(item.copy(isHighlighted = false))
+		assertNull(text.contentDescription)
+		assertEquals(
+			android.graphics.Color.TRANSPARENT,
+			(view.background as android.graphics.drawable.ColorDrawable).color,
+		)
+		holder.bind(item)
+		holder.bind(item.copy(type = ConnectorMessageType.DELETED))
+		assertNull(text.contentDescription)
+		assertEquals(
+			android.graphics.Color.TRANSPARENT,
+			(view.background as android.graphics.drawable.ColorDrawable).color,
+		)
+	}
+
+	@Test
+	fun submitListNotifiesChangeWhenOnlyHighlightStateFlips() {
+		val adapter = ConnectorConversationAdapter()
+		val changedRanges = mutableListOf<Pair<Int, Int>>()
+		adapter.registerAdapterDataObserver(
+			object : RecyclerView.AdapterDataObserver() {
+				override fun onItemRangeChanged(positionStart: Int, itemCount: Int) {
+					changedRanges.add(positionStart to itemCount)
+				}
+			},
+		)
+		val base = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$event",
+			1_000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+			isHighlighted = false,
+		)
+		fun submitAndAwait(item: ConnectorConversationMessageItem) {
+			val committed = AtomicBoolean(false)
+			adapter.submitList(listOf(ConnectorConversationRow.Message(item))) {
+				committed.set(true)
+			}
+			val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+			while (!committed.get() && System.nanoTime() < deadline) {
+				shadowOf(Looper.getMainLooper()).idle()
+				if (!committed.get()) Thread.sleep(10)
+			}
+			assertTrue("submitList did not commit in time", committed.get())
+		}
+
+		submitAndAwait(base)
+		changedRanges.clear()
+
+		submitAndAwait(base.copy(isHighlighted = true))
+		assertEquals(listOf(0 to 1), changedRanges)
+		changedRanges.clear()
+
+		submitAndAwait(base.copy(isHighlighted = true))
+		assertTrue(changedRanges.isEmpty())
+
+		submitAndAwait(base.copy(isHighlighted = false))
+		assertEquals(listOf(0 to 1), changedRanges)
+		changedRanges.clear()
+
+		submitAndAwait(base.copy(sender = "Alice"))
+		assertEquals(listOf(0 to 1), changedRanges)
+		changedRanges.clear()
+		submitAndAwait(base.copy(sender = "Alice", isEmote = true))
+		assertEquals(listOf(0 to 1), changedRanges)
+	}
+
+	@Test
+	fun senderBindingRendersLabelForIncomingAndHidesWhenNullOrOutgoing() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val senderView = view.findViewById<TextView>(R.id.connectorMessageSender)
+
+		val incomingWithName = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$1",
+			1_000L,
+			false,
+			"incoming with name",
+			ConnectorMessageType.TEXT,
+			sender = "Alice",
+		)
+		holder.bind(incomingWithName)
+		assertEquals(View.VISIBLE, senderView.visibility)
+		assertEquals("Alice", senderView.text)
+
+		val incomingWithIdFallback = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$2",
+			2_000L,
+			false,
+			"incoming with fallback id",
+			ConnectorMessageType.TEXT,
+			sender = "@bob:example.org",
+		)
+		holder.bind(incomingWithIdFallback)
+		assertEquals(View.VISIBLE, senderView.visibility)
+		assertEquals("@bob:example.org", senderView.text)
+
+		val incomingNullSender = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$3",
+			3_000L,
+			false,
+			"incoming with null sender",
+			ConnectorMessageType.TEXT,
+			sender = null,
+		)
+		holder.bind(incomingNullSender)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+
+		val incomingBlankSender = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$3b",
+			3_500L,
+			false,
+			"incoming with blank sender",
+			ConnectorMessageType.TEXT,
+			sender = "   ",
+		)
+		holder.bind(incomingBlankSender)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+
+		val outgoingWithName = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$4",
+			4_000L,
+			true,
+			"outgoing row",
+			ConnectorMessageType.TEXT,
+			sender = "Alice",
+		)
+		holder.bind(outgoingWithName)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+
+		holder.bind(incomingWithName)
+		assertEquals(View.VISIBLE, senderView.visibility)
+		holder.recycle()
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+	}
+
+	@Test
+	fun emoteBindingRendersActorInActionLineWithItalicAndHidesSenderHeader() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val senderView = view.findViewById<TextView>(R.id.connectorMessageSender)
+		val textView = view.findViewById<TextView>(R.id.connectorMessageText)
+
+		// 1. Incoming emote with sender display name
+		val incomingEmoteWithName = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$1",
+			1_000L,
+			isOutgoing = false,
+			text = "waves",
+			type = ConnectorMessageType.TEXT,
+			sender = "Alice",
+			isEmote = true,
+		)
+		holder.bind(incomingEmoteWithName)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+		assertEquals("* Alice waves", textView.text.toString())
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+
+		// 2. Incoming emote with sender ID fallback
+		val incomingEmoteWithId = incomingEmoteWithName.copy(
+			connectorMessageId = "\$2",
+			sender = "@bob:example.org",
+			text = "smiles",
+		)
+		holder.bind(incomingEmoteWithId)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+		assertEquals("* @bob:example.org smiles", textView.text.toString())
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+
+		// 3. Incoming emote with null sender
+		val incomingEmoteNullSender = incomingEmoteWithName.copy(
+			connectorMessageId = "\$3",
+			sender = null,
+			text = "nods",
+		)
+		holder.bind(incomingEmoteNullSender)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+		assertEquals("* nods", textView.text.toString())
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+
+		// 4. Incoming emote with blank sender
+		val incomingEmoteBlankSender = incomingEmoteWithName.copy(
+			connectorMessageId = "\$3b",
+			sender = "   ",
+			text = "bows",
+		)
+		holder.bind(incomingEmoteBlankSender)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+		assertEquals("* bows", textView.text.toString())
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+
+		// 5. Outgoing emote
+		val outgoingEmote = incomingEmoteWithName.copy(
+			connectorMessageId = "\$4",
+			isOutgoing = true,
+			sender = "Alice",
+			text = "leaves",
+		)
+		holder.bind(outgoingEmote)
+		assertEquals(View.GONE, senderView.visibility)
+		assertEquals("", senderView.text)
+		assertEquals("* Alice leaves", textView.text.toString())
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+
+		// 6. Normal text message is NOT italic and retains sender header
+		val normalText = incomingEmoteWithName.copy(
+			connectorMessageId = "\$5",
+			isEmote = false,
+			text = "hello world",
+		)
+		holder.bind(normalText)
+		assertEquals(View.VISIBLE, senderView.visibility)
+		assertEquals("Alice", senderView.text)
+		assertEquals("hello world", textView.text.toString())
+		assertEquals(Typeface.NORMAL, textView.typeface?.style ?: Typeface.NORMAL)
+
+		// 7. Recycling resets typeface to normal
+		holder.bind(incomingEmoteWithName)
+		assertEquals(Typeface.ITALIC, textView.typeface?.style)
+		holder.recycle()
+		assertEquals(Typeface.NORMAL, textView.typeface?.style ?: Typeface.NORMAL)
+	}
 
 	@Test
 	fun reactionLongPressShowsBoundedSendersAndRebindingClearsChips() {
@@ -157,6 +524,58 @@ class ConnectorConversationAdapterTest {
 				adapter.getItemViewType(1),
 			) is ConnectorConversationAdapter.MessageViewHolder,
 		)
+	}
+
+	@Test
+	fun recycledMessageHolderUsesCurrentConnectorActions() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val adapter = ConnectorConversationAdapter(
+			onDeleteClicked = { },
+			onReplyClicked = { },
+			onReactClicked = { },
+			editsOwnText = true,
+			onCopyClicked = { },
+		)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX, "!room:example.org", "\$1", 1_000L,
+			true, "hello", ConnectorMessageType.TEXT,
+		)
+		adapter.submitList(listOf(ConnectorConversationRow.Message(item)))
+		val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
+			as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holder.itemView)
+		adapter.onBindViewHolder(holder, 0)
+		assertTrue(holder.itemView.performLongClick())
+		var menu = holder.latestPopupMenu!!.menu
+		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY))
+		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REACT))
+		assertEquals(activity.getString(R.string.connector_conversation_edit),
+			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title)
+
+		adapter.onReplyClicked = null
+		adapter.onReactClicked = null
+		adapter.editsOwnText = false
+		adapter.onViewRecycled(holder)
+		adapter.onBindViewHolder(holder, 0)
+		assertTrue(holder.itemView.performLongClick())
+		menu = holder.latestPopupMenu!!.menu
+		assertNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY))
+		assertNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REACT))
+		assertEquals(activity.getString(R.string.delete),
+			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title)
+
+		adapter.onReplyClicked = { }
+		adapter.onReactClicked = { }
+		adapter.editsOwnText = true
+		adapter.onViewRecycled(holder)
+		adapter.onBindViewHolder(holder, 0)
+		assertTrue(holder.itemView.performLongClick())
+		menu = holder.latestPopupMenu!!.menu
+		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY))
+		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REACT))
+		assertEquals(activity.getString(R.string.connector_conversation_edit),
+			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title)
 	}
 
 	@Test
@@ -361,6 +780,194 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun testCopyAffordancePresentForTextAndAbsentForDeletedPhotoAndFile() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false)
+		parent.addView(view)
+		var copiedItem: ConnectorConversationMessageItem? = null
+		val holder = ConnectorConversationAdapter.MessageViewHolder(
+			view,
+			onDeleteClicked = { },
+			onRetrySendClicked = null,
+			onFileClicked = null,
+			thumbnailManager = null,
+			onReplyClicked = { },
+			editsOwnText = false,
+			onReactClicked = null,
+			onCopyClicked = { copiedItem = it },
+		)
+		val incomingText = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "!room:example.org",
+			connectorMessageId = "\$1",
+			dateMillis = 1_000L,
+			isOutgoing = false,
+			text = "hello incoming",
+			type = ConnectorMessageType.TEXT,
+		)
+		holder.bind(incomingText)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		val incomingMenu = holder.latestPopupMenu!!.menu
+		val copyAction =
+			incomingMenu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY)
+		assertNotNull(copyAction)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_copy_text),
+			copyAction.title,
+		)
+		incomingMenu.performIdentifierAction(
+			ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			0,
+		)
+		assertEquals(incomingText, copiedItem)
+
+		val outgoingText = incomingText.copy(
+			connectorMessageId = "\$2",
+			isOutgoing = true,
+			text = "hello outgoing",
+		)
+		copiedItem = null
+		holder.bind(outgoingText)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		val outgoingMenu = holder.latestPopupMenu!!.menu
+		assertNotNull(
+			outgoingMenu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY),
+		)
+		outgoingMenu.performIdentifierAction(
+			ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			0,
+		)
+		assertEquals(outgoingText, copiedItem)
+
+		// Deleted: Copy absent
+		val deleted = incomingText.copy(type = ConnectorMessageType.DELETED)
+		holder.latestPopupMenu = null
+		holder.bind(deleted)
+		assertFalse(view.performLongClick())
+		assertNull(
+			holder.latestPopupMenu?.menu?.findItem(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			),
+		)
+
+		// Photo: Copy absent
+		val photo = outgoingText.copy(
+			type = ConnectorMessageType.PHOTO,
+			attachment = ConnectorAttachmentMetadata(fileName = "photo.jpg", size = 100),
+		)
+		holder.latestPopupMenu = null
+		holder.bind(photo)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		assertNull(
+			holder.latestPopupMenu!!.menu.findItem(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			),
+		)
+
+		// File: Copy absent
+		val file = outgoingText.copy(
+			type = ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(fileName = "doc.pdf", size = 200),
+		)
+		holder.latestPopupMenu = null
+		holder.bind(file)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		assertNull(
+			holder.latestPopupMenu!!.menu.findItem(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			),
+		)
+
+		// Emote: Copy present and delivers item with original unmodified body text
+		val emote = incomingText.copy(
+			connectorMessageId = "\$3",
+			text = "waves happily",
+			isEmote = true,
+			sender = "Alice",
+		)
+		copiedItem = null
+		holder.latestPopupMenu = null
+		holder.bind(emote)
+		val emoteTextView = view.findViewById<TextView>(R.id.connectorMessageText)
+		assertEquals("* Alice waves happily", emoteTextView.text.toString())
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		val emoteMenu = holder.latestPopupMenu!!.menu
+		assertNotNull(
+			emoteMenu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY),
+		)
+		emoteMenu.performIdentifierAction(
+			ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY,
+			0,
+		)
+		assertEquals(emote, copiedItem)
+		assertEquals("waves happily", copiedItem?.text)
+	}
+
+	@Test
+	fun testForwardAffordancePresentForTextAndAbsentForDeletedPhotoAndFile() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false)
+		parent.addView(view)
+		var forwardedItem: ConnectorConversationMessageItem? = null
+		val holder = ConnectorConversationAdapter.MessageViewHolder(
+			view,
+			onDeleteClicked = { },
+			onReplyClicked = { },
+			onForwardClicked = { forwardedItem = it },
+		)
+		val incomingText = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "!room:example.org",
+			connectorMessageId = "\$1",
+			dateMillis = 1_000L,
+			isOutgoing = false,
+			text = "hello incoming",
+			type = ConnectorMessageType.TEXT,
+		)
+		holder.bind(incomingText)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu)
+		val actionForward = ConnectorConversationAdapter.MessageViewHolder.ACTION_FORWARD
+		val forwardAction = holder.latestPopupMenu!!.menu.findItem(actionForward)
+		assertNotNull(forwardAction)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_forward),
+			forwardAction.title,
+		)
+		holder.latestPopupMenu!!.menu.performIdentifierAction(actionForward, 0)
+		assertEquals(incomingText, forwardedItem)
+
+		val outgoingText = incomingText.copy(connectorMessageId = "\$2", isOutgoing = true)
+		forwardedItem = null
+		holder.bind(outgoingText)
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu!!.menu.findItem(actionForward))
+		holder.latestPopupMenu!!.menu.performIdentifierAction(actionForward, 0)
+		assertEquals(outgoingText, forwardedItem)
+
+		// Deleted, Photo, File: Forward absent
+		for (nonText in listOf(
+			incomingText.copy(type = ConnectorMessageType.DELETED),
+			outgoingText.copy(type = ConnectorMessageType.PHOTO),
+			outgoingText.copy(type = ConnectorMessageType.FILE),
+		)) {
+			holder.latestPopupMenu = null
+			holder.bind(nonText)
+			view.performLongClick()
+			assertNull(holder.latestPopupMenu?.menu?.findItem(actionForward))
+		}
+	}
+
+	@Test
 	fun testRetrySendAffordanceOnlyOnFailedOutgoingEchoes() {
 		val view = LayoutInflater.from(RuntimeEnvironment.getApplication())
 			.inflate(R.layout.list_item_connector_message, null)
@@ -441,6 +1048,97 @@ class ConnectorConversationAdapterTest {
 		val desc = fileLayout.contentDescription.toString()
 		assertTrue(desc.contains("quarterly_report.pdf"))
 		assertTrue(desc.contains("application/pdf"))
+	}
+
+	@Test
+	fun testVideoPlaceholderDoesNotLoadMediaAndRecycles() {
+		val context = RuntimeEnvironment.getApplication()
+		val view = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)
+		var thumbnailRequests = 0
+		var downloads = 0
+		val manager = ConnectorThumbnailManager({ _, _, _, _, _ ->
+			thumbnailRequests++
+			null
+		}, java.util.concurrent.Executor { it.run() })
+		val holder = ConnectorConversationAdapter.MessageViewHolder(
+			view,
+			onFileClicked = { downloads++ },
+			thumbnailManager = manager,
+		)
+		val video = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"event",
+			1000L,
+			false,
+			"clip",
+			ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(
+				fileName = "clip.mp4",
+				mimeType = "Video/mp4",
+				durationMillis = 42_000,
+			),
+		)
+		val details = view.findViewById<TextView>(R.id.connectorFileDetails)
+		val file = view.findViewById<View>(R.id.connectorFileLayout)
+		holder.bind(video)
+		assertTrue(details.text.toString().contains("Video"))
+		assertTrue(details.text.toString().contains("0:42"))
+		assertTrue(file.contentDescription.toString().contains("Video"))
+		assertEquals(View.GONE, view.findViewById<View>(R.id.connectorMessageThumbnail).visibility)
+		assertEquals(0, thumbnailRequests)
+		assertEquals(0, downloads)
+		assertTrue(file.performClick())
+		assertEquals(1, downloads)
+		holder.bind(video.copy(attachment = video.attachment!!.copy(durationMillis = null)))
+		assertTrue(details.text.toString().contains("Video"))
+		assertFalse(details.text.toString().contains("0:42"))
+		holder.bind(video.copy(attachment = ConnectorAttachmentMetadata(mimeType = "application/pdf")))
+		assertFalse(details.text.toString().contains("Video"))
+		assertTrue(details.text.toString().contains("application/pdf"))
+		holder.bind(video.copy(type = ConnectorMessageType.TEXT, attachment = null))
+		assertEquals(View.GONE, file.visibility)
+		assertEquals(0, thumbnailRequests)
+		assertEquals(1, downloads)
+	}
+
+	@Test
+	fun testMatrixAudioRowAndRecycledFileRow() {
+		val context = RuntimeEnvironment.getApplication()
+		val view = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val audio = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "room",
+			connectorMessageId = "event",
+			dateMillis = 1000L,
+			isOutgoing = false,
+			text = "voice",
+			type = ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(
+				fileName = "voice.ogg",
+				isAudio = true,
+				durationMillis = 42000,
+			),
+		)
+		holder.bind(audio)
+		assertTrue(
+			view.findViewById<TextView>(R.id.connectorFileDetails).text.toString().contains("0:42"),
+		)
+		assertTrue(
+			view.findViewById<View>(R.id.connectorFileLayout).contentDescription.toString().contains("0:42"),
+		)
+		val icon = view.findViewById<android.widget.ImageView>(R.id.connectorFileIcon)
+		val audioIcon = org.robolectric.Shadows.shadowOf(icon.drawable).createdFromResId
+		assertEquals(R.drawable.ic_audio, audioIcon)
+		holder.bind(
+			audio.copy(
+				connectorSource = ConnectorSources.TELEGRAM,
+				attachment = ConnectorAttachmentMetadata(fileName = "file"),
+			),
+		)
+		assertEquals(R.drawable.ic_file, org.robolectric.Shadows.shadowOf(icon.drawable).createdFromResId)
+		assertEquals(View.GONE, view.findViewById<TextView>(R.id.connectorFileDetails).visibility)
 	}
 
 	@Test
@@ -837,9 +1535,11 @@ class ConnectorConversationAdapterTest {
 		// 2. Downloading state: renders downloading status
 		val downloadingItem = baseItem.copy(downloadState = ConnectorDownloadState.DOWNLOADING)
 		holder.bind(downloadingItem)
-		val downloadingText = context.getString(R.string.connector_file_downloading)
+		val downloadingText = context.getString(R.string.connector_file_downloading_cancel)
 		assertTrue(fileDetails.text.toString().contains(downloadingText))
 		assertTrue(fileLayout.contentDescription.toString().contains(downloadingText))
+		fileLayout.performClick()
+		assertEquals(downloadingItem, clickedItem)
 
 		// 3. Downloaded state: renders downloaded status
 		val downloadedItem = baseItem.copy(downloadState = ConnectorDownloadState.DOWNLOADED)
@@ -1263,5 +1963,50 @@ class ConnectorConversationAdapterTest {
 		shadowOf(Looper.getMainLooper()).idle()
 
 		assertEquals("https://matrix.org", clickedUrl)
+	}
+
+	@Test
+	fun saveCopyActionOnlyAppearsForCompletedDownloads() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false).also(parent::addView)
+		var saved: ConnectorConversationMessageItem? = null
+		val holder = ConnectorConversationAdapter.MessageViewHolder(
+			view,
+			onReplyClicked = { },
+			onSaveCopyClicked = { saved = it },
+		)
+		val file = java.io.File("/tmp/cached.pdf")
+		val base = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!r",
+			"\$f",
+			1_000L,
+			false,
+			"report.pdf",
+			ConnectorMessageType.FILE,
+		)
+		val actionId = ConnectorConversationAdapter.MessageViewHolder.ACTION_SAVE_COPY
+		val done = base.copy(downloadState = ConnectorDownloadState.DOWNLOADED, downloadedFile = file)
+		val ineligible = ConnectorDownloadState.values().map { base.copy(downloadState = it) } +
+			base + done.copy(type = ConnectorMessageType.TEXT) +
+			done.copy(type = ConnectorMessageType.DELETED)
+		for (item in ineligible) {
+			holder.latestPopupMenu = null
+			holder.bind(item)
+			view.performLongClick()
+			assertNull(holder.latestPopupMenu?.menu?.findItem(actionId))
+		}
+		holder.bind(done)
+		assertTrue(view.findViewById<View>(R.id.connectorFileLayout).performLongClick())
+		val menu = holder.latestPopupMenu!!.menu
+		assertEquals(activity.getString(R.string.connector_file_save_copy), menu.findItem(actionId).title)
+		menu.performIdentifierAction(actionId, 0)
+		assertEquals(done, saved)
+		holder.bind(done.copy(type = ConnectorMessageType.PHOTO))
+		assertTrue(view.performLongClick())
+		assertNotNull(holder.latestPopupMenu?.menu?.findItem(actionId))
+		assertFalse(view.findViewById<View>(R.id.connectorFileLayout).isLongClickable)
 	}
 }

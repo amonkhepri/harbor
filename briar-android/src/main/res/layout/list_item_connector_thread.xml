@@ -22,6 +22,21 @@
 		app:layout_constraintTop_toTopOf="parent" />
 
 	<TextView
+		android:id="@+id/connectorThreadInitials"
+		android:layout_width="@dimen/listitem_picture_size"
+		android:layout_height="@dimen/listitem_picture_size"
+		android:gravity="center"
+		android:importantForAccessibility="no"
+		android:textColor="@android:color/white"
+		android:textSize="@dimen/text_size_medium"
+		android:textStyle="bold"
+		android:visibility="gone"
+		app:layout_constraintBottom_toBottomOf="@id/connectorThreadIcon"
+		app:layout_constraintEnd_toEndOf="@id/connectorThreadIcon"
+		app:layout_constraintStart_toStartOf="@id/connectorThreadIcon"
+		app:layout_constraintTop_toTopOf="@id/connectorThreadIcon" />
+
+	<TextView
 		android:id="@+id/connectorThreadUnreadBadge"
 		android:layout_width="wrap_content"
 		android:layout_height="@dimen/unread_bubble_size"

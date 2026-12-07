@@ -13,6 +13,9 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
+import org.briarproject.briar.api.connector.ConnectorReplySender
+import org.briarproject.briar.api.connector.ConnectorRegistry
+import org.briarproject.briar.api.connector.ConnectorRoomObserver
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorTextSender
 import org.briarproject.briar.api.connector.ConnectorThread
@@ -22,6 +25,7 @@ import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -44,31 +48,64 @@ class ConnectorIncomingTypingTest {
 	private class FakeTypingConnector :
 		ReadOnlyConnector,
 		ConnectorTextSender,
+		ConnectorReplySender,
+		ConnectorRoomObserver,
 		ConnectorTypingObserver {
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
 		override fun isAuthorized() = true
 		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
 
-		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
-			ConnectorMessageReadResult.Success(emptyList())
+		val loadedRooms = mutableListOf<String>()
+		var failLoads = false
 
-		override fun sendText(threadId: String, text: String) = true
+		override fun getRecentMessageReadResult(
+			threadId: String,
+			limit: Int,
+		): ConnectorMessageReadResult {
+			loadedRooms.add(threadId)
+			return if (failLoads) {
+				ConnectorMessageReadResult.LoadFailed
+			} else {
+				ConnectorMessageReadResult.Success(emptyList())
+			}
+		}
+
+		val sentTexts = mutableListOf<Pair<String, String>>()
+		val sentReplies = mutableListOf<Triple<String, String, String>>()
+		override fun sendText(threadId: String, text: String) = true.also {
+			sentTexts.add(threadId to text)
+		}
+		override fun sendReply(threadId: String, replyToMessageId: String, text: String) =
+			true.also { sentReplies.add(Triple(threadId, replyToMessageId, text)) }
 
 		val subscriptions = mutableListOf<FakeSubscription>()
+		val rooms = mutableListOf<RoomSub>()
 		var activeSubscription: FakeSubscription? = null
+
+		override fun observeRoom(threadId: String, onUpdate: () -> Unit): RoomSub =
+			RoomSub(threadId, onUpdate).also { rooms.add(it) }
+
+		class RoomSub(val room: String, val update: () -> Unit) : ConnectorRoomObserver.RoomSubscription {
+			var cancelled = false
+			override fun cancel() {
+				cancelled = true
+			}
+			override fun close() = cancel()
+		}
 
 		override fun observeTyping(
 			threadId: String,
 			onTypingChanged: (Boolean) -> Unit,
 		): TypingSubscription {
-			val sub = FakeSubscription(onTypingChanged)
+			val sub = FakeSubscription(threadId, onTypingChanged)
 			subscriptions.add(sub)
 			activeSubscription = sub
 			return sub
 		}
 
-		class FakeSubscription(val onTypingChanged: (Boolean) -> Unit) : TypingSubscription {
+		class FakeSubscription(val room: String, val onTypingChanged: (Boolean) -> Unit) :
+			TypingSubscription {
 			var cancelled = false
 			override fun cancel() {
 				cancelled = true
@@ -129,11 +166,157 @@ class ConnectorIncomingTypingTest {
 		setField(activity, "findNext", ImageButton(activity))
 		setField(activity, "connector", fakeConnector)
 		setField(activity, "textSender", fakeConnector)
+		setField(activity, "replySender", fakeConnector)
 		setField(activity, "sourceName", fakeConnector.source.displayName)
 		setField(activity, "threadId", threadId)
+		activity.connectorRegistry = object : ConnectorRegistry {
+			override val connectors = listOf(fakeConnector)
+		}
 		activity.ioExecutor = Executor { work.add(it) }
 		return activity
 	}
+
+	private fun navigate(activity: ConnectorConversationActivity, room: String) {
+		ConnectorConversationActivity::class.java.getDeclaredMethod("onNewIntent", Intent::class.java)
+			.apply { isAccessible = true }.invoke(
+				activity,
+				Intent().apply {
+					putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+					putExtra(ConnectorConversationActivity.THREAD_ID, room)
+				},
+			)
+	}
+
+	@Test fun navigationClearsTimelineAndRejectsStaleRetries() {
+		val activity = createActivity()
+		var state = ConnectorConversationMessageListState()
+			.beginTextSend(ConnectorSources.MATRIX, "!room1:matrix.org", "private")
+		val id = state.messages.single().stableId
+		state = state.completeSend(id, false)
+		val stale = state.messages.single()
+		setField(activity, "messageState", state)
+		fakeConnector.failLoads = true
+		navigate(activity, "!room2:matrix.org")
+		activity.onRetrySendClicked(stale)
+		activity.onRetrySendClicked(
+			stale.copy(
+				connectorThreadId = "!room2:matrix.org",
+				connectorSource = ConnectorSources.TELEGRAM,
+			),
+		)
+		drainWork()
+		val current = ConnectorConversationActivity::class.java.getDeclaredField("messageState")
+			.apply { isAccessible = true }.get(activity) as ConnectorConversationMessageListState
+		assertTrue(current.messages.isEmpty())
+		assertTrue(current.localEchoes.isEmpty())
+		assertTrue(fakeConnector.sentTexts.isEmpty())
+	}
+
+	@Test fun navigationClearsUnsupportedCallbacks() {
+		val activity = createActivity()
+		val adapter = ConnectorConversationActivity::class.java.getDeclaredField("adapter")
+			.apply { isAccessible = true }.get(activity) as ConnectorConversationAdapter
+		adapter.onReplyClicked = {}
+		adapter.onReactClicked = {}
+		ConnectorConversationActivity::class.java.getDeclaredMethod("onNewIntent", Intent::class.java)
+			.apply { isAccessible = true }.invoke(
+				activity,
+				Intent().apply {
+					putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.TELEGRAM_ID)
+					putExtra(ConnectorConversationActivity.THREAD_ID, "other")
+				},
+			)
+		assertNull(adapter.onReplyClicked)
+		assertNull(adapter.onReactClicked)
+	}
+
+	@Test fun navigationClearsReplyOnlyForAnotherRoom() {
+		val activity = createActivity()
+		val preview = TextView(activity)
+		val bar = FrameLayout(activity)
+		setField(activity, "replyPreview", preview)
+		setField(activity, "replyBar", bar)
+		val target = ConnectorReplyTarget("event-a", "message")
+		activity.setReplyTarget(target)
+		navigate(activity, "!room1:matrix.org")
+		assertEquals(target, replyTarget(activity))
+		assertEquals(View.VISIBLE, bar.visibility)
+		assertTrue(preview.text.isNotEmpty())
+		navigate(activity, "!room2:matrix.org")
+		assertNull(replyTarget(activity))
+		assertEquals(View.GONE, bar.visibility)
+		assertEquals("", preview.text.toString())
+		val compose = ConnectorConversationActivity::class.java.getDeclaredField("composeText")
+			.apply { isAccessible = true }.get(activity) as ConnectorComposeText
+		compose.setText("plain text")
+		ConnectorConversationActivity::class.java.getDeclaredMethod("onSendClicked")
+			.apply { isAccessible = true }.invoke(activity)
+		drainWork()
+		assertEquals(listOf("!room2:matrix.org" to "plain text"), fakeConnector.sentTexts)
+		assertTrue(fakeConnector.sentReplies.isEmpty())
+	}
+
+	@Test
+	fun navigationRebindsOnlyWhileStartedAndFencesOldCallbacks() {
+		val activity = createActivity()
+		setField(activity, "observersStarted", true)
+		activity.startRoomObserver()
+		activity.startTypingObserver()
+		drainWork()
+		val oldRoom = fakeConnector.rooms.single()
+		val oldTyping = fakeConnector.subscriptions.single()
+		navigate(activity, "!room1:matrix.org")
+		assertFalse(oldRoom.cancelled)
+		assertFalse(oldTyping.cancelled)
+		// Queue a room A callback on the UI thread, then navigate before it runs.
+		Thread { oldRoom.update() }.apply {
+			start()
+			join()
+		}
+		navigate(activity, "!room2:matrix.org")
+		assertTrue(oldRoom.cancelled)
+		assertTrue(oldTyping.cancelled)
+		drainWork()
+		assertEquals("!room2:matrix.org", fakeConnector.rooms.last().room)
+		assertEquals("!room2:matrix.org", fakeConnector.subscriptions.last().room)
+		assertEquals(listOf("!room2:matrix.org"), fakeConnector.loadedRooms)
+		oldRoom.update()
+		oldTyping.onTypingChanged(true)
+		drainWork()
+		assertEquals(View.GONE, activity.getTypingIndicator().visibility)
+		assertEquals(listOf("!room2:matrix.org"), fakeConnector.loadedRooms)
+		fakeConnector.rooms.last().update()
+		drainWork()
+		assertEquals(listOf("!room2:matrix.org", "!room2:matrix.org"), fakeConnector.loadedRooms)
+		fakeConnector.subscriptions.last().onTypingChanged(true)
+		drainWork()
+		assertEquals(View.VISIBLE, activity.getTypingIndicator().visibility)
+		setField(activity, "observersStarted", false)
+		activity.stopRoomObserver()
+		activity.stopTypingObserver()
+		navigate(activity, "!room3:matrix.org")
+		drainWork()
+		assertEquals(2, fakeConnector.rooms.size)
+		assertEquals(2, fakeConnector.subscriptions.size)
+	}
+
+	@Test
+	fun delayedSubscriptionsAreCancelledAfterNavigation() {
+		val activity = createActivity()
+		setField(activity, "observersStarted", true)
+		activity.startRoomObserver()
+		activity.startTypingObserver()
+		navigate(activity, "!room2:matrix.org")
+		drainWork()
+		assertTrue(fakeConnector.rooms.first().cancelled)
+		assertTrue(fakeConnector.subscriptions.first().cancelled)
+		assertFalse(fakeConnector.rooms.last().cancelled)
+		assertFalse(fakeConnector.subscriptions.last().cancelled)
+	}
+
+	private fun replyTarget(activity: ConnectorConversationActivity): Any? =
+		ConnectorConversationActivity::class.java.getDeclaredField("replyTarget")
+			.apply { isAccessible = true }.get(activity)
 
 	private fun setField(target: Any, name: String, value: Any?) {
 		var current: Class<*>? = target.javaClass

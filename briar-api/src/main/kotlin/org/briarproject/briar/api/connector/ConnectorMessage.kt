@@ -14,7 +14,17 @@ data class ConnectorMessage(
 	val reactions: List<ConnectorReactionSummary> = emptyList(),
 	val attachment: ConnectorAttachmentMetadata? = null,
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
-)
+	val sender: String? = null,
+	val isEmote: Boolean = false,
+	val isHighlighted: Boolean = false,
+	val isNotice: Boolean = false,
+	val replyReference: ConnectorReplyReference? = null,
+) {
+	val senderLabel: String?
+		get() = sender
+	val isAction: Boolean
+		get() = isEmote
+}
 
 data class ConnectorReactionSummary(
 	val key: String,
@@ -40,3 +50,5 @@ enum class ConnectorMessageReceiptState {
 	UNREAD,
 	READ,
 }
+
+data class ConnectorReplyReference(val eventId: String, val preview: String?)

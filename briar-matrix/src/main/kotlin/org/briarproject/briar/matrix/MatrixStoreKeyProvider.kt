@@ -15,6 +15,7 @@ interface MatrixStoreKeyProvider : ConnectorStoreKeyProvider
 interface MatrixStoreConfigurationProvider {
 	fun getStoreConfiguration(): MatrixStoreConfiguration?
 	fun newStoreConfiguration(): MatrixStoreConfiguration? = getStoreConfiguration()
+	fun restoreStoreSelection(configuration: MatrixStoreConfiguration?) = Unit
 	fun invalidateStore() = Unit
 }
 
@@ -77,6 +78,11 @@ class ProtectedMatrixStoreConfigurationProvider @JvmOverloads constructor(
 			null
 		}
 	}
+
+	override fun restoreStoreSelection(configuration: MatrixStoreConfiguration?) =
+		synchronized(ownershipLock) {
+			select(configuration?.directory?.name ?: "")
+		}
 
 	override fun invalidateStore() = synchronized(ownershipLock) { select("") }
 

@@ -17,6 +17,8 @@ import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
+import org.briarproject.briar.android.connector.ConnectorConversationActivity
+import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixDeviceTrustState
@@ -37,10 +39,12 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var submit: Button
 	private lateinit var status: TextView
 	private lateinit var account: TextView
+	private lateinit var connectedHomeserver: TextView
 	private lateinit var signOut: Button
 	private lateinit var roomIdentifier: EditText
 	private lateinit var joinRoom: Button
 	private lateinit var deviceTrust: TextView
+	private lateinit var recoveryUnavailable: TextView
 	private lateinit var verifyDevice: Button
 	private lateinit var verificationData: TextView
 	private lateinit var verificationActions: View
@@ -65,11 +69,13 @@ class MatrixSetupActivity : BriarActivity() {
 		submit = findViewById(R.id.matrixSubmit)
 		status = findViewById(R.id.matrixStatus)
 		account = findViewById(R.id.matrixAccount)
+		connectedHomeserver = findViewById(R.id.matrixConnectedHomeserver)
 		signOut = findViewById(R.id.matrixSignOut)
 		roomIdentifier = findViewById(R.id.matrixRoomIdentifier)
 		joinRoom = findViewById(R.id.matrixJoinRoom)
 		joinRoom.setOnClickListener { model.joinRoom(roomIdentifier.text.toString()) }
 		deviceTrust = findViewById(R.id.matrixDeviceTrust)
+		recoveryUnavailable = findViewById(R.id.matrixRecoveryUnavailable)
 		verifyDevice = findViewById(R.id.matrixVerifyDevice)
 		verificationData = findViewById(R.id.matrixVerificationData)
 		verificationActions = findViewById(R.id.matrixVerificationActions)
@@ -131,6 +137,18 @@ class MatrixSetupActivity : BriarActivity() {
 		joinRoom.visibility = signOut.visibility
 		roomIdentifier.isEnabled = !state.busy
 		joinRoom.isEnabled = !state.busy
+		val openRoom = state.openedRoomId
+		if (openRoom != null) {
+			model.clearOpenedRoom()
+			roomIdentifier.text.clear()
+			startActivity(
+				ConnectorConversationActivity.intent(
+					this,
+					ConnectorSources.MATRIX_ID,
+					openRoom,
+				),
+			)
+		}
 		val canSubmit = step == MatrixSetupStep.HOMESERVER || credentialsVisible
 		submit.visibility = if (canSubmit) View.VISIBLE else View.GONE
 		submit.isEnabled = !state.busy
@@ -142,6 +160,8 @@ class MatrixSetupActivity : BriarActivity() {
 		val message = when {
 			state.busy -> R.string.matrix_working
 			state.logoutFailed -> R.string.matrix_sign_out_failed
+			state.directChatFailed && step == MatrixSetupStep.READY ->
+				R.string.matrix_direct_chat_failed
 			state.actionFailed && step == MatrixSetupStep.READY -> R.string.matrix_join_failed
 			state.roomJoined -> R.string.matrix_room_joined
 			step == MatrixSetupStep.READY -> R.string.matrix_ready
@@ -150,6 +170,7 @@ class MatrixSetupActivity : BriarActivity() {
 				error == RecoverableErrorDetail.PERSISTED_SESSION_IDENTITY_UNVERIFIED ->
 				R.string.matrix_store_failed
 			error == RecoverableErrorDetail.SESSION_EXPIRED -> R.string.matrix_session_expired
+			error == RecoverableErrorDetail.RATE_LIMITED -> rateLimitMessage()
 			step == MatrixSetupStep.UNAVAILABLE -> R.string.matrix_unavailable
 			state.actionFailed || (error != null && error != RecoverableErrorDetail.NONE) ->
 				R.string.matrix_setup_failed
@@ -160,8 +181,10 @@ class MatrixSetupActivity : BriarActivity() {
 		val userId = signedInUserId(state.snapshot)
 		account.visibility = if (userId != null) View.VISIBLE else View.GONE
 		account.text = userId?.let { getString(R.string.matrix_signed_in_as, it) }.orEmpty()
+		renderConnectedHomeserver(connectedHomeserver, state.snapshot)
 
 		val ready = step == MatrixSetupStep.READY
+		renderRecoveryUnavailable(recoveryUnavailable, state)
 		deviceTrust.visibility = if (ready) View.VISIBLE else View.GONE
 		deviceTrust.setText(
 			if (state.deviceTrustState == MatrixDeviceTrustState.VERIFIED) {
@@ -254,4 +277,17 @@ class MatrixSignOutDialogFragment : DialogFragment() {
 			.setPositiveButton(R.string.matrix_sign_out) { _, _ -> activity.confirmSignOut(true) }
 			.create()
 	}
+}
+
+internal fun renderConnectedHomeserver(view: TextView, snapshot: MatrixAuthSession.Snapshot?) {
+	val url = connectedHomeserverUrl(snapshot)
+	view.visibility = if (url != null) View.VISIBLE else View.GONE
+	view.text = url?.let { view.context.getString(R.string.matrix_connected_homeserver, it) }.orEmpty()
+}
+
+internal fun rateLimitMessage(): Int = R.string.matrix_rate_limited
+
+internal fun renderRecoveryUnavailable(view: TextView, state: MatrixSetupState) {
+	val ready = state.snapshot?.let(::setupStep) == MatrixSetupStep.READY
+	view.visibility = if (ready) View.VISIBLE else View.GONE
 }
