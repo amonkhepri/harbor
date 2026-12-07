@@ -22,6 +22,20 @@ internal object ConnectorForwardTargetPicker {
 				it.source.id == ConnectorSources.MATRIX_ID
 		}
 
+	private fun displayName(thread: ConnectorThread) = thread.title.ifEmpty { thread.threadId }
+
+	private fun confirmName(thread: ConnectorThread) =
+		if (thread.title.isEmpty()) thread.threadId else "${thread.title} (${thread.threadId})"
+
+	/** Labels are the title, plus the room ID when another target displays the same label. */
+	private fun pickerLabels(targets: List<ConnectorThread>): List<String> {
+		val duplicates = targets.groupingBy { displayName(it) }.eachCount().filterValues { it > 1 }.keys
+		return targets.map {
+			val name = displayName(it)
+			if (name in duplicates && it.title.isNotEmpty()) confirmName(it) else name
+		}
+	}
+
 	fun showTargetPickerDialog(
 		context: Context,
 		targets: List<ConnectorThread>,
@@ -30,6 +44,7 @@ internal object ConnectorForwardTargetPicker {
 	): AlertDialog {
 		var handled = false
 		val snapshot = targets.toList()
+		val labels = pickerLabels(snapshot)
 		var visibleTargets = snapshot
 		val search = EditText(context).apply {
 			setSingleLine()
@@ -44,13 +59,13 @@ internal object ConnectorForwardTargetPicker {
 			override fun isEnabled(position: Int) = visibleTargets.isNotEmpty()
 		}
 		fun updateResults(query: String) {
-			visibleTargets =
-				snapshot.filter { it.title.ifEmpty { it.threadId }.contains(query, ignoreCase = true) }
+			val visible = snapshot.indices.filter { labels[it].contains(query, ignoreCase = true) }
+			visibleTargets = visible.map { snapshot[it] }
 			adapter.clear()
 			if (visibleTargets.isEmpty()) {
 				adapter.add(context.getString(R.string.connector_forward_filter_no_matches))
 			} else {
-				adapter.addAll(visibleTargets.map { it.title.ifEmpty { it.threadId } })
+				adapter.addAll(visible.map { labels[it] })
 			}
 		}
 		updateResults("")
@@ -112,7 +127,7 @@ internal object ConnectorForwardTargetPicker {
 		onCancel: (() -> Unit)? = null,
 	): AlertDialog {
 		var handled = false
-		val targetName = target.title.ifEmpty { target.threadId }
+		val targetName = confirmName(target)
 		return AlertDialog.Builder(context, R.style.BriarDialogTheme)
 			.setTitle(R.string.connector_conversation_forward)
 			.setMessage(

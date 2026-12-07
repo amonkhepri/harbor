@@ -153,6 +153,62 @@ class ConnectorForwardTargetPickerTest {
 	}
 
 	@Test
+	fun testDuplicateTitlesAreDisambiguatedByRoomId() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val a = createThread("!a:example.org", "Team")
+		val b = createThread("!b:example.org", "Team")
+		val untitled = createThread("!u:example.org", "")
+		val other = createThread("!o:example.org", "Solo")
+		var selected: ConnectorThread? = null
+		var cancelled = false
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+			activity,
+			listOf(a, b, untitled, other),
+			{ selected = it },
+			{ cancelled = true },
+		)
+		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		assertEquals("Team (!a:example.org)", list.adapter.getItem(0))
+		assertEquals("Team (!b:example.org)", list.adapter.getItem(1))
+		assertEquals("!u:example.org", list.adapter.getItem(2))
+		assertEquals("Solo", list.adapter.getItem(3))
+		search.setText("!b:")
+		assertEquals(1, list.adapter.count)
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
+		assertEquals(b, selected)
+		assertFalse(cancelled)
+		val confirm = ConnectorForwardTargetPicker.showConfirmDialog(activity, b, {})
+		val message = confirm.findViewById<android.widget.TextView>(android.R.id.message)!!
+		assertTrue(message.text.contains("Team (!b:example.org)"))
+		confirm.dismiss()
+		val untitledConfirm = ConnectorForwardTargetPicker.showConfirmDialog(activity, untitled, {})
+		val untitledMessage =
+			untitledConfirm.findViewById<android.widget.TextView>(android.R.id.message)!!
+		assertTrue(untitledMessage.text.contains("!u:example.org"))
+		assertFalse(untitledMessage.text.contains("(!u:example.org)"))
+	}
+
+	@Test
+	fun testDuplicatePickerCancelSendsNothing() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		var selected: ConnectorThread? = null
+		var cancelled = false
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+			activity,
+			listOf(createThread("!a:example.org", "Team"), createThread("!b:example.org", "Team")),
+			{ selected = it },
+			{ cancelled = true },
+		)
+		picker.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		ShadowLooper.idleMainLooper()
+		assertTrue(cancelled)
+		assertNull(selected)
+	}
+
+	@Test
 	fun testTargetPickerDialogCancelSendsNothing() {
 		val (activity, sender) = buildActivity()
 		val target = createThread(targetRoomId, "Target")
