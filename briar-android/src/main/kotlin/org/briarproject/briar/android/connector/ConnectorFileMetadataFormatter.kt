@@ -104,6 +104,8 @@ internal object ConnectorFileMetadataFormatter {
 		if (cp < 0x20 || cp in 0x7F..0x9F) return true
 		// Bidi controls and overrides (LRM, RLM, LRE, RLE, PDF, LRO, RLO, LRI, RLI, FSI, PDI)
 		if (cp in 0x200E..0x200F || cp in 0x202A..0x202E || cp in 0x2066..0x2069) return true
+		// Unicode line and paragraph separators
+		if (cp == 0x2028 || cp == 0x2029) return true
 		// Zero-width and formatting invisibles (ZWSP, ZWNJ, ZWJ, WJ, BOM)
 		if (cp in 0x200B..0x200D || cp == 0x2060 || cp == 0xFEFF) return true
 		// Unpaired surrogates
