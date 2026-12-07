@@ -335,6 +335,22 @@ class ConnectorForwardTargetPickerTest {
 		return views
 	}
 
+	private fun textViews(root: View, text: String): List<View> {
+		val found = ArrayList<View>()
+		if (root is android.widget.TextView && root.text.toString() == text) found.add(root)
+		if (root is android.view.ViewGroup) {
+			for (i in 0 until root.childCount) found.addAll(textViews(root.getChildAt(i), text))
+		}
+		return found
+	}
+
+	private fun snackbarViews(activity: ConnectorConversationActivity, textRes: Int): List<View> {
+		ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
+		val list = activity.javaClass.getDeclaredField("list").apply { isAccessible = true }
+			.get(activity) as View
+		return textViews(list.rootView, activity.getString(textRes))
+	}
+
 	@Test
 	fun testMayHaveMoreOnlyAtLookupBound() {
 		assertFalse(ConnectorForwardTargetPicker.mayHaveMore(rooms(99)))
@@ -370,6 +386,8 @@ class ConnectorForwardTargetPickerTest {
 		activity.onForwardMessageClicked(createMessageItem("Sample"))
 		ShadowLooper.idleMainLooper()
 		assertNull(activity.getActiveForwardDialog())
+		assertEquals(1, snackbarViews(activity, R.string.connector_forward_no_targets_may_have_more).size)
+		assertTrue(snackbarViews(activity, R.string.connector_forward_no_targets).isEmpty())
 	}
 
 	@Test
