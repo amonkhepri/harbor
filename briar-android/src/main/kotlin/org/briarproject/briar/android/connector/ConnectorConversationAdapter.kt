@@ -672,7 +672,9 @@ internal class ConnectorConversationAdapter(
 			}
 			val i1 = r1.item
 			val i2 = r2.item
-			return i1.dateMillis == i2.dateMillis &&
+			return i1.sender == i2.sender &&
+				i1.isEmote == i2.isEmote &&
+				i1.dateMillis == i2.dateMillis &&
 				i1.isOutgoing == i2.isOutgoing &&
 				i1.text == i2.text &&
 				i1.type == i2.type &&

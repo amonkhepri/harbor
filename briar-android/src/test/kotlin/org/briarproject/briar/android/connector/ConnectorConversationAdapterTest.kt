@@ -223,6 +223,13 @@ class ConnectorConversationAdapterTest {
 
 		submitAndAwait(base.copy(isHighlighted = false))
 		assertEquals(listOf(0 to 1), changedRanges)
+		changedRanges.clear()
+
+		submitAndAwait(base.copy(sender = "Alice"))
+		assertEquals(listOf(0 to 1), changedRanges)
+		changedRanges.clear()
+		submitAndAwait(base.copy(sender = "Alice", isEmote = true))
+		assertEquals(listOf(0 to 1), changedRanges)
 	}
 
 	@Test

@@ -813,6 +813,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			stopTypingObserver()
 			activeMembersDialog?.dismiss()
 			activeMembersDialog = null
+			activeForwardDialog?.dismiss()
+			activeForwardDialog = null
+			findBar.visibility = View.GONE
+			findQuery.setText("")
+			searchState = ConnectorConversationSearchState()
 			synchronized(unreadAnchorLock) {
 				loadOwner.invalidate()
 				unreadCaptured = false
@@ -827,12 +832,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
 			textSender = connector as? ConnectorTextSender
 			replySender = (connector as? ConnectorReplySender)?.takeIf { textSender != null }
-			if (replySender != null) adapter.onReplyClicked = ::onReplyClicked
+			adapter.onReplyClicked = if (replySender != null) ::onReplyClicked else null
 			reactionSender = connector as? ConnectorReactionSender
 			reactionRemover = connector as? ConnectorReactionRemover
-			if (reactionSender != null || reactionRemover != null) {
-				adapter.onReactClicked = ::onReactClicked
-			}
+			adapter.onReactClicked =
+				if (reactionSender != null || reactionRemover != null) ::onReactClicked else null
 			adapter.editsOwnText = connector is ConnectorMessageEditor
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID && textSender != null) {
 				adapter.onForwardClicked = ::onForwardMessageClicked
@@ -852,6 +856,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 			supportActionBar?.title = title
 			retryOwner.invalidate()
+			submitMessageState(ConnectorConversationMessageListState())
 			loadMessages(isInitialOpen = true)
 			if (observersStarted) {
 				startRoomObserver()
@@ -2400,7 +2405,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		val unavailable = !activeConnector.isEnabled() || !activeConnector.isAuthorized()
 		if (unavailable || isFinishing || isDestroyed) return
 		val activeThreadId = threadId
-		if (activeThreadId.isEmpty()) return
+		if (activeThreadId.isEmpty() ||
+			item.connectorThreadId != activeThreadId ||
+			item.connectorSource != activeConnector.source
+		) {
+			return
+		}
 
 		inFlightRetryIds.add(echoId)
 		val generation = retryOwner.begin(echoId)

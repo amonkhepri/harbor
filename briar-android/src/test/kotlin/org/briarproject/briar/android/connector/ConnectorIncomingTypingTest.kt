@@ -57,13 +57,18 @@ class ConnectorIncomingTypingTest {
 		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
 
 		val loadedRooms = mutableListOf<String>()
+		var failLoads = false
 
 		override fun getRecentMessageReadResult(
 			threadId: String,
 			limit: Int,
 		): ConnectorMessageReadResult {
 			loadedRooms.add(threadId)
-			return ConnectorMessageReadResult.Success(emptyList())
+			return if (failLoads) {
+				ConnectorMessageReadResult.LoadFailed
+			} else {
+				ConnectorMessageReadResult.Success(emptyList())
+			}
 		}
 
 		val sentTexts = mutableListOf<Pair<String, String>>()
@@ -180,6 +185,49 @@ class ConnectorIncomingTypingTest {
 					putExtra(ConnectorConversationActivity.THREAD_ID, room)
 				},
 			)
+	}
+
+	@Test fun navigationClearsTimelineAndRejectsStaleRetries() {
+		val activity = createActivity()
+		var state = ConnectorConversationMessageListState()
+			.beginTextSend(ConnectorSources.MATRIX, "!room1:matrix.org", "private")
+		val id = state.messages.single().stableId
+		state = state.completeSend(id, false)
+		val stale = state.messages.single()
+		setField(activity, "messageState", state)
+		fakeConnector.failLoads = true
+		navigate(activity, "!room2:matrix.org")
+		activity.onRetrySendClicked(stale)
+		activity.onRetrySendClicked(
+			stale.copy(
+				connectorThreadId = "!room2:matrix.org",
+				connectorSource = ConnectorSources.TELEGRAM,
+			),
+		)
+		drainWork()
+		val current = ConnectorConversationActivity::class.java.getDeclaredField("messageState")
+			.apply { isAccessible = true }.get(activity) as ConnectorConversationMessageListState
+		assertTrue(current.messages.isEmpty())
+		assertTrue(current.localEchoes.isEmpty())
+		assertTrue(fakeConnector.sentTexts.isEmpty())
+	}
+
+	@Test fun navigationClearsUnsupportedCallbacks() {
+		val activity = createActivity()
+		val adapter = ConnectorConversationActivity::class.java.getDeclaredField("adapter")
+			.apply { isAccessible = true }.get(activity) as ConnectorConversationAdapter
+		adapter.onReplyClicked = {}
+		adapter.onReactClicked = {}
+		ConnectorConversationActivity::class.java.getDeclaredMethod("onNewIntent", Intent::class.java)
+			.apply { isAccessible = true }.invoke(
+				activity,
+				Intent().apply {
+					putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.TELEGRAM_ID)
+					putExtra(ConnectorConversationActivity.THREAD_ID, "other")
+				},
+			)
+		assertNull(adapter.onReplyClicked)
+		assertNull(adapter.onReactClicked)
 	}
 
 	@Test fun navigationClearsReplyOnlyForAnotherRoom() {
