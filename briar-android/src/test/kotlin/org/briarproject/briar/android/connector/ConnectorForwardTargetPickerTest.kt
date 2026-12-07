@@ -126,6 +126,33 @@ class ConnectorForwardTargetPickerTest {
 	}
 
 	@Test
+	fun testFilterFindsUntitledRoomByDisplayedId() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val untitled = createThread("!Untitled:example.org", "")
+		val targets = listOf(untitled, createThread("!other:example.org", "General"))
+		var selected: ConnectorThread? = null
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+			activity,
+			targets,
+			{ selected = it },
+		)
+		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		search.setText("!untitled:EXAMPLE")
+		assertEquals(1, list.adapter.count)
+		assertEquals("!Untitled:example.org", list.adapter.getItem(0))
+		search.setText("general")
+		assertEquals(1, list.adapter.count)
+		assertEquals("General", list.adapter.getItem(0))
+		search.setText("nomatch")
+		assertFalse(list.adapter.isEnabled(0))
+		search.setText("untitled")
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
+		assertEquals(untitled, selected)
+	}
+
+	@Test
 	fun testTargetPickerDialogCancelSendsNothing() {
 		val (activity, sender) = buildActivity()
 		val target = createThread(targetRoomId, "Target")

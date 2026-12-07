@@ -44,7 +44,8 @@ internal object ConnectorForwardTargetPicker {
 			override fun isEnabled(position: Int) = visibleTargets.isNotEmpty()
 		}
 		fun updateResults(query: String) {
-			visibleTargets = snapshot.filter { it.title.contains(query, ignoreCase = true) }
+			visibleTargets =
+				snapshot.filter { it.title.ifEmpty { it.threadId }.contains(query, ignoreCase = true) }
 			adapter.clear()
 			if (visibleTargets.isEmpty()) {
 				adapter.add(context.getString(R.string.connector_forward_filter_no_matches))
