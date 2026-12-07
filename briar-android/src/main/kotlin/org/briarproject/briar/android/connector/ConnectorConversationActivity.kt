@@ -2187,6 +2187,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			} catch (e: RuntimeException) {
 				null
 			}
+			val mayHaveMore = candidateThreads?.let {
+				ConnectorForwardTargetPicker.mayHaveMore(it)
+			} ?: false
 			val targets = candidateThreads?.let {
 				ConnectorForwardTargetPicker.filterTargets(it, sourceRoomId)
 			}
@@ -2210,13 +2213,17 @@ class ConnectorConversationActivity : BriarActivity() {
 					if (::list.isInitialized) {
 						BriarSnackbarBuilder().make(
 							list,
-							R.string.connector_forward_no_targets,
+							if (mayHaveMore) {
+								R.string.connector_forward_no_targets_may_have_more
+							} else {
+								R.string.connector_forward_no_targets
+							},
 							Snackbar.LENGTH_LONG,
 						).show()
 					}
 					return@runOnUiThread
 				}
-				showForwardTargetPicker(item, sender, targets)
+				showForwardTargetPicker(item, sender, targets, mayHaveMore)
 			}
 		}
 	}
@@ -2225,6 +2232,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		item: ConnectorConversationMessageItem,
 		sender: ConnectorTextSender,
 		targets: List<ConnectorThread>,
+		mayHaveMore: Boolean = false,
 	) {
 		activeForwardDialog?.dismiss()
 		activeForwardDialog = ConnectorForwardTargetPicker.showTargetPickerDialog(
@@ -2233,6 +2241,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			onTargetSelected = { target ->
 				showForwardConfirm(item, sender, target)
 			},
+			mayHaveMore = mayHaveMore,
 		)
 	}
 

@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.app.Application
 import android.content.DialogInterface
+import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ListView
@@ -317,6 +318,55 @@ class ConnectorForwardTargetPickerTest {
 	@Test
 	fun testEmptyResultShowsNoPicker() {
 		val (activity, _) = buildActivity()
+		activity.onForwardMessageClicked(createMessageItem("Sample"))
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.getActiveForwardDialog())
+	}
+
+	private fun rooms(n: Int) = (1..n).map { createThread("!r$it:example.org", "Room $it") }
+
+	private fun limitNoteViews(activity: ConnectorConversationActivity): List<View> {
+		val views = ArrayList<View>()
+		activity.getActiveForwardDialog()!!.window!!.decorView.findViewsWithText(
+			views,
+			activity.getString(R.string.connector_forward_limit_note),
+			View.FIND_VIEWS_WITH_TEXT,
+		)
+		return views
+	}
+
+	@Test
+	fun testMayHaveMoreOnlyAtLookupBound() {
+		assertFalse(ConnectorForwardTargetPicker.mayHaveMore(rooms(99)))
+		assertTrue(ConnectorForwardTargetPicker.mayHaveMore(rooms(100)))
+	}
+
+	@Test
+	fun testBoundCountsRoomsBeforeFiltering() {
+		val all = rooms(98) +
+			createThread(sourceRoomId, "Source") +
+			createThread("!inv:example.org", "Invite", isInvited = true)
+		assertTrue(ConnectorForwardTargetPicker.mayHaveMore(all))
+		assertEquals(98, ConnectorForwardTargetPicker.filterTargets(all, sourceRoomId).size)
+	}
+
+	@Test
+	fun testPickerShowsLimitNoteOnlyAtBound() {
+		val (atBound, _) = buildActivity(threadsProvider = { rooms(100) })
+		atBound.onForwardMessageClicked(createMessageItem("Sample"))
+		ShadowLooper.idleMainLooper()
+		assertEquals(1, limitNoteViews(atBound).size)
+		val (below, _) = buildActivity(threadsProvider = { rooms(99) })
+		below.onForwardMessageClicked(createMessageItem("Sample"))
+		ShadowLooper.idleMainLooper()
+		assertTrue(limitNoteViews(below).isEmpty())
+	}
+
+	@Test
+	fun testEmptyEligibleResultAtBoundShowsNoPicker() {
+		val all = (1..99).map { createThread("!inv$it:example.org", "Invite $it", isInvited = true) } +
+			createThread(sourceRoomId, "Source")
+		val (activity, _) = buildActivity(threadsProvider = { all })
 		activity.onForwardMessageClicked(createMessageItem("Sample"))
 		ShadowLooper.idleMainLooper()
 		assertNull(activity.getActiveForwardDialog())

@@ -193,6 +193,8 @@
 	<string name="connector_forward_target_title">Forward to…</string>
 	<string name="connector_forward_confirm_message">Forward this message to %1$s?</string>
 	<string name="connector_forward_no_targets">No other Matrix rooms available</string>
+	<string name="connector_forward_no_targets_may_have_more">No other Matrix rooms found among the rooms checked. More rooms may exist.</string>
+	<string name="connector_forward_limit_note">Only some rooms were checked, so more destinations may exist.</string>
 	<string name="connector_forward_load_failed">Could not load Matrix rooms. Try again.</string>
 	<string name="connector_conversation_react">React</string>
 	<string name="connector_conversation_reaction_failed">Reaction could not be added</string>

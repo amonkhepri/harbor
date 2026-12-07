@@ -7,6 +7,8 @@ import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.TextView
+import android.view.View
 import androidx.appcompat.app.AlertDialog
 import org.briarproject.briar.R
 import org.briarproject.briar.api.connector.ConnectorSources
@@ -21,6 +23,9 @@ internal object ConnectorForwardTargetPicker {
 				!it.isInvited &&
 				it.source.id == ConnectorSources.MATRIX_ID
 		}
+
+	/** True when the lookup reached its bound, so more rooms may exist (exactly the bound is possible too). */
+	fun mayHaveMore(threads: List<ConnectorThread>) = threads.size >= ROOM_LIMIT
 
 	private fun displayName(thread: ConnectorThread) = thread.title.ifEmpty { thread.threadId }
 
@@ -41,6 +46,7 @@ internal object ConnectorForwardTargetPicker {
 		targets: List<ConnectorThread>,
 		onTargetSelected: (ConnectorThread) -> Unit,
 		onCancel: (() -> Unit)? = null,
+		mayHaveMore: Boolean = false,
 	): AlertDialog {
 		var handled = false
 		val snapshot = targets.toList()
@@ -91,6 +97,15 @@ internal object ConnectorForwardTargetPicker {
 					1f,
 				),
 			)
+			if (mayHaveMore) {
+				addView(
+					TextView(context).apply {
+						setText(R.string.connector_forward_limit_note)
+						importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+						setPadding(0, 16, 0, 0)
+					},
+				)
+			}
 		}
 		val dialog = AlertDialog.Builder(context, R.style.BriarDialogTheme)
 			.setTitle(R.string.connector_forward_target_title)
