@@ -14,6 +14,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
+import androidx.core.os.ConfigurationCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.DiffUtil.ItemCallback
@@ -26,6 +27,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorSources
+import java.util.Locale
 
 internal class ConnectorConversationAdapter(
 	private val onDeleteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
@@ -388,9 +390,16 @@ internal class ConnectorConversationAdapter(
 					duration,
 					baseDetails.takeIf { it.isNotEmpty() },
 				)
-					.joinToString(" • ")
+					.reduceOrNull { acc, part ->
+						text.resources.getString(R.string.connector_file_details, acc, part)
+					}
+					.orEmpty()
 				val details = if (downloadStatus != null) {
-					if (mediaDetails.isNotEmpty()) "$mediaDetails • $downloadStatus" else downloadStatus
+					if (mediaDetails.isNotEmpty()) {
+						text.resources.getString(R.string.connector_file_details, mediaDetails, downloadStatus)
+					} else {
+						downloadStatus
+					}
 				} else {
 					mediaDetails
 				}
@@ -439,7 +448,7 @@ internal class ConnectorConversationAdapter(
 				fileDetails.text = ""
 				fileDetails.visibility = View.GONE
 				val photoText = if (item.type == ConnectorMessageType.PHOTO && downloadStatus != null) {
-					"$decoratedText • $downloadStatus"
+					text.resources.getString(R.string.connector_file_details, decoratedText, downloadStatus)
 				} else {
 					decoratedText
 				}
@@ -502,7 +511,7 @@ internal class ConnectorConversationAdapter(
 			date.text = if (item.dateMillis > 0) formatDate(date.context, item.dateMillis) else ""
 			if (item.connectorSource == ConnectorSources.MATRIX && item.dateMillis > 0) {
 				date.setOnClickListener {
-					val locale = date.resources.configuration.locale
+					val locale = ConfigurationCompat.getLocales(date.resources.configuration)[0] ?: Locale.getDefault()
 					Toast.makeText(
 						date.context,
 						ConnectorTimestampFormatter.format(item.dateMillis, locale),

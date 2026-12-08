@@ -83,10 +83,14 @@ internal object ConnectorFileMetadataFormatter {
 					mimeType ?: formattedSize,
 				)
 			else ->
-				resources.getString(R.string.connector_message_file) + ": " + fileName
+				resources.getString(
+					R.string.connector_file_accessibility_named,
+					resources.getString(R.string.connector_message_file),
+					fileName,
+				)
 		}
 		if (!downloadStatus.isNullOrEmpty()) {
-			base = "$base, $downloadStatus"
+			base = resources.getString(R.string.connector_file_accessibility, base, downloadStatus)
 		}
 		return if (reactionSummary.isNullOrEmpty()) {
 			base

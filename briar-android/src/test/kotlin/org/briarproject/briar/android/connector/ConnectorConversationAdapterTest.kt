@@ -66,14 +66,14 @@ class ConnectorConversationAdapterTest {
 		holder.bind(item)
 		assertTrue(date.performClick())
 		assertEquals(
-			ConnectorTimestampFormatter.format(item.dateMillis, context.resources.configuration.locale),
+			ConnectorTimestampFormatter.format(item.dateMillis, context.resources.configuration.locales[0]),
 			ShadowToast.getTextOfLatestToast(),
 		)
 		val next = item.copy(dateMillis = 2_000L)
 		holder.bind(next)
 		assertTrue(date.performClick())
 		assertEquals(
-			ConnectorTimestampFormatter.format(next.dateMillis, context.resources.configuration.locale),
+			ConnectorTimestampFormatter.format(next.dateMillis, context.resources.configuration.locales[0]),
 			ShadowToast.getTextOfLatestToast(),
 		)
 		holder.bind(item.copy(connectorSource = ConnectorSources.TELEGRAM))
