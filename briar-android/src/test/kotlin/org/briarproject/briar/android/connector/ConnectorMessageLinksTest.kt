@@ -41,6 +41,12 @@ class ConnectorMessageLinksTest {
 			"hTtPs://mixed.case.com/path" to listOf("https://mixed.case.com/path"),
 			"Check https://example.com." to listOf("https://example.com"),
 			"Visit (https://example.com/test) today!" to listOf("https://example.com/test"),
+			"See https://en.wikipedia.org/wiki/Foo_(bar) now" to
+				listOf("https://en.wikipedia.org/wiki/Foo_(bar)"),
+			"(https://en.wikipedia.org/wiki/Foo_(bar))." to
+				listOf("https://en.wikipedia.org/wiki/Foo_(bar)"),
+			"https://example.com/a) text" to listOf("https://example.com/a"),
+			"https://example.com/a(b" to listOf("https://example.com/a"),
 			"Two links: http://first.org and https://second.org/doc" to
 				listOf("http://first.org", "https://second.org/doc"),
 		)

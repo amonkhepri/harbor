@@ -34,7 +34,8 @@ internal object ConnectorMessageLinks {
 	}
 
 	private val WEB_URL_PATTERN: Pattern = Pattern.compile(
-		"https?://[a-zA-Z0-9+&@#/%?=~_|!:,.;()\\-]*[a-zA-Z0-9+&@#/%=~_|]",
+		"https?://(?:[a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))*" +
+			"(?:[a-zA-Z0-9+&@#/%=~_|]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))",
 		Pattern.CASE_INSENSITIVE,
 	)
 
