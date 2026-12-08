@@ -1288,6 +1288,19 @@ class ConnectorConversationRemoteRefreshTest {
 		drainWork()
 	}
 
+	@Test
+	fun unknownEncryptionNeverClaimsUnencrypted() {
+		assertNull(ConnectorConversationActivity.encryptionLabelRes(null))
+		assertEquals(
+			R.string.connector_conversation_encrypted,
+			ConnectorConversationActivity.encryptionLabelRes(true)
+		)
+		assertEquals(
+			R.string.connector_conversation_not_encrypted,
+			ConnectorConversationActivity.encryptionLabelRes(false)
+		)
+	}
+
 	private companion object {
 		/** All fixture messages share one local day, so the timeline has exactly one separator (MX-078). */
 		const val SEPARATORS = 1
