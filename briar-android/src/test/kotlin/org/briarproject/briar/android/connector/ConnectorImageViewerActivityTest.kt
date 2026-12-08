@@ -76,6 +76,15 @@ class ConnectorImageViewerActivityTest {
 	}
 
 	@Test
+	fun corruptStagedFileFails() {
+		val dir = File(cacheDir, "matrix_attachments/corrupt").apply { mkdirs() }
+		val file = File(dir, "photo.jpg").apply { writeBytes(ByteArray(64) { 0x7f }) }
+		val viewer = ConnectorImageViewerState()
+		viewer.load(file) { it.run() }
+		assertSame(ImageState.Failed, viewer.image.value)
+	}
+
+	@Test
 	fun loadIsNotRepeatedAcrossRecreation() {
 		val viewer = ConnectorImageViewerState()
 		val pending = mutableListOf<Runnable>()

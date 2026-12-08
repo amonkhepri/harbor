@@ -57,15 +57,17 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 		internal fun decodeImage(file: File, maxDimension: Int = MAX_IMAGE_DIMENSION): Bitmap? {
 			if (!file.isFile) return null
-			val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-			BitmapFactory.decodeFile(file.path, bounds)
-			if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-			val options = BitmapFactory.Options().apply {
-				inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
-			}
 			return try {
+				val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+				BitmapFactory.decodeFile(file.path, bounds)
+				if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+				val options = BitmapFactory.Options().apply {
+					inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+				}
 				BitmapFactory.decodeFile(file.path, options)
 			} catch (e: OutOfMemoryError) {
+				null
+			} catch (e: RuntimeException) {
 				null
 			}
 		}
