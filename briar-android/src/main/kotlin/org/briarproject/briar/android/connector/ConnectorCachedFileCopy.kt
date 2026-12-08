@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.FileNotFoundException
@@ -43,25 +44,60 @@ internal object ConnectorCachedFileCopy {
 		resolver: ContentResolver,
 		ioExecutor: Executor,
 		onComplete: (Result) -> Unit,
+	) = copy(source, destination, resolver, ioExecutor, DocumentsContract::deleteDocument, onComplete)
+
+	/** Variant with an injectable best-effort deleter for the partially written destination. */
+	fun copy(
+		source: File,
+		destination: Uri,
+		resolver: ContentResolver,
+		ioExecutor: Executor,
+		deleteDocument: (ContentResolver, Uri) -> Boolean,
+		onComplete: (Result) -> Unit,
 	) {
-		ioExecutor.execute { onComplete(copyOnIoThread(source, destination, resolver)) }
+		ioExecutor.execute {
+			onComplete(copyOnIoThread(source, destination, resolver, deleteDocument))
+		}
 	}
 
-	private fun copyOnIoThread(source: File, destination: Uri, resolver: ContentResolver): Result {
+	private fun copyOnIoThread(
+		source: File,
+		destination: Uri,
+		resolver: ContentResolver,
+		deleteDocument: (ContentResolver, Uri) -> Boolean,
+	): Result {
 		if (destination.scheme != "content") return Result.FAILED
 		if (!source.isFile) return Result.MISSING_SOURCE
+		var opened = false
 		return try {
 			source.inputStream().use { input ->
 				val output = resolver.openOutputStream(destination, "wt") ?: return Result.FAILED
+				opened = true
 				output.use { input.copyTo(it) }
 			}
 			Result.SAVED
 		} catch (e: FileNotFoundException) {
+			if (opened) discardPartial(destination, resolver, deleteDocument)
 			if (!source.isFile) Result.MISSING_SOURCE else Result.FAILED
 		} catch (e: IOException) {
+			if (opened) discardPartial(destination, resolver, deleteDocument)
 			Result.FAILED
 		} catch (e: RuntimeException) {
+			if (opened) discardPartial(destination, resolver, deleteDocument)
 			Result.FAILED
+		}
+	}
+
+	/** Best effort: providers that cannot delete leave the document in place. */
+	private fun discardPartial(
+		destination: Uri,
+		resolver: ContentResolver,
+		deleteDocument: (ContentResolver, Uri) -> Boolean,
+	) {
+		try {
+			deleteDocument(resolver, destination)
+		} catch (e: Exception) {
+			// Ignored: the save result stays FAILED.
 		}
 	}
 }

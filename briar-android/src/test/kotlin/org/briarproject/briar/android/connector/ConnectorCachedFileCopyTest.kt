@@ -71,4 +71,51 @@ class ConnectorCachedFileCopyTest {
 		}
 		assertEquals(ConnectorCachedFileCopy.Result.FAILED, result)
 	}
+
+	private class FailingOutput : java.io.OutputStream() {
+		override fun write(b: Int) = throw java.io.IOException("disk full")
+	}
+
+	@Test
+	fun midCopyFailureDeletesPartialDestinationOnce() {
+		val source = folder.newFile().apply { writeBytes(byteArrayOf(1, 2, 3)) }
+		`when`(resolver.openOutputStream(uri, "wt")).thenReturn(FailingOutput())
+		var deletes = 0
+		var result: ConnectorCachedFileCopy.Result? = null
+		ConnectorCachedFileCopy.copy(source, uri, resolver, Runnable::run, { _, _ ->
+			deletes++
+			true
+		}) { result = it }
+		assertEquals(ConnectorCachedFileCopy.Result.FAILED, result)
+		assertEquals(1, deletes)
+	}
+
+	@Test
+	fun deleteFailureStillReturnsFailed() {
+		val source = folder.newFile().apply { writeBytes(byteArrayOf(1)) }
+		`when`(resolver.openOutputStream(uri, "wt")).thenReturn(FailingOutput())
+		var result: ConnectorCachedFileCopy.Result? = null
+		ConnectorCachedFileCopy.copy(source, uri, resolver, Runnable::run, { _, _ ->
+			throw UnsupportedOperationException()
+		}) { result = it }
+		assertEquals(ConnectorCachedFileCopy.Result.FAILED, result)
+		ConnectorCachedFileCopy.copy(source, uri, resolver, Runnable::run, { _, _ -> false }) { result = it }
+		assertEquals(ConnectorCachedFileCopy.Result.FAILED, result)
+	}
+
+	@Test
+	fun successMissingSourceAndOpenFailureNeverDelete() {
+		var deletes = 0
+		val deleter = { _: ContentResolver, _: Uri ->
+			deletes++
+			true
+		}
+		val source = folder.newFile().apply { writeBytes(byteArrayOf(1)) }
+		`when`(resolver.openOutputStream(uri, "wt")).thenReturn(ByteArrayOutputStream())
+		ConnectorCachedFileCopy.copy(source, uri, resolver, Runnable::run, deleter, {})
+		ConnectorCachedFileCopy.copy(folder.root.resolve("missing"), uri, resolver, Runnable::run, deleter, {})
+		`when`(resolver.openOutputStream(uri, "wt")).thenThrow(FileNotFoundException())
+		ConnectorCachedFileCopy.copy(source, uri, resolver, Runnable::run, deleter, {})
+		assertEquals(0, deletes)
+	}
 }
