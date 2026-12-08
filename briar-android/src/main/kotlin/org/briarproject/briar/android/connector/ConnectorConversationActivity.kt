@@ -250,7 +250,8 @@ class ConnectorConversationActivity : BriarActivity() {
 					false
 				}
 			} catch (ignored: Exception) {
-				false
+				// An archive that cannot be inspected fails closed, like the oversized-entry case.
+				true
 			}
 		}
 
