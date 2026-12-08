@@ -183,4 +183,17 @@ class ConnectorConversationActivityTest {
 			)
 		)
 	}
+
+	@Test
+	fun unknownEncryptionNeverClaimsUnencrypted() {
+		assertNull(ConnectorConversationActivity.encryptionLabelRes(null))
+		assertEquals(
+			R.string.connector_conversation_encrypted,
+			ConnectorConversationActivity.encryptionLabelRes(true)
+		)
+		assertEquals(
+			R.string.connector_conversation_not_encrypted,
+			ConnectorConversationActivity.encryptionLabelRes(false)
+		)
+	}
 }

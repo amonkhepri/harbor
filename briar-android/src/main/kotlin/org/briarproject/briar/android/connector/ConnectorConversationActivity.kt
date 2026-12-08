@@ -1330,6 +1330,7 @@ class ConnectorConversationActivity : BriarActivity() {
 						val isEncrypted = try {
 							activeConnector.getThreadEncryption(threadId)
 						} catch (e: RuntimeException) {
+							READ_MARKER_LOG.warning("Loading a connector room encryption state failed")
 							null
 						}
 						val memberCount = try {
