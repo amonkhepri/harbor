@@ -1,9 +1,11 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import androidx.appcompat.widget.Toolbar
+import androidx.exifinterface.media.ExifInterface
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import org.briarproject.briar.R
 import org.junit.Assert.assertEquals
@@ -103,5 +105,45 @@ class ConnectorImageViewerActivityTest {
 		)
 		val root = LayoutInflater.from(themed).inflate(R.layout.activity_connector_image_viewer, null)
 		assertNotNull(root.findViewById<Toolbar>(R.id.toolbar))
+	}
+
+	private fun bitmap() = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888)
+
+	@Test
+	fun normalOrientationIsUnchanged() {
+		val b = bitmap()
+		assertSame(b, ConnectorImageViewerActivity.orient(b, ExifInterface.ORIENTATION_NORMAL))
+		assertSame(b, ConnectorImageViewerActivity.orient(b, ExifInterface.ORIENTATION_UNDEFINED))
+	}
+
+	@Test
+	fun rotatedOrientationsSwapDimensions() {
+		for (o in listOf(
+			ExifInterface.ORIENTATION_ROTATE_90,
+			ExifInterface.ORIENTATION_ROTATE_270,
+			ExifInterface.ORIENTATION_TRANSPOSE,
+			ExifInterface.ORIENTATION_TRANSVERSE,
+		)) {
+			val r = ConnectorImageViewerActivity.orient(bitmap(), o)
+			assertEquals(2, r.width)
+			assertEquals(4, r.height)
+		}
+		val r = ConnectorImageViewerActivity.orient(bitmap(), ExifInterface.ORIENTATION_ROTATE_180)
+		assertEquals(4, r.width)
+		assertEquals(2, r.height)
+	}
+
+	@Test
+	fun missingOrCorruptExifReadsAsNormal() {
+		val dir = File(cacheDir, "matrix_attachments/exif").apply { mkdirs() }
+		val corrupt = File(dir, "bad.jpg").apply { writeBytes(ByteArray(64) { 0x7f }) }
+		assertEquals(
+			ExifInterface.ORIENTATION_NORMAL,
+			ConnectorImageViewerActivity.readOrientation(corrupt),
+		)
+		assertEquals(
+			ExifInterface.ORIENTATION_NORMAL,
+			ConnectorImageViewerActivity.readOrientation(File(dir, "gone.jpg")),
+		)
 	}
 }
