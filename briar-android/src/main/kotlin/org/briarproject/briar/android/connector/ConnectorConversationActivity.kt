@@ -172,6 +172,8 @@ internal class ConnectorConversationRetryOwner {
 class ConnectorConversationActivity : BriarActivity() {
 
 	companion object {
+		internal val READ_MARKER_LOG: java.util.logging.Logger =
+			java.util.logging.Logger.getLogger(ConnectorConversationActivity::class.java.name)
 		const val SOURCE_ID = "connector.SOURCE_ID"
 		const val THREAD_ID = "connector.THREAD_ID"
 		const val THREAD_TITLE = "connector.THREAD_TITLE"
@@ -1411,10 +1413,14 @@ class ConnectorConversationActivity : BriarActivity() {
 		val marker = readMarker ?: return
 		synchronized(readStateLock) {
 			if (unreadPending || !loadOwner.owns(loadGeneration)) return
-			try {
+			// A failure leaves the room unread; the next open/refresh calls this again, so no
+			// retry loop is needed. The message is deliberately content-free.
+			val marked = try {
 				marker.markThreadRead(threadId)
 			} catch (e: RuntimeException) {
+				false
 			}
+			if (!marked) READ_MARKER_LOG.warning("Marking a connector conversation read failed")
 		}
 	}
 

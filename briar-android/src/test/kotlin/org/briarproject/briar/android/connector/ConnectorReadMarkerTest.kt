@@ -85,6 +85,8 @@ class ConnectorReadMarkerTest {
 		}
 		override val source get() = ConnectorSources.MATRIX
 		var marks = 0
+		var readResult = true
+		var readThrows = false
 		var unreadMarks = 0
 		var unreadResult = true
 		var beforeRead: () -> Unit = {}
@@ -102,7 +104,8 @@ class ConnectorReadMarkerTest {
 			beforeRead()
 			assertEquals("room", threadId)
 			marks++
-			return true
+			if (readThrows) throw IllegalStateException("room event")
+			return readResult
 		}
 	}
 
@@ -432,6 +435,45 @@ class ConnectorReadMarkerTest {
 		load(activity)
 		work.removeAt(0).run()
 		assertEquals(2, connector.marks)
+	}
+
+	@Test fun failedMarkReadLogsContentFreeAndRetriesOnNextRefreshOnly() {
+		val records = mutableListOf<java.util.logging.LogRecord>()
+		val handler = object : java.util.logging.Handler() {
+			override fun publish(record: java.util.logging.LogRecord) {
+				records.add(record)
+			}
+			override fun flush() {}
+			override fun close() {}
+		}
+		ConnectorConversationActivity.READ_MARKER_LOG.addHandler(handler)
+		try {
+			for (throws in listOf(false, true)) {
+				records.clear()
+				val connector = MarkingConnector().apply {
+					readResult = false
+					readThrows = throws
+				}
+				val activity = activity(connector)
+				load(activity, initial = true)
+				work.removeAt(0).run()
+				assertEquals(1, connector.marks)
+				assertEquals(1, records.size)
+				assertEquals(0, work.size)
+				val message = records[0].message
+				assertEquals(false, message.contains("room"))
+				assertEquals(false, message.contains("event"))
+				connector.readResult = true
+				connector.readThrows = false
+				load(activity)
+				work.removeAt(0).run()
+				assertEquals(2, connector.marks)
+				assertEquals(1, records.size)
+				assertEquals(0, work.size)
+			}
+		} finally {
+			ConnectorConversationActivity.READ_MARKER_LOG.removeHandler(handler)
+		}
 	}
 
 	@Test fun unauthorizedAndFailedLoadsNeverMark() {
