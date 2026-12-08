@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.core.os.ConfigurationCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.recyclerview.widget.RecyclerView
 import java.time.Duration
@@ -66,14 +67,14 @@ class ConnectorConversationAdapterTest {
 		holder.bind(item)
 		assertTrue(date.performClick())
 		assertEquals(
-			ConnectorTimestampFormatter.format(item.dateMillis, context.resources.configuration.locales[0]),
+			ConnectorTimestampFormatter.format(item.dateMillis, ConfigurationCompat.getLocales(context.resources.configuration)[0]!!),
 			ShadowToast.getTextOfLatestToast(),
 		)
 		val next = item.copy(dateMillis = 2_000L)
 		holder.bind(next)
 		assertTrue(date.performClick())
 		assertEquals(
-			ConnectorTimestampFormatter.format(next.dateMillis, context.resources.configuration.locales[0]),
+			ConnectorTimestampFormatter.format(next.dateMillis, ConfigurationCompat.getLocales(context.resources.configuration)[0]!!),
 			ShadowToast.getTextOfLatestToast(),
 		)
 		holder.bind(item.copy(connectorSource = ConnectorSources.TELEGRAM))
