@@ -409,12 +409,18 @@ internal class ConnectorConversationAdapter(
 					ConnectorFileMetadataFormatter.formatFileAccessibility(
 						text.resources,
 						if (isVideo) {
-							"${text.resources.getString(R.string.connector_message_video)}: $decoratedText"
+							text.resources.getString(
+								R.string.connector_file_accessibility_named,
+								text.resources.getString(R.string.connector_message_video),
+								decoratedText,
+							)
 						} else {
 							decoratedText
 						},
 						mimeType,
-						listOfNotNull(formattedSize, duration).joinToString(", ").ifEmpty { null },
+						listOfNotNull(formattedSize, duration).reduceOrNull { acc, part ->
+							text.resources.getString(R.string.connector_file_accessibility, acc, part)
+						},
 						allReactions,
 						downloadStatus,
 					)
