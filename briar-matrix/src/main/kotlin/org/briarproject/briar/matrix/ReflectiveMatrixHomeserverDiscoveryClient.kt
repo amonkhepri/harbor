@@ -367,6 +367,13 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	}
 	private val typingLanes = mutableMapOf<String, TypingLane>()
 	private val activeRoomSubscriptions = mutableSetOf<RoomSubscription>()
+
+	// MX-070: one SDK sync service shared by all live room subscriptions. It runs only while
+	// at least one subscription is open (screen in the foreground), so backgrounding stops it
+	// and returning to the foreground starts exactly one again. Not held under lifecycleLock.
+	private val roomSyncLock = Any()
+	private var roomSyncService: Any? = null
+	private var roomSyncHolders = 0
 	private val activeTypingSubscriptions = mutableSetOf<TypingSubscription>()
 	private val activeVerificationSessions = mutableSetOf<MatrixVerificationSessionHandle>()
 	private val inFlightReactions = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -3103,6 +3110,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				override fun cancel() {
 					if (!subscriptionCancelled.compareAndSet(false, true)) return
 					synchronized(lifecycleLock) { activeRoomSubscriptions.remove(this) }
+					releaseRoomSync()
 					cancelAndCloseQuietly(createdTask)
 					closeQuietly(retainedTimeline)
 					closeQuietly(retainedRoom)
@@ -3110,6 +3118,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 
 				override fun close() = cancel()
 			}
+			acquireRoomSync(client)
 			val current = synchronized(lifecycleLock) {
 				(activeGeneration === generation).also { if (it) activeRoomSubscriptions.add(sub) }
 			}
@@ -3136,6 +3145,45 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			closeQuietly(room)
 			null
 		}
+	}
+
+	private fun acquireRoomSync(client: Any) {
+		synchronized(roomSyncLock) {
+			roomSyncHolders++
+			if (roomSyncService != null) return
+			var service: Any? = null
+			try {
+				val builderMethod = client.javaClass.methods.firstOrNull {
+					it.name == "syncService" && it.parameterTypes.isEmpty()
+				} ?: return
+				val builder = builderMethod.invoke(client)
+				service =
+					invokeCloseableValue(builder, "finish", emptyArray(), emptyArray(), ::closeQuietly)
+				invokeUnit(service, "start", emptyArray(), emptyArray())
+				roomSyncService = service
+			} catch (e: InterruptedException) {
+				Thread.currentThread().interrupt()
+				closeQuietly(service)
+			} catch (e: Exception) {
+				closeQuietly(service)
+			} catch (e: LinkageError) {
+				closeQuietly(service)
+			}
+		}
+	}
+
+	private fun releaseRoomSync() {
+		val service = synchronized(roomSyncLock) {
+			if (roomSyncHolders > 0) roomSyncHolders--
+			if (roomSyncHolders == 0) roomSyncService.also { roomSyncService = null } else null
+		} ?: return
+		try {
+			invokeUnit(service, "stop", emptyArray(), emptyArray())
+		} catch (e: Exception) {
+			// Closing below still releases the native handle.
+		} catch (e: LinkageError) {
+		}
+		closeQuietly(service)
 	}
 
 	// Caller holds lifecycleLock. Only detaches; the native teardown happens in
