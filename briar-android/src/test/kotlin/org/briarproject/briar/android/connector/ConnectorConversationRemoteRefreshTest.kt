@@ -87,9 +87,15 @@ class ConnectorConversationRemoteRefreshTest {
 		val messages = mutableListOf<ConnectorMessage>()
 		var downloadFailure: ConnectorFileDownloader.FailureCause? = null
 		var ignoreCancellation = false
+		var sessionExpired = false
+		var loadCount = 0
 
-		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
-			ConnectorMessageReadResult.Success(messages.toList())
+		override fun isSessionExpired() = sessionExpired
+
+		override fun getRecentMessageReadResult(threadId: String, limit: Int): ConnectorMessageReadResult {
+			loadCount++
+			return ConnectorMessageReadResult.Success(messages.toList())
+		}
 
 		override fun sendText(threadId: String, text: String) = true
 		override fun deleteMessage(threadId: String, messageId: String) = true
@@ -336,12 +342,55 @@ class ConnectorConversationRemoteRefreshTest {
 	}
 
 	@Test
-	fun foregroundReturnConsumesRefreshFlagOnce() {
+	fun resumeAfterBackgroundLoadsLatestHistoryExactlyOnce() {
 		val activity = createActivity()
-		assertFalse(activity.consumeForegroundReturn())
+		start(activity)
+		drainWork()
+		val loadsBefore = fakeConnector.loadCount
+
+		// Backgrounded: observer cancelled, a remote message arrives unobserved.
 		activity.markBackgrounded()
-		assertTrue(activity.consumeForegroundReturn())
-		assertFalse(activity.consumeForegroundReturn())
+		activity.stopRoomObserver()
+		fakeConnector.messages.add(
+			ConnectorMessage(
+				source = ConnectorSources.MATRIX,
+				threadId = "!room1:matrix.org",
+				messageId = "\$background1",
+				dateSeconds = 2000,
+				isOutgoing = false,
+				text = "Sent while backgrounded",
+				sourceMessageOrder = 2000L,
+				type = ConnectorMessageType.TEXT,
+			),
+		)
+		// Foreground: onStart rebuilds the observer, onResume reloads.
+		start(activity)
+		activity.reloadOnResume()
+		drainWork()
+
+		assertEquals(loadsBefore + 1, fakeConnector.loadCount)
+		assertEquals(
+			listOf("Sent while backgrounded"),
+			messageState(activity).messages.map { it.text },
+		)
+
+		// A second resume without a background trip does not reload again.
+		activity.reloadOnResume()
+		drainWork()
+		assertEquals(loadsBefore + 1, fakeConnector.loadCount)
+	}
+
+	@Test
+	fun resumeAfterBackgroundDoesNotLoadWhenSessionExpired() {
+		val activity = createActivity()
+		start(activity)
+		drainWork()
+		val loadsBefore = fakeConnector.loadCount
+		fakeConnector.sessionExpired = true
+		activity.markBackgrounded()
+		activity.reloadOnResume()
+		drainWork()
+		assertEquals(loadsBefore, fakeConnector.loadCount)
 	}
 
 	@Test

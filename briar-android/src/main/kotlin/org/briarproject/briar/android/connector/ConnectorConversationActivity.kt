@@ -926,6 +926,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	override fun onResume() {
 		super.onResume()
 		composerResumed = true
+		reloadOnResume()
+	}
+
+	internal fun reloadOnResume() {
 		val returningFromBackground = consumeForegroundReturn()
 		if (connector?.isSessionExpired() == false &&
 			(returningFromBackground || messageState.visibleStatusText != null)
