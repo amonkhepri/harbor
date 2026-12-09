@@ -583,6 +583,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var typingObserverSubscription: ConnectorTypingObserver.TypingSubscription? = null
 	private var typingGeneration: Any? = null
 	private var automaticRefreshRunning = false
+	private var refreshOnForegroundReturn = false
 	private val automaticRefresh = Runnable {
 		if (!automaticRefreshRunning && !messageState.isLoading) loadMessages(showLoading = false)
 	}
@@ -907,6 +908,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onStop() {
 		observersStarted = false
+		markBackgrounded()
 		stopRoomObserver()
 		stopTypingObserver()
 		list.stopPeriodicUpdate()
@@ -914,12 +916,22 @@ class ConnectorConversationActivity : BriarActivity() {
 		super.onStop()
 	}
 
+	internal fun markBackgrounded() {
+		refreshOnForegroundReturn = true
+	}
+
+	internal fun consumeForegroundReturn(): Boolean =
+		refreshOnForegroundReturn.also { refreshOnForegroundReturn = false }
+
 	override fun onResume() {
 		super.onResume()
 		composerResumed = true
+		val returningFromBackground = consumeForegroundReturn()
 		if (connector?.isSessionExpired() == false &&
-			messageState.visibleStatusText != null
+			(returningFromBackground || messageState.visibleStatusText != null)
 		) {
+			// The room observer swallows its initial diff, so history that arrived while
+			// stopped is only picked up by an explicit reload on foreground return.
 			loadMessages(showLoading = false)
 		}
 	}

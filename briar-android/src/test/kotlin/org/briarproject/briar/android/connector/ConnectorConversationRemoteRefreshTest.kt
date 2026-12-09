@@ -336,6 +336,31 @@ class ConnectorConversationRemoteRefreshTest {
 	}
 
 	@Test
+	fun foregroundReturnConsumesRefreshFlagOnce() {
+		val activity = createActivity()
+		assertFalse(activity.consumeForegroundReturn())
+		activity.markBackgrounded()
+		assertTrue(activity.consumeForegroundReturn())
+		assertFalse(activity.consumeForegroundReturn())
+	}
+
+	@Test
+	fun restartedObserverReplacesCancelledOneWithoutDuplicates() {
+		val activity = createActivity()
+		start(activity)
+		drainWork()
+		val first = fakeConnector.activeSubscription!!
+		activity.markBackgrounded()
+		activity.stopRoomObserver()
+		assertTrue(first.cancelled)
+		start(activity)
+		drainWork()
+		val second = fakeConnector.activeSubscription!!
+		assertFalse(second === first)
+		assertFalse(second.cancelled)
+	}
+
+	@Test
 	fun screenDestructionCancelsObserverAndStopsCallbacks() {
 		val activity = createActivity()
 		start(activity)
