@@ -2,6 +2,7 @@ package org.matrix.rustcomponents.sdk
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -1206,6 +1207,11 @@ class ClientBuilder : AutoCloseable {
 		return suspendCoroutine { continuation ->
 			Thread {
 				if (FakeMatrixSdkState.asyncDelayMs > 0) Thread.sleep(FakeMatrixSdkState.asyncDelayMs)
+				if (FakeMatrixSdkState.buildRequiresDispatcher &&
+					continuation.context[ContinuationInterceptor] == null
+				) {
+					return@Thread
+				}
 				val asyncFailure = FakeMatrixSdkState.failureToThrow
 				if (asyncFailure != null && FakeMatrixSdkState.failAsynchronously) {
 					continuation.resumeWithException(asyncFailure)
@@ -1477,6 +1483,9 @@ object FakeMatrixSdkState {
 	var failureToThrow: ClientBuildException? = null
 	var failAsynchronously = false
 	var suspendAsynchronously = false
+
+	/** Mirrors SDK 26.08.05: build() never completes unless its context has a dispatcher (MX-071a). */
+	var buildRequiresDispatcher = false
 	var asyncDelayMs = 0L
 	var buildCallCount = 0
 	var clientCloseCount = 0
@@ -1707,6 +1716,7 @@ object FakeMatrixSdkState {
 		failureToThrow = null
 		failAsynchronously = false
 		suspendAsynchronously = false
+		buildRequiresDispatcher = false
 		asyncDelayMs = 0L
 		buildCallCount = 0
 		clientCloseCount = 0

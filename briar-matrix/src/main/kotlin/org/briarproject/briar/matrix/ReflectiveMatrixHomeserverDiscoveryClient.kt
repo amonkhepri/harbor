@@ -4186,8 +4186,12 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		val outcome = AtomicReference<Result<Any?>>()
 		val latch = CountDownLatch(1)
 		val claimed = AtomicBoolean(false)
+		// MX-071a: ClientBuilder.build() never completes under an EmptyCoroutineContext
+		// (nor a Job-only one) on SDK 26.08.05; with a dispatcher it finishes in well
+		// under a second, as it does for a structured caller.
+		val job = newCoroutineJob()
 		val continuation = object : Continuation<Any?> {
-			override val context: CoroutineContext = EmptyCoroutineContext
+			override val context: CoroutineContext = sdkCallContext(job)
 			override fun resumeWith(result: Result<Any?>) {
 				outcome.set(result)
 				latch.countDown()
@@ -4210,6 +4214,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		if (!completedInTime && claimed.compareAndSet(false, true)) {
 			// Won the race to claim abandonment before resumeWith could: no result
 			// is available yet, and any later delivery closes itself.
+			cancelCoroutineJob(job)
 			throw DiscoveryAdapterFailure()
 		}
 		// Either the latch reached zero before timing out, or resumeWith claimed
@@ -4217,6 +4222,37 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		// to consume the outcome now.
 		return (outcome.get() ?: throw DiscoveryAdapterFailure()).getOrThrow()
 			?: throw DiscoveryAdapterFailure()
+	}
+
+	/** Creates a `kotlinx.coroutines.Job` reflectively, or null if unavailable. */
+	private fun newCoroutineJob(): Any? = try {
+		val jobKt = Class.forName("kotlinx.coroutines.JobKt")
+		jobKt.getMethod("Job", Class.forName("kotlinx.coroutines.Job")).invoke(null, null)
+	} catch (e: Exception) {
+		null
+	}
+
+	/** [job] plus `Dispatchers.Default` when available; the SDK needs a dispatcher to complete. */
+	private fun sdkCallContext(job: Any?): CoroutineContext {
+		var context: CoroutineContext = job as? CoroutineContext ?: EmptyCoroutineContext
+		try {
+			val dispatchers = Class.forName("kotlinx.coroutines.Dispatchers")
+			val default = dispatchers.getMethod("getDefault").invoke(dispatchers.getField("INSTANCE").get(null))
+			if (default is CoroutineContext) context += default
+		} catch (e: Exception) {
+			// Fall back to the job alone.
+		}
+		return context
+	}
+
+	private fun cancelCoroutineJob(job: Any?) {
+		if (job == null) return
+		try {
+			job.javaClass.methods.firstOrNull {
+				it.name == "cancel" && it.parameterTypes.size == 1 &&
+					CancellationException::class.java.isAssignableFrom(it.parameterTypes[0])
+			}?.invoke(job, CancellationException("Matrix client build finished"))
+		} catch (ignored: Exception) {}
 	}
 
 	private fun mapThrowable(throwable: Throwable): RecoverableErrorDetail =
@@ -4277,8 +4313,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		)
 		val outcome = AtomicReference<Result<Any?>>()
 		val latch = CountDownLatch(1)
+		val job = newCoroutineJob()
 		val continuation = object : Continuation<Any?> {
-			override val context: CoroutineContext = EmptyCoroutineContext
+			override val context: CoroutineContext = sdkCallContext(job)
 			override fun resumeWith(result: Result<Any?>) {
 				outcome.set(result)
 				latch.countDown()
@@ -4286,7 +4323,10 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 		val invokeResult = method.invoke(target, *(arguments + continuation))
 		if (invokeResult !== COROUTINE_SUSPENDED) return invokeResult
-		if (!latch.await(discoveryTimeoutMs, TimeUnit.MILLISECONDS)) throw DiscoveryAdapterFailure()
+		if (!latch.await(discoveryTimeoutMs, TimeUnit.MILLISECONDS)) {
+			cancelCoroutineJob(job)
+			throw DiscoveryAdapterFailure()
+		}
 		return (outcome.get() ?: throw DiscoveryAdapterFailure()).getOrThrow()
 	}
 

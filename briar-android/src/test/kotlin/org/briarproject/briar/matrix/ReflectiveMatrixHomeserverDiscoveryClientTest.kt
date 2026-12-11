@@ -36,6 +36,17 @@ class ReflectiveMatrixHomeserverDiscoveryClientTest {
 	}
 
 	@Test
+	fun `login builds the client under a dispatcher-backed coroutine context`() {
+		FakeMatrixSdkState.suspendAsynchronously = true
+		FakeMatrixSdkState.buildRequiresDispatcher = true
+		val client = newSessionClient()
+		assertEquals(
+			NONE,
+			client.login("https://matrix.example.org", "alice", "password", fakeStoreConfiguration()),
+		)
+	}
+
+	@Test
 	fun `structured rate limits propagate optional login delay`() {
 		val client = newSessionClient()
 		for (delay in listOf(1500uL, 0uL, null)) {
