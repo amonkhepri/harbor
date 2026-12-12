@@ -34,6 +34,7 @@ data class ConnectorConversationMessageItem(
 	val isHighlighted: Boolean = false,
 	val isNotice: Boolean = false,
 	val replyReference: ConnectorReplyReference? = null,
+	val decryptionSessionId: String? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -68,6 +69,7 @@ data class ConnectorConversationMessageItem(
 					it.type == ConnectorMessageType.PHOTO ||
 						it.type == ConnectorMessageType.FILE ||
 						it.type == ConnectorMessageType.DELETED ||
+						it.type == ConnectorMessageType.UNDECRYPTABLE ||
 						it.text.trim().isNotEmpty()
 				}
 				.map { from(it) }
@@ -166,6 +168,7 @@ data class ConnectorConversationMessageItem(
 				isHighlighted = message.isHighlighted,
 				isNotice = message.isNotice,
 				replyReference = message.replyReference,
+				decryptionSessionId = message.decryptionSessionId,
 			)
 	}
 }

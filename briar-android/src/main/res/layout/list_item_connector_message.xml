@@ -78,6 +78,14 @@
 		android:textColor="?android:attr/textColorPrimary"
 		android:textSize="@dimen/text_size_medium" />
 
+	<Button
+		android:id="@+id/connectorDecryptRetry"
+		android:layout_width="wrap_content"
+		android:layout_height="wrap_content"
+		android:minHeight="48dp"
+		android:text="@string/connector_decrypt_retry"
+		android:visibility="gone" />
+
 	<org.briarproject.briar.android.connector.ConnectorReactionFlowLayout
 		android:id="@+id/connectorReactionChips"
 		android:layout_width="match_parent"

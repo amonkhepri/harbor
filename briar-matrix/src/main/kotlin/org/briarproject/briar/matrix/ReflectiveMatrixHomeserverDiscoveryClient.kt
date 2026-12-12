@@ -3054,6 +3054,16 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	override fun getMediaThumbnail(mediaUrl: String, width: Int, height: Int): ByteArray? =
 		getMediaThumbnail(ConnectorAttachmentMetadata(uri = mediaUrl), width, height)
 
+	private val decryptionRetries = mutableMapOf<Any, Pair<String, (String) -> Boolean>>()
+
+	override fun retryDecryption(roomId: String, sessionId: String): Boolean {
+		if (sessionId.isBlank()) return false
+		val retry = synchronized(lifecycleLock) {
+			decryptionRetries.values.firstOrNull { it.first == roomId }?.second
+		} ?: return false
+		return retry(sessionId)
+	}
+
 	@Synchronized
 	override fun observeRoom(roomId: String, onUpdate: () -> Unit): RoomSubscription? {
 		if (roomId.isBlank()) return null
@@ -3109,10 +3119,13 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			val sub = object : RoomSubscription {
 				override fun cancel() {
 					if (!subscriptionCancelled.compareAndSet(false, true)) return
-					synchronized(lifecycleLock) { activeRoomSubscriptions.remove(this) }
+					synchronized(lifecycleLock) {
+						activeRoomSubscriptions.remove(this)
+						decryptionRetries.remove(this)
+					}
 					releaseRoomSync()
 					cancelAndCloseQuietly(createdTask)
-					closeQuietly(retainedTimeline)
+					synchronized(subscriptionCancelled) { closeQuietly(retainedTimeline) }
 					closeQuietly(retainedRoom)
 				}
 
@@ -3120,7 +3133,28 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			}
 			acquireRoomSync(client)
 			val current = synchronized(lifecycleLock) {
-				(activeGeneration === generation).also { if (it) activeRoomSubscriptions.add(sub) }
+				(activeGeneration === generation).also { current ->
+					if (current) {
+						activeRoomSubscriptions.add(sub)
+						decryptionRetries[sub] = roomId to { sessionId ->
+							synchronized(subscriptionCancelled) {
+								if (subscriptionCancelled.get()) {
+									false
+								} else {
+									try {
+										loadedTimeline.javaClass.getMethod("retryDecryption", List::class.java)
+											.invoke(loadedTimeline, listOf(sessionId))
+										true
+									} catch (_: Exception) {
+										false
+									} catch (_: LinkageError) {
+										false
+									}
+								}
+							}
+						}
+					}
+				}
 			}
 			if (!current) {
 				// Native teardown must run outside lifecycleLock (see saveSession).
@@ -3496,7 +3530,18 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				null
 			}
 			// sdk-android:26.08.05 exposes Redacted as a payload-free singleton.
-			if (kind.javaClass.simpleName == "Redacted") {
+			if (kind.javaClass.simpleName in setOf("Redacted", "UnableToDecrypt")) {
+				val unable = kind.javaClass.simpleName == "UnableToDecrypt"
+				val sessionId = if (unable) {
+					val encrypted = kind.javaClass.getMethod("getMsg").invoke(kind)
+					if (encrypted.javaClass.simpleName == "MegolmV1AesSha2") {
+						encrypted.javaClass.getMethod("getSessionId").invoke(encrypted) as? String
+					} else {
+						null
+					}
+				} else {
+					null
+				}
 				val timestamp = eventClass.getMethod(TIMESTAMP_GETTER_NAME).invoke(event) as Long
 				return MatrixMessageSnapshot(
 					eventId = identifier.javaClass.getMethod("getEventId").invoke(identifier) as String,
@@ -3504,7 +3549,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					bodyText = "",
 					originServerTimestampSeconds = (timestamp.toULong() / 1_000uL).toLong(),
 					isOutgoing = eventClass.getMethod("isOwn").invoke(event) as Boolean,
-					type = ConnectorMessageType.DELETED,
+					type = if (unable) ConnectorMessageType.UNDECRYPTABLE else ConnectorMessageType.DELETED,
+					decryptionSessionId = sessionId,
 					hasPeerReceipt = hasPeerReceipt,
 					senderDisplayName = senderDisplayName,
 					isEmote = false,
@@ -4237,7 +4283,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		var context: CoroutineContext = job as? CoroutineContext ?: EmptyCoroutineContext
 		try {
 			val dispatchers = Class.forName("kotlinx.coroutines.Dispatchers")
-			val default = dispatchers.getMethod("getDefault").invoke(dispatchers.getField("INSTANCE").get(null))
+			val default = dispatchers.getMethod(
+				"getDefault",
+			).invoke(dispatchers.getField("INSTANCE").get(null))
 			if (default is CoroutineContext) context += default
 		} catch (e: Exception) {
 			// Fall back to the job alone.
@@ -4249,7 +4297,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		if (job == null) return
 		try {
 			job.javaClass.methods.firstOrNull {
-				it.name == "cancel" && it.parameterTypes.size == 1 &&
+				it.name == "cancel" &&
+					it.parameterTypes.size == 1 &&
 					CancellationException::class.java.isAssignableFrom(it.parameterTypes[0])
 			}?.invoke(job, CancellationException("Matrix client build finished"))
 		} catch (ignored: Exception) {}

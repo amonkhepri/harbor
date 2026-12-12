@@ -97,7 +97,11 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorTypingObserver,
 	ConnectorThumbnailLoader,
 	ConnectorOlderMessageLoader,
-	ConnectorReconnectAction {
+	ConnectorReconnectAction,
+	org.briarproject.briar.api.connector.ConnectorDecryptionRetry {
+	override fun retryDecryption(threadId: String, sessionId: String): Boolean =
+		isAuthorized() && messageSnapshotClient.retryDecryption(threadId, sessionId)
+
 	override val source: ConnectorSource = ConnectorSources.MATRIX
 
 	override fun isEnabled(): Boolean = true
@@ -288,6 +292,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			text = snapshot.bodyText,
 			sourceMessageOrder = snapshot.originServerTimestampSeconds,
 			type = snapshot.type,
+			decryptionSessionId = snapshot.decryptionSessionId,
 			isEdited = snapshot.isEdited,
 			isReply = snapshot.isReply,
 			replyReference = snapshot.replyReference,

@@ -43,6 +43,7 @@ internal class ConnectorConversationAdapter(
 	var onCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onForwardClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onSaveCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+	var onDecryptClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
 
 	override fun getItemViewType(position: Int): Int = when (getItem(position)) {
@@ -89,6 +90,16 @@ internal class ConnectorConversationAdapter(
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.bind(row.item)
+				val retry = holder.itemView.findViewById<View>(R.id.connectorDecryptRetry)
+				retry.visibility = if (row.item.type == ConnectorMessageType.UNDECRYPTABLE &&
+					!row.item.decryptionSessionId.isNullOrBlank() &&
+					onDecryptClicked != null
+				) {
+					View.VISIBLE
+				} else {
+					View.GONE
+				}
+				retry.setOnClickListener { onDecryptClicked?.invoke(row.item) }
 			}
 			is ConnectorConversationRow.DaySeparator ->
 				(holder as DaySeparatorViewHolder).bind(row.dayStartMillis)
@@ -286,6 +297,8 @@ internal class ConnectorConversationAdapter(
 			val messageText = when (item.type) {
 				ConnectorMessageType.PHOTO -> text.resources.getString(R.string.connector_message_photo)
 				ConnectorMessageType.FILE -> safeFileName
+				ConnectorMessageType.UNDECRYPTABLE ->
+					text.resources.getString(R.string.connector_message_undecryptable)
 				ConnectorMessageType.DELETED ->
 					text.resources.getString(R.string.connector_message_deleted)
 				else -> if (item.isEmote) {
@@ -517,7 +530,8 @@ internal class ConnectorConversationAdapter(
 			date.text = if (item.dateMillis > 0) formatDate(date.context, item.dateMillis) else ""
 			if (item.connectorSource == ConnectorSources.MATRIX && item.dateMillis > 0) {
 				date.setOnClickListener {
-					val locale = ConfigurationCompat.getLocales(date.resources.configuration)[0] ?: Locale.getDefault()
+					val locale =
+						ConfigurationCompat.getLocales(date.resources.configuration)[0] ?: Locale.getDefault()
 					Toast.makeText(
 						date.context,
 						ConnectorTimestampFormatter.format(item.dateMillis, locale),

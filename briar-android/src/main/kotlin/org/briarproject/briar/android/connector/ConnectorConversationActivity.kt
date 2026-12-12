@@ -621,6 +621,28 @@ class ConnectorConversationActivity : BriarActivity() {
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
 		imageUpload.restore(state?.getString(STATE_PENDING_IMAGE))
 		connector = connectorRegistry.connectors.firstOrNull { it.source.id == sourceId }
+		(connector as? org.briarproject.briar.api.connector.ConnectorDecryptionRetry)?.let { retry ->
+			adapter.onDecryptClicked = { item ->
+				item.decryptionSessionId?.let { sessionId ->
+					ioExecutor.execute {
+						val accepted = retry.retryDecryption(threadId, sessionId)
+						runOnUiThread {
+							if (!isFinishing && !isDestroyed) {
+								Toast.makeText(
+									this,
+									if (accepted) {
+										R.string.connector_decrypt_requested
+									} else {
+										R.string.connector_decrypt_unavailable
+									},
+									Toast.LENGTH_SHORT,
+								).show()
+							}
+						}
+					}
+				}
+			}
+		}
 		textSender = connector as? ConnectorTextSender
 		replySender = (connector as? ConnectorReplySender)?.takeIf { textSender != null }
 		if (replySender != null) adapter.onReplyClicked = ::onReplyClicked

@@ -325,6 +325,23 @@ class Timeline {
 	}
 
 	/** Mirrors the pinned AAR's suspend lookup (MX-058); unknown ids throw like the SDK. */
+	fun retryDecryption(sessionIds: List<String>) {
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					TimelineItem(
+						FakeTimelineEventSpec(
+							EventOrTransactionId.EventId("\$encrypted"),
+							"@bob:example.org",
+							sessionIds.single(),
+							1_000uL,
+						),
+					),
+				),
+			),
+		)
+	}
+
 	suspend fun getEventTimelineItemByEventId(eventId: String): EventTimelineItem =
 		FakeMatrixSdkState.eventItemsById[eventId]?.toEventTimelineItem()
 			?: throw ClientException.Generic("not found", "not found")
@@ -478,6 +495,7 @@ data class FakeTimelineEventSpec(
 	val isReply: Boolean = false,
 	val reactions: List<Reaction> = emptyList(),
 	val redacted: Boolean = false,
+	val decryptionSessionId: String? = null,
 	val editable: Boolean = own,
 	val readReceipts: Map<String, Receipt> = emptyMap(),
 	val senderProfile: ProfileDetails? = null,
@@ -486,6 +504,14 @@ data class FakeTimelineEventSpec(
 	fun toEventTimelineItem(): EventTimelineItem {
 		val content = if (redacted) {
 			TimelineItemContent.MsgLike(MsgLikeContent(MsgLikeKind.Redacted))
+		} else if (decryptionSessionId != null) {
+			TimelineItemContent.MsgLike(
+				MsgLikeContent(
+					MsgLikeKind.UnableToDecrypt(
+						EncryptedMessage.MegolmV1AesSha2(decryptionSessionId),
+					),
+				),
+			)
 		} else if (body == null) {
 			TimelineItemContent.Other
 		} else {
@@ -606,7 +632,15 @@ sealed class EmbeddedEventDetails {
 	}
 }
 
+sealed class EncryptedMessage {
+	class MegolmV1AesSha2(val sessionId: String) : EncryptedMessage()
+}
+
 sealed class MsgLikeKind {
+	class UnableToDecrypt(val msg: EncryptedMessage) : MsgLikeKind() {
+		override fun destroy() = Unit
+	}
+
 	abstract fun destroy()
 
 	object Redacted : MsgLikeKind() {
