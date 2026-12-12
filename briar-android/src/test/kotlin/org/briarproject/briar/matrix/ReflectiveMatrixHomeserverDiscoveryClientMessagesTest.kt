@@ -68,8 +68,10 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		)
 		assertEquals(1, row.fromMessages(listOf(message)).size)
 		val subscription = client.observeRoom("!room:example.org") {}!!
+		val conversation = client.observeRoom("!room:example.org") {}!!
 		assertFalse(client.retryDecryption("!other:example.org", "session-key-id"))
 		assertTrue(client.retryDecryption("!room:example.org", "session-key-id"))
+		assertEquals(2, FakeMatrixSdkState.decryptionRetryCount)
 		val decrypted = client.getRecentMessages("!room:example.org", 1)!!.single()
 		assertEquals(placeholder.eventId, decrypted.eventId)
 		assertEquals("session-key-id", decrypted.bodyText)
@@ -85,6 +87,7 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 		assertEquals(1, rows.size)
 		assertEquals(decrypted.bodyText, rows.single().text)
 		subscription.cancel()
+		conversation.cancel()
 		assertFalse(client.retryDecryption("!room:example.org", "session-key-id"))
 	}
 

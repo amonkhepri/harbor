@@ -621,28 +621,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
 		imageUpload.restore(state?.getString(STATE_PENDING_IMAGE))
 		connector = connectorRegistry.connectors.firstOrNull { it.source.id == sourceId }
-		(connector as? org.briarproject.briar.api.connector.ConnectorDecryptionRetry)?.let { retry ->
-			adapter.onDecryptClicked = { item ->
-				item.decryptionSessionId?.let { sessionId ->
-					ioExecutor.execute {
-						val accepted = retry.retryDecryption(threadId, sessionId)
-						runOnUiThread {
-							if (!isFinishing && !isDestroyed) {
-								Toast.makeText(
-									this,
-									if (accepted) {
-										R.string.connector_decrypt_requested
-									} else {
-										R.string.connector_decrypt_unavailable
-									},
-									Toast.LENGTH_SHORT,
-								).show()
-							}
-						}
-					}
-				}
-			}
-		}
+		configureDecryptionRetry()
 		textSender = connector as? ConnectorTextSender
 		replySender = (connector as? ConnectorReplySender)?.takeIf { textSender != null }
 		if (replySender != null) adapter.onReplyClicked = ::onReplyClicked
@@ -820,6 +799,44 @@ class ConnectorConversationActivity : BriarActivity() {
 		loadMessages(isInitialOpen = true)
 	}
 
+	private var decryptionRetryGeneration = 0
+
+	private fun configureDecryptionRetry() {
+		val generation = ++decryptionRetryGeneration
+		val retry = connector as? org.briarproject.briar.api.connector.ConnectorDecryptionRetry
+		adapter.onDecryptClicked = if (retry == null) {
+			null
+		} else {
+			{ item ->
+				val sessionId = item.decryptionSessionId
+				val requestedThread = threadId
+				if (sessionId != null && item.connectorThreadId == requestedThread) {
+					ioExecutor.execute {
+						val accepted = retry.retryDecryption(requestedThread, sessionId)
+						runOnUiThread {
+							if (!isFinishing &&
+								!isDestroyed &&
+								threadId == requestedThread &&
+								generation == decryptionRetryGeneration &&
+								connector === retry
+							) {
+								Toast.makeText(
+									this,
+									if (accepted) {
+										R.string.connector_decrypt_requested
+									} else {
+										R.string.connector_decrypt_unavailable
+									},
+									Toast.LENGTH_SHORT,
+								).show()
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
 	override fun onNewIntent(newIntent: Intent) {
 		super.onNewIntent(newIntent)
 		intent = newIntent
@@ -848,6 +865,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			threadId = newThreadId
 			roomAlias = null
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
+			configureDecryptionRetry()
 			textSender = connector as? ConnectorTextSender
 			replySender = (connector as? ConnectorReplySender)?.takeIf { textSender != null }
 			adapter.onReplyClicked = if (replySender != null) ::onReplyClicked else null

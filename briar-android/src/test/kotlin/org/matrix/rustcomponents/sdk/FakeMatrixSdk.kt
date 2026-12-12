@@ -326,6 +326,7 @@ class Timeline {
 
 	/** Mirrors the pinned AAR's suspend lookup (MX-058); unknown ids throw like the SDK. */
 	fun retryDecryption(sessionIds: List<String>) {
+		FakeMatrixSdkState.decryptionRetryCount++
 		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
 			TimelineDiff.Reset(
 				listOf(
@@ -1502,6 +1503,7 @@ class SyncSettingsV2(val timeoutMs: ULong? = null, val fullState: Boolean = fals
 class SyncResponseV2
 
 object FakeMatrixSdkState {
+	var decryptionRetryCount = 0
 	val builds = mutableListOf<Thread>()
 	fun awaitBuilds() {
 		builds.forEach {
@@ -1697,6 +1699,7 @@ object FakeMatrixSdkState {
 	var failVerificationRequest = false
 
 	fun reset() {
+		decryptionRetryCount = 0
 		awaitBuilds()
 		failVerificationRequest = false
 		customVerificationRequestSenderId = null

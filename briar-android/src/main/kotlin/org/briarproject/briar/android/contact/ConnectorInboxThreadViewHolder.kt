@@ -95,6 +95,8 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 				previewText(preview.resources, item, R.string.connector_message_audio_preview)
 			item.previewType == ConnectorMessageType.FILE ->
 				previewText(preview.resources, item, R.string.connector_message_file)
+			item.previewType == ConnectorMessageType.UNDECRYPTABLE ->
+				previewText(preview.resources, item, R.string.connector_message_undecryptable)
 			item.previewType == ConnectorMessageType.DELETED ->
 				previewText(preview.resources, item, R.string.connector_message_deleted)
 			item.hasPreviewText() -> previewText(preview.resources, item)

@@ -3058,10 +3058,12 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 
 	override fun retryDecryption(roomId: String, sessionId: String): Boolean {
 		if (sessionId.isBlank()) return false
-		val retry = synchronized(lifecycleLock) {
-			decryptionRetries.values.firstOrNull { it.first == roomId }?.second
-		} ?: return false
-		return retry(sessionId)
+		val retries = synchronized(lifecycleLock) {
+			decryptionRetries.values.filter { it.first == roomId }.map { it.second }
+		}
+		var accepted = false
+		retries.forEach { if (it(sessionId)) accepted = true }
+		return accepted
 	}
 
 	@Synchronized
@@ -3226,6 +3228,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	private fun detachRoomSubscriptions(): List<RoomSubscription> {
 		val detached = activeRoomSubscriptions.toList()
 		activeRoomSubscriptions.clear()
+		decryptionRetries.clear()
 		return detached
 	}
 

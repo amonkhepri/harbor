@@ -99,7 +99,15 @@ internal class ConnectorConversationAdapter(
 				} else {
 					View.GONE
 				}
-				retry.setOnClickListener { onDecryptClicked?.invoke(row.item) }
+				retry.setOnClickListener(
+					if (retry.visibility == View.VISIBLE) {
+						View.OnClickListener {
+							onDecryptClicked?.invoke(row.item)
+						}
+					} else {
+						null
+					},
+				)
 			}
 			is ConnectorConversationRow.DaySeparator ->
 				(holder as DaySeparatorViewHolder).bind(row.dayStartMillis)
@@ -109,7 +117,10 @@ internal class ConnectorConversationAdapter(
 	}
 
 	override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
-		(holder as? MessageViewHolder)?.recycle()
+		(holder as? MessageViewHolder)?.let {
+			it.itemView.findViewById<View>(R.id.connectorDecryptRetry).setOnClickListener(null)
+			it.recycle()
+		}
 		super.onViewRecycled(holder)
 	}
 
@@ -710,6 +721,7 @@ internal class ConnectorConversationAdapter(
 				i1.isOutgoing == i2.isOutgoing &&
 				i1.text == i2.text &&
 				i1.type == i2.type &&
+				i1.decryptionSessionId == i2.decryptionSessionId &&
 				i1.isEdited == i2.isEdited &&
 				i1.isReply == i2.isReply &&
 				i1.replyReference == i2.replyReference &&
