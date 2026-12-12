@@ -34,7 +34,7 @@ class DiscordPageAdapterTest {
 	}
 
 	@Test
-	fun `duplicates disorder and invalid scope are rejected even with an established boundary`() {
+	fun `duplicates disorder and invalid scope are rejected regardless of boundary`() {
 		val invalidPages = listOf(
 			listOf(listOf(message("3"), message("3"))),
 			listOf(listOf(message("3")), listOf(message("3"))),
@@ -43,8 +43,21 @@ class DiscordPageAdapterTest {
 			listOf(listOf(message("01"))),
 			listOf(listOf(message("1"))),
 		)
-		for (pages in invalidPages) {
-			assertEquals(DiscordPageAdapter.Invalid, adaptDiscordPages("123", "1", pages, true))
+		for (boundaryEstablished in listOf(false, true)) {
+			for (pages in invalidPages) {
+				assertEquals(
+					DiscordPageAdapter.Invalid,
+					adaptDiscordPages("123", "1", pages, boundaryEstablished),
+				)
+			}
+			assertEquals(
+				DiscordPageAdapter.Invalid,
+				adaptDiscordPages<String>("01", "1", emptyList(), boundaryEstablished),
+			)
+			assertEquals(
+				DiscordPageAdapter.Invalid,
+				adaptDiscordPages<String>("123", "01", emptyList(), boundaryEstablished),
+			)
 		}
 	}
 

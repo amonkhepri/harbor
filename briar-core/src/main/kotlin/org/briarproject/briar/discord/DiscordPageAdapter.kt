@@ -14,7 +14,6 @@ fun <T> adaptDiscordPages(
 	pages: List<List<DiscordPollingMessage<T>>>,
 	boundaryEstablished: Boolean,
 ): DiscordPageAdapter<T> {
-	if (!boundaryEstablished) return DiscordPageAdapter.Incomplete
 	if (!validAdapterSnowflake(channelId) || after != null && !validAdapterSnowflake(after)) {
 		return DiscordPageAdapter.Invalid
 	}
@@ -30,6 +29,7 @@ fun <T> adaptDiscordPages(
 		}
 		previous = message.id
 	}
+	if (!boundaryEstablished) return DiscordPageAdapter.Incomplete
 	return DiscordPageAdapter.Complete(DiscordPollingResponse.Page(newestFirst.reversed()))
 }
 
