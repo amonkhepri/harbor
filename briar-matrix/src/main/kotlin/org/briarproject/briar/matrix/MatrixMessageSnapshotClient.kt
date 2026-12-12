@@ -26,6 +26,8 @@ import org.briarproject.briar.api.connector.ConnectorTypingObserver.TypingSubscr
  * latest [limit] mapped messages.
  */
 interface MatrixMessageSnapshotClient {
+	fun retryDecryption(roomId: String, sessionId: String): Boolean = false
+
 	/**
 	 * Returns the most recent messages in [roomId], oldest-first, bounded to [limit]. Returns
 	 * null, never throws, when no session is retained, [roomId] cannot be found, or timeline
@@ -95,6 +97,7 @@ data class MatrixMessageSnapshot(
 	val isHighlighted: Boolean = false,
 	val isNotice: Boolean = false,
 	val isAudio: Boolean = false,
+	val decryptionSessionId: String? = null,
 ) {
 	val senderName: String?
 		get() = senderDisplayName

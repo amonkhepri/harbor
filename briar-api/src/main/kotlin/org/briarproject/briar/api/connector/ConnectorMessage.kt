@@ -19,6 +19,7 @@ data class ConnectorMessage(
 	val isHighlighted: Boolean = false,
 	val isNotice: Boolean = false,
 	val replyReference: ConnectorReplyReference? = null,
+	val decryptionSessionId: String? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -43,6 +44,7 @@ enum class ConnectorMessageType {
 	PHOTO,
 	FILE,
 	DELETED,
+	UNDECRYPTABLE,
 }
 
 enum class ConnectorMessageReceiptState {

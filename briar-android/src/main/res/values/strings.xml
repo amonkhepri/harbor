@@ -1094,4 +1094,8 @@
 	</plurals>
     <string name="matrix_rate_limited">Homeserver rate limit reached. Please wait before retrying.</string>
 	<string name="connector_share_room_link">Share room link</string>
+	<string name="connector_message_undecryptable">Unable to decrypt this message. Encryption keys are unavailable.</string>
+	<string name="connector_decrypt_retry">Retry decryption</string>
+	<string name="connector_decrypt_requested">Decryption retry requested. The message will update if keys are available.</string>
+	<string name="connector_decrypt_unavailable">Decryption retry is unavailable. Try reopening the conversation.</string>
 </resources>

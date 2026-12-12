@@ -50,6 +50,36 @@ import org.robolectric.shadows.ShadowToast
 class ConnectorConversationAdapterTest {
 
 	@Test
+	fun undecryptableRowShowsExplicitStateAndOnlySupportedRetry() {
+		val context = RuntimeEnvironment.getApplication()
+		val adapter = ConnectorConversationAdapter()
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"event",
+			1_000L,
+			false,
+			"",
+			ConnectorMessageType.UNDECRYPTABLE,
+			decryptionSessionId = "session",
+		)
+		adapter.submitList(listOf(ConnectorConversationRow.Message(item)))
+		val holder = adapter.onCreateViewHolder(FrameLayout(context), adapter.getItemViewType(0))
+		var retried: String? = null
+		adapter.onDecryptClicked = { retried = it.decryptionSessionId }
+		adapter.onBindViewHolder(holder, 0)
+		val text = holder.itemView.findViewById<TextView>(R.id.connectorMessageText)
+		val retry = holder.itemView.findViewById<View>(R.id.connectorDecryptRetry)
+		assertEquals(context.getString(R.string.connector_message_undecryptable), text.text.toString())
+		assertEquals(View.VISIBLE, retry.visibility)
+		retry.performClick()
+		assertEquals("session", retried)
+		adapter.onDecryptClicked = null
+		adapter.onBindViewHolder(holder, 0)
+		assertEquals(View.GONE, retry.visibility)
+	}
+
+	@Test
 	fun timestampTapShowsCurrentMatrixDateAndClearsOnReuse() {
 		val context = RuntimeEnvironment.getApplication()
 		val view = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)
@@ -67,14 +97,20 @@ class ConnectorConversationAdapterTest {
 		holder.bind(item)
 		assertTrue(date.performClick())
 		assertEquals(
-			ConnectorTimestampFormatter.format(item.dateMillis, ConfigurationCompat.getLocales(context.resources.configuration)[0]!!),
+			ConnectorTimestampFormatter.format(
+				item.dateMillis,
+				ConfigurationCompat.getLocales(context.resources.configuration)[0]!!,
+			),
 			ShadowToast.getTextOfLatestToast(),
 		)
 		val next = item.copy(dateMillis = 2_000L)
 		holder.bind(next)
 		assertTrue(date.performClick())
 		assertEquals(
-			ConnectorTimestampFormatter.format(next.dateMillis, ConfigurationCompat.getLocales(context.resources.configuration)[0]!!),
+			ConnectorTimestampFormatter.format(
+				next.dateMillis,
+				ConfigurationCompat.getLocales(context.resources.configuration)[0]!!,
+			),
 			ShadowToast.getTextOfLatestToast(),
 		)
 		holder.bind(item.copy(connectorSource = ConnectorSources.TELEGRAM))
@@ -539,8 +575,13 @@ class ConnectorConversationAdapterTest {
 			onCopyClicked = { },
 		)
 		val item = ConnectorConversationMessageItem(
-			ConnectorSources.MATRIX, "!room:example.org", "\$1", 1_000L,
-			true, "hello", ConnectorMessageType.TEXT,
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$1",
+			1_000L,
+			true,
+			"hello",
+			ConnectorMessageType.TEXT,
 		)
 		adapter.submitList(listOf(ConnectorConversationRow.Message(item)))
 		val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
@@ -551,8 +592,10 @@ class ConnectorConversationAdapterTest {
 		var menu = holder.latestPopupMenu!!.menu
 		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY))
 		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REACT))
-		assertEquals(activity.getString(R.string.connector_conversation_edit),
-			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_edit),
+			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title,
+		)
 
 		adapter.onReplyClicked = null
 		adapter.onReactClicked = null
@@ -563,8 +606,10 @@ class ConnectorConversationAdapterTest {
 		menu = holder.latestPopupMenu!!.menu
 		assertNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY))
 		assertNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REACT))
-		assertEquals(activity.getString(R.string.delete),
-			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title)
+		assertEquals(
+			activity.getString(R.string.delete),
+			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title,
+		)
 
 		adapter.onReplyClicked = { }
 		adapter.onReactClicked = { }
@@ -575,8 +620,10 @@ class ConnectorConversationAdapterTest {
 		menu = holder.latestPopupMenu!!.menu
 		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY))
 		assertNotNull(menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_REACT))
-		assertEquals(activity.getString(R.string.connector_conversation_edit),
-			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_edit),
+			menu.findItem(ConnectorConversationAdapter.MessageViewHolder.ACTION_OWN).title,
+		)
 	}
 
 	@Test

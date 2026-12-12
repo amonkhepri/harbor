@@ -19,6 +19,8 @@ internal data class ConnectorReplyTarget(val messageId: String, val preview: Str
 		fun from(item: ConnectorConversationMessageItem, res: Resources): ConnectorReplyTarget {
 			val text = when (item.type) {
 				ConnectorMessageType.PHOTO -> res.getString(R.string.connector_message_photo)
+				ConnectorMessageType.UNDECRYPTABLE ->
+					res.getString(R.string.connector_message_undecryptable)
 				ConnectorMessageType.FILE -> ConnectorFileMetadataFormatter.sanitizeFileName(
 					item.attachment?.fileName,
 					res.getString(R.string.connector_message_file),
