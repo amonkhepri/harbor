@@ -231,6 +231,62 @@ class TelegramConnectorMessageTest {
 	}
 
 	@Test
+	fun testReflectiveClientPreservesPhotoCaptionsInHistoryAndPreview() {
+		val client = readyReflectiveMessageClient {
+			Client.setChats(
+				chat(
+					12L,
+					lastMessageDateSeconds = 1_700_000_003,
+					body = "caption preview",
+					isText = false,
+				),
+			)
+			Client.setMessages(
+				12L,
+				photoMessage(12L, 30L, 1_700_000_004, caption = "caption history"),
+				photoMessage(12L, 31L, 1_700_000_005),
+				textMessage(12L, 32L, 1_700_000_006, isOutgoing = false, body = "plain text"),
+			)
+		}
+
+		assertEquals(
+			listOf(
+				telegramThread(
+					12L,
+					"",
+					1_700_000_003,
+					"caption preview",
+					false,
+					ConnectorMessageType.PHOTO,
+				),
+			),
+			client.getRecentThreads(1),
+		)
+		assertEquals(
+			listOf(
+				telegramMessage(
+					12L,
+					30L,
+					1_700_000_004,
+					false,
+					"caption history",
+					ConnectorMessageType.PHOTO,
+				),
+				telegramMessage(
+					12L,
+					31L,
+					1_700_000_005,
+					false,
+					"",
+					ConnectorMessageType.PHOTO,
+				),
+				telegramMessage(12L, 32L, 1_700_000_006, false, "plain text"),
+			),
+			readMessages(client, "12", 3),
+		)
+	}
+
+	@Test
 	fun testReflectiveClientLoadsPartialChatPagesUntilLimit() {
 		val client = readyReflectiveMessageClient {
 			Client.setMaxChatLoadPageSize(1)
@@ -528,7 +584,10 @@ class TelegramConnectorMessageTest {
 
 		assertTrue(stopFinished.await(2L, SECONDS))
 		val durationMs = System.currentTimeMillis() - startTime
-		assertTrue("Expected stop to finish faster than 3s sleep, took ${durationMs}ms", durationMs < 2_500L)
+		assertTrue(
+			"Expected stop to finish faster than 3s sleep, took ${durationMs}ms",
+			durationMs < 2_500L,
+		)
 		readThread.join(2_000L)
 		stopThread.join(2_000L)
 	}
@@ -824,7 +883,9 @@ class TelegramConnectorMessageTest {
 		}.start()
 
 		val deadline = System.nanoTime() + SECONDS.toNanos(2)
-		while (!Client.getSentRequestNames().contains("SetAuthenticationPhoneNumber") && System.nanoTime() < deadline) {
+		while (!Client.getSentRequestNames().contains("SetAuthenticationPhoneNumber") &&
+			System.nanoTime() < deadline
+		) {
 			Thread.sleep(5L)
 		}
 		assertTrue(Client.getSentRequestNames().contains("SetAuthenticationPhoneNumber"))
@@ -840,7 +901,10 @@ class TelegramConnectorMessageTest {
 		}.start()
 
 		assertTrue("stop completed within 1s", stopped.await(1L, SECONDS))
-		val stopDurationMs = MILLISECONDS.convert(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS)
+		val stopDurationMs = MILLISECONDS.convert(
+			System.nanoTime() - start,
+			java.util.concurrent.TimeUnit.NANOSECONDS,
+		)
 		assertTrue("stop duration under 1000ms: ${stopDurationMs}ms", stopDurationMs < 1000L)
 		assertTrue(authDone.await(1L, SECONDS))
 	}
@@ -870,7 +934,9 @@ class TelegramConnectorMessageTest {
 		}.start()
 
 		val deadline = System.nanoTime() + SECONDS.toNanos(2)
-		while (!Client.getSentRequestNames().contains("SetAuthenticationPhoneNumber") && System.nanoTime() < deadline) {
+		while (!Client.getSentRequestNames().contains("SetAuthenticationPhoneNumber") &&
+			System.nanoTime() < deadline
+		) {
 			Thread.sleep(5L)
 		}
 		assertTrue(Client.getSentRequestNames().contains("SetAuthenticationPhoneNumber"))
@@ -1031,9 +1097,8 @@ class TelegramConnectorMessageTest {
 			if (isText) {
 				textMessage(id, id * 10, lastMessageDateSeconds, isOutgoing, body)
 			} else {
-				photoMessage(id, id * 10, lastMessageDateSeconds).also { message ->
-					message.isOutgoing = isOutgoing
-				}
+				photoMessage(id, id * 10, lastMessageDateSeconds, caption = body.ifEmpty { null })
+					.also { message -> message.isOutgoing = isOutgoing }
 			}
 	}
 
@@ -1055,13 +1120,21 @@ class TelegramConnectorMessageTest {
 		}
 	}
 
-	private fun photoMessage(chatId: Long, messageId: Long, dateSeconds: Int): TdApi.Message =
-		TdApi.Message().also {
-			it.chatId = chatId
-			it.id = messageId
-			it.date = dateSeconds
-			it.content = TdApi.MessagePhoto()
+	private fun photoMessage(
+		chatId: Long,
+		messageId: Long,
+		dateSeconds: Int,
+		caption: String? = null,
+	): TdApi.Message = TdApi.Message().also {
+		it.chatId = chatId
+		it.id = messageId
+		it.date = dateSeconds
+		it.content = TdApi.MessagePhoto().also { content ->
+			content.caption = caption?.let { value ->
+				TdApi.FormattedText().also { text -> text.text = value }
+			}
 		}
+	}
 
 	private companion object {
 		private val TDLIB_KEY = ByteArray(32) { (it + 2).toByte() }

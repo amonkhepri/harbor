@@ -33,7 +33,9 @@ abstract class TdApi {
 		@JvmField var text: FormattedText? = null
 	}
 
-	class MessagePhoto : MessageContent()
+	class MessagePhoto : MessageContent() {
+		@JvmField var caption: FormattedText? = null
+	}
 
 	class Message {
 		@JvmField var id: Long = 0L
