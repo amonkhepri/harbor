@@ -59,7 +59,10 @@ internal class ConnectorFileUploadState : ViewModel() {
 	fun retained(): Payload? = payload
 
 	@Synchronized fun discard(expected: Payload? = payload) {
-		if (payload === expected) payload = null
+		if (payload === expected) {
+			payload = null
+			if (status.value == Status.FAILED) status.value = Status.IDLE
+		}
 	}
 
 	fun retry(): Payload? {

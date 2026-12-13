@@ -844,6 +844,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val newThreadId = newIntent.getStringExtra(THREAD_ID) ?: ""
 		val newSourceId = newIntent.getStringExtra(SOURCE_ID)
 		if (newSourceId != connector?.source?.id || newThreadId != threadId) {
+			fileUpload.discard()
 			setReplyTarget(null)
 			stopRoomObserver()
 			stopTypingObserver()
@@ -2171,11 +2172,15 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (::fileUpload.isInitialized) fileUpload.discard()
 			loadMessages(showLoading = false)
 		}
+		var retrySelected = false
 		val builder = BriarSnackbarBuilder()
 		if (expired) {
 			builder.setAction(R.string.connector_reconnect) { launchReconnect() }
 		} else if (payload != null) {
-			builder.setAction(R.string.connector_file_retry) { retryFile() }
+			builder.setAction(R.string.connector_file_retry) {
+				retrySelected = true
+				retryFile()
+			}
 		}
 		return builder.make(
 			list,
@@ -2189,7 +2194,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (!expired && payload != null) {
 				snackbar.addCallback(object : Snackbar.Callback() {
 					override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
-						if (event != DISMISS_EVENT_ACTION) fileUpload.discard(payload)
+						if (!retrySelected && event != DISMISS_EVENT_ACTION && !isChangingConfigurations) {
+							fileUpload.discard(payload)
+						}
 					}
 				})
 			}
@@ -2198,9 +2205,17 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun retryFile() {
+		if (sendInFlight) {
+			fileUpload.discard()
+			return
+		}
 		if (connector?.isSessionExpired() == true) {
 			fileUpload.discard()
 			fileUpload.complete(false)
+			return
+		}
+		if (!canSendFile()) {
+			fileUpload.discard()
 			return
 		}
 		val payload = fileUpload.retry() ?: return

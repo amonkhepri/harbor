@@ -163,6 +163,7 @@ class ConnectorFileUploadTest {
 		}
 		fail()
 		state.discard()
+		assertEquals(ConnectorFileUploadState.Status.IDLE, state.status.value)
 		assertNull(state.retry())
 		fail()
 		state.pick(prepared)
@@ -293,6 +294,7 @@ class ConnectorFileUploadTest {
 		snackbar.dismiss()
 		org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 		assertNull(state.retained())
+		assertEquals(ConnectorFileUploadState.Status.IDLE, state.status.value)
 	}
 
 	private fun failedState(): ConnectorFileUploadState {
