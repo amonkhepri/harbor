@@ -47,12 +47,17 @@ class MatrixSetupViewModelTest {
 		var failStart = false
 		var logouts = 0
 		var failLogout = false
+		var keepReadyOnLogoutFailure = false
 		var failSnapshot = false
 		var joins = 0
 		var joinAllowed = true
-		override fun prepareJoinRoom(identifier: String): (() -> Boolean) = {
-			joins++
-			joinAllowed
+		var lastJoinIdentifier: String? = null
+		override fun prepareJoinRoom(identifier: String): (() -> Boolean) {
+			lastJoinIdentifier = identifier
+			return {
+				joins++
+				joinAllowed
+			}
 		}
 		var directChats = 0
 		var directChatRoomId: String? = "!direct:example.org"
@@ -97,6 +102,7 @@ class MatrixSetupViewModelTest {
 		override fun close() = error("UI must not close the shared session")
 		override fun logout() {
 			logouts++
+			if (failLogout && keepReadyOnLogoutFailure) error("sensitive logout response")
 			restored = false
 			current = Snapshot(MatrixAuthState.HOMESERVER_ENTRY, RecoverableErrorDetail.NONE)
 			if (failLogout) error("sensitive logout response")
@@ -810,5 +816,83 @@ class MatrixSetupViewModelTest {
 		assertTrue(model.state.value!!.directChatFailed)
 		assertNull(model.state.value!!.openedRoomId)
 		assertFalse(model.state.value!!.roomJoined)
+	}
+
+	@Test fun rejectedDirectChatClearsStaleStatusAndPreservesVerificationAndTrust() {
+		val session = Session().apply {
+			restored = true
+			failLogout = true
+			keepReadyOnLogoutFailure = true
+			deliverComparingSynchronously = true
+		}
+		val queue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, queue, true)
+		model.start()
+		queue.runNext()
+
+		model.logout(true)
+		queue.runNext()
+		assertTrue(model.state.value!!.logoutFailed)
+		assertEquals(MatrixSetupStep.READY, setupStep(model.state.value!!.snapshot!!))
+
+		session.deviceTrust = MatrixDeviceTrustState.VERIFIED
+		model.startVerification()
+		queue.runNext()
+		val comparing = MatrixVerificationState.Comparing(listOf(MatrixVerificationEmoji("🐶", "Dog")))
+		assertTrue(model.state.value!!.logoutFailed)
+		assertEquals(comparing, model.state.value!!.verificationState)
+		assertEquals(MatrixDeviceTrustState.VERIFIED, model.state.value!!.deviceTrustState)
+
+		model.joinRoom("@invalid")
+		val afterLogoutFail = model.state.value!!
+		assertTrue(afterLogoutFail.actionFailed)
+		assertTrue(afterLogoutFail.directChatFailed)
+		assertFalse(afterLogoutFail.logoutFailed)
+		assertFalse(afterLogoutFail.roomJoined)
+		assertNull(afterLogoutFail.openedRoomId)
+		assertTrue(afterLogoutFail.started)
+		assertEquals(MatrixSetupStep.READY, setupStep(afterLogoutFail.snapshot!!))
+		assertEquals(comparing, afterLogoutFail.verificationState)
+		assertEquals(MatrixDeviceTrustState.VERIFIED, afterLogoutFail.deviceTrustState)
+
+		model.joinRoom("#room:example.org")
+		queue.runNext()
+		assertTrue(model.state.value!!.roomJoined)
+		model.joinRoom("@invalid")
+		val afterRoomJoined = model.state.value!!
+		assertTrue(afterRoomJoined.actionFailed)
+		assertTrue(afterRoomJoined.directChatFailed)
+		assertFalse(afterRoomJoined.logoutFailed)
+		assertFalse(afterRoomJoined.roomJoined)
+		assertNull(afterRoomJoined.openedRoomId)
+		assertEquals(comparing, afterRoomJoined.verificationState)
+		assertEquals(MatrixDeviceTrustState.VERIFIED, afterRoomJoined.deviceTrustState)
+
+		model.joinRoom("@bob:example.org")
+		queue.runNext()
+		assertEquals("!direct:example.org", model.state.value!!.openedRoomId)
+		model.joinRoom("@invalid")
+		val afterOpenedRoom = model.state.value!!
+		assertTrue(afterOpenedRoom.actionFailed)
+		assertTrue(afterOpenedRoom.directChatFailed)
+		assertFalse(afterOpenedRoom.logoutFailed)
+		assertFalse(afterOpenedRoom.roomJoined)
+		assertNull(afterOpenedRoom.openedRoomId)
+		assertEquals(comparing, afterOpenedRoom.verificationState)
+		assertEquals(MatrixDeviceTrustState.VERIFIED, afterOpenedRoom.deviceTrustState)
+	}
+
+	@Test fun joinRoomTrimsRoomIdentifierBeforePreparingJoin() {
+		val session = Session().apply { restored = true }
+		val queue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, queue, true)
+		model.start()
+		queue.runNext()
+
+		model.joinRoom("  #room:example.org  ")
+		assertEquals("#room:example.org", session.lastJoinIdentifier)
+		queue.runNext()
+		assertTrue(model.state.value!!.roomJoined)
+		assertEquals(1, session.joins)
 	}
 }

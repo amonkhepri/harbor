@@ -89,7 +89,7 @@ internal class MatrixSetupViewModel(
 			val directChat = session.prepareDirectChat(trimmed)
 			if (directChat == null) {
 				val previous = state.value ?: MatrixSetupState()
-				mutableState.value = previous.copy(actionFailed = true, directChatFailed = true)
+				mutableState.value = failureState(previous, directChatFailed = true)
 				return
 			}
 			var createdRoomId: String? = null
@@ -100,7 +100,7 @@ internal class MatrixSetupViewModel(
 			}
 			return
 		}
-		val join = session.prepareJoinRoom(identifier)
+		val join = session.prepareJoinRoom(trimmed)
 		runAction(joiningRoom = true) { check(join?.invoke() == true) }
 	}
 
