@@ -85,7 +85,10 @@ internal object ConnectorForwardTargetPicker {
 			override fun isEnabled(position: Int) = visibleTargets.isNotEmpty()
 		}
 		fun updateResults(query: String) {
-			val visible = snapshot.indices.filter { labels[it].contains(query, ignoreCase = true) }
+			val visible = snapshot.indices.filter {
+				labels[it].contains(query, ignoreCase = true) ||
+					snapshot[it].threadId.contains(query, ignoreCase = true)
+			}
 			visibleTargets = visible.map { snapshot[it] }
 			adapter.clear()
 			if (visibleTargets.isEmpty()) {

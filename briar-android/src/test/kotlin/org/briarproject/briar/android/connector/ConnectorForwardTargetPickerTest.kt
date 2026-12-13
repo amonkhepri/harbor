@@ -121,7 +121,9 @@ class ConnectorForwardTargetPickerTest {
 		search.setText("")
 		assertEquals(2, list.adapter.count)
 		targets.clear()
-		search.setText("café")
+		search.setText("!TARGET:example.org")
+		assertEquals(1, list.adapter.count)
+		assertEquals("Café 東京", list.adapter.getItem(0))
 		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
 		assertEquals(targetRoomId, selected?.threadId)
 	}
