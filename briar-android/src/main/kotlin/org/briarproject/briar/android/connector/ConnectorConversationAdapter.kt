@@ -306,7 +306,14 @@ internal class ConnectorConversationAdapter(
 				""
 			}
 			val messageText = when (item.type) {
-				ConnectorMessageType.PHOTO -> text.resources.getString(R.string.connector_message_photo)
+				ConnectorMessageType.PHOTO -> {
+					val label = text.resources.getString(R.string.connector_message_photo)
+					if (item.text.isNotBlank()) {
+						text.resources.getString(R.string.connector_file_details, label, item.text)
+					} else {
+						label
+					}
+				}
 				ConnectorMessageType.FILE -> safeFileName
 				ConnectorMessageType.UNDECRYPTABLE ->
 					text.resources.getString(R.string.connector_message_undecryptable)

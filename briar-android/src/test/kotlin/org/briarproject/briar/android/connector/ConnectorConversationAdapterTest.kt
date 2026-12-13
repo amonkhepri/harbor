@@ -1544,6 +1544,48 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun testPhotoCaptionAndDownloadStatusSurviveRebinding() {
+		val context = RuntimeEnvironment.getApplication()
+		val view = LayoutInflater.from(context)
+			.inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(
+			itemView = view,
+			onDeleteClicked = null,
+			onRetrySendClicked = null,
+		)
+		val photo = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "!room:example.org",
+			connectorMessageId = "\$photo",
+			dateMillis = 1_000L,
+			isOutgoing = false,
+			text = "A caption",
+			type = ConnectorMessageType.PHOTO,
+		)
+		val text = view.findViewById<TextView>(R.id.connectorMessageText)
+		val label = context.getString(R.string.connector_message_photo)
+		val caption = context.getString(R.string.connector_file_details, label, photo.text)
+
+		holder.bind(photo)
+		assertEquals(caption, text.text.toString())
+
+		holder.bind(photo.copy(downloadState = ConnectorDownloadState.FAILED))
+		assertEquals(
+			context.getString(
+				R.string.connector_file_details,
+				caption,
+				context.getString(R.string.connector_file_download_failed),
+			),
+			text.text.toString(),
+		)
+
+		holder.bind(photo.copy(text = "  "))
+		assertEquals(label, text.text.toString())
+		holder.bind(photo.copy(text = ""))
+		assertEquals(label, text.text.toString())
+	}
+
+	@Test
 	fun testFileMessageRendersExplicitDownloadState() {
 		val context = RuntimeEnvironment.getApplication()
 		val view = LayoutInflater.from(context)
