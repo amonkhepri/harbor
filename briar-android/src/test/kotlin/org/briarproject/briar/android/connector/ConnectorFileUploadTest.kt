@@ -132,6 +132,47 @@ class ConnectorFileUploadTest {
 		assertEquals(listOf(roomId), FakeMatrixSdkState.closedRoomHandles)
 	}
 
+	@Test fun failedUploadRetriesRetainedBytesAndClearsOnSuccess() {
+		val state = ConnectorFileUploadState()
+		val bytes = byteArrayOf(1, 2, 3)
+		state.pick(connector().prepareFileSend(roomId)!!)
+		FakeMatrixSdkState.joinFailureToThrow = RoomException.Generic("failure")
+		state.complete(
+			sendConnectorFile(state.choose(true)!!, "text/plain", state::retain) {
+				ByteArrayInputStream(bytes)
+			},
+		)
+		assertEquals(ConnectorFileUploadState.Status.FAILED, state.status.value)
+		val payload = state.retry()!!
+		assertEquals(ConnectorFileUploadState.Status.SENDING, state.status.value)
+		assertArrayEquals(bytes, payload.bytes)
+		FakeMatrixSdkState.joinFailureToThrow = null
+		state.complete(payload.send.send(payload.bytes, "document", payload.mime))
+		assertEquals(ConnectorFileUploadState.Status.SENT, state.status.value)
+		assertNull(state.retained())
+	}
+
+	@Test fun dismissalNewPickAndRoomExitDiscardRetry() {
+		val state = ConnectorFileUploadState()
+		val prepared = connector().prepareFileSend(roomId)!!
+		fun fail() {
+			state.pick(prepared)
+			state.choose(true)
+			state.retain(byteArrayOf(1), "text/plain", prepared)
+			state.complete(false)
+		}
+		fail()
+		state.discard()
+		assertNull(state.retry())
+		fail()
+		state.pick(prepared)
+		assertNull(state.retained())
+		fail()
+		state.onCleared()
+		state.retain(byteArrayOf(1), "text/plain", prepared)
+		assertNull(state.retry())
+	}
+
 	@Test fun unknownSizeOversizedStreamIsBoundedAndClosed() {
 		var read = 0
 		var closed = false
@@ -218,7 +259,11 @@ class ConnectorFileUploadTest {
 
 	@Test fun expiredSessionFileFailureOffersReconnect() {
 		val activity = fileFailureActivity(expired = true)
+		val state = failedState()
+		setField(activity, "fileUpload", state)
 		val snackbar = activity.showFileResult(false)!!
+		assertNull(state.retained())
+		assertNull(state.retry())
 		val text = RuntimeEnvironment.getApplication().getString(
 			R.string.connector_conversation_session_expired,
 			"Matrix",
@@ -231,6 +276,33 @@ class ConnectorFileUploadTest {
 			RuntimeEnvironment.getApplication().getString(R.string.connector_reconnect),
 			action.text.toString(),
 		)
+	}
+
+	@Test fun failedFileWithPayloadOffersRetryAndDismissalDiscardsIt() {
+		val activity = fileFailureActivity(expired = false)
+		val state = failedState()
+		setField(activity, "fileUpload", state)
+		val snackbar = activity.showFileResult(false)!!
+		val action = snackbar.view.findViewById<android.widget.Button>(
+			com.google.android.material.R.id.snackbar_action,
+		)
+		assertEquals(
+			RuntimeEnvironment.getApplication().getString(R.string.connector_file_retry),
+			action.text.toString(),
+		)
+		snackbar.dismiss()
+		org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+		assertNull(state.retained())
+	}
+
+	private fun failedState(): ConnectorFileUploadState {
+		val state = ConnectorFileUploadState()
+		val prepared = connector().prepareFileSend(roomId)!!
+		state.pick(prepared)
+		state.choose(true)
+		state.retain(byteArrayOf(1), "text/plain", prepared)
+		state.complete(false)
+		return state
 	}
 
 	@Test fun otherFileFailureKeepsGenericMessageWithoutAction() {

@@ -749,6 +749,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		fileButton = findViewById(R.id.connectorConversationFileButton)
 		fileButton.setOnClickListener {
 			if (!canSendFile() || sendInFlight) return@setOnClickListener
+			fileUpload.discard()
 			val prepared = fileSender?.prepareFileSend(threadId)
 			if (prepared == null) {
 				fileUpload.complete(false)
@@ -2086,7 +2087,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			ioExecutor.execute {
 				val sent = try {
 					val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-					sendConnectorFile(prepared, mime) { contentResolver.openInputStream(uri) }
+					sendConnectorFile(prepared, mime, fileUpload::retain) { contentResolver.openInputStream(uri) }
 				} catch (e: RuntimeException) {
 					false
 				}
@@ -2165,9 +2166,17 @@ class ConnectorConversationActivity : BriarActivity() {
 				.also { it.show() }
 		}
 		val expired = connector?.isSessionExpired() == true
-		if (expired) loadMessages(showLoading = false)
+		val payload = if (::fileUpload.isInitialized) fileUpload.retained() else null
+		if (expired) {
+			if (::fileUpload.isInitialized) fileUpload.discard()
+			loadMessages(showLoading = false)
+		}
 		val builder = BriarSnackbarBuilder()
-		if (expired) builder.setAction(R.string.connector_reconnect) { launchReconnect() }
+		if (expired) {
+			builder.setAction(R.string.connector_reconnect) { launchReconnect() }
+		} else if (payload != null) {
+			builder.setAction(R.string.connector_file_retry) { retryFile() }
+		}
 		return builder.make(
 			list,
 			if (expired) {
@@ -2176,7 +2185,41 @@ class ConnectorConversationActivity : BriarActivity() {
 				getString(R.string.connector_file_failed)
 			},
 			Snackbar.LENGTH_LONG,
-		).also { it.show() }
+		).also { snackbar ->
+			if (!expired && payload != null) {
+				snackbar.addCallback(object : Snackbar.Callback() {
+					override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
+						if (event != DISMISS_EVENT_ACTION) fileUpload.discard(payload)
+					}
+				})
+			}
+			snackbar.show()
+		}
+	}
+
+	private fun retryFile() {
+		if (connector?.isSessionExpired() == true) {
+			fileUpload.discard()
+			fileUpload.complete(false)
+			return
+		}
+		val payload = fileUpload.retry() ?: return
+		submitMessageState(
+			messageState.beginMediaSend(connector!!.source, threadId, ConnectorMessageType.FILE),
+		)
+		pendingFileEchoId = messageState.localEchoes.last().item.stableId
+		try {
+			ioExecutor.execute {
+				val sent = try {
+					payload.send.send(payload.bytes, "document", payload.mime)
+				} catch (e: RuntimeException) {
+					false
+				}
+				runOnUiThread { fileUpload.complete(sent) }
+			}
+		} catch (e: RuntimeException) {
+			fileUpload.complete(false)
+		}
 	}
 
 	private fun onSendCompleted(sent: Boolean, clearComposeText: Boolean) {
