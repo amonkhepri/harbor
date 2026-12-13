@@ -323,6 +323,63 @@ class MatrixAuthSessionImplTest {
 	}
 
 	@Test
+	fun `credentials immediately after expiry reconnect to retained homeserver`() {
+		val loginClient = FakeLoginClient(NONE)
+		val session = MatrixAuthSessionImpl(
+			FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org")),
+			loginClient,
+		)
+		session.start()
+		session.submitHomeserver("matrix.example.org")
+		session.submitCredentials("user", "pass")
+
+		loginClient.triggerSessionExpired()
+		session.submitCredentials("user", "pass")
+
+		assertEquals(2, loginClient.loginCount)
+		assertEquals("https://matrix.example.org", loginClient.lastHomeserverUrl)
+		assertEquals(MatrixAuthState.READY, session.getSnapshot().authState)
+		assertEquals(NONE, session.getSnapshot().errorDetail)
+	}
+
+	@Test
+	fun `homeserver submission immediately after expiry retains reconnect state`() {
+		val discovery = FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org"))
+		val loginClient = FakeLoginClient(NONE)
+		val session = MatrixAuthSessionImpl(discovery, loginClient)
+		session.start()
+		session.submitHomeserver("matrix.example.org")
+		session.submitCredentials("user", "pass")
+
+		loginClient.triggerSessionExpired()
+		session.submitHomeserver("other.example.org")
+
+		val snapshot = session.getSnapshot()
+		assertEquals(MatrixAuthState.RECOVERABLE_ERROR, snapshot.authState)
+		assertEquals(RecoverableErrorDetail.SESSION_EXPIRED, snapshot.errorDetail)
+		assertEquals("https://matrix.example.org", snapshot.homeserverUrl)
+		assertEquals(1, discovery.discoveryCount)
+	}
+
+	@Test
+	fun `credentials submitted while ready are ignored`() {
+		val loginClient = FakeLoginClient(NONE)
+		val session = MatrixAuthSessionImpl(
+			FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org")),
+			loginClient,
+		)
+		session.start()
+		session.submitHomeserver("matrix.example.org")
+		session.submitCredentials("user", "pass")
+
+		session.submitCredentials("other", "pass")
+
+		assertEquals(1, loginClient.loginCount)
+		assertEquals(MatrixAuthState.READY, session.getSnapshot().authState)
+		assertEquals("@user:matrix.example.org", session.getSnapshot().userId)
+	}
+
+	@Test
 	fun `user ID is kept out of the snapshot string form`() {
 		val loginClient = FakeLoginClient(NONE)
 		val session = MatrixAuthSessionImpl(
@@ -360,11 +417,13 @@ class MatrixAuthSessionImplTest {
 
 	private class FakeDiscoveryClient(private val result: DiscoveryResult) :
 		MatrixHomeserverDiscoveryClient {
-		override fun discover(serverName: String): DiscoveryResult = result
+		var discoveryCount = 0
+		override fun discover(serverName: String): DiscoveryResult = result.also { discoveryCount++ }
 	}
 
 	private class FakeLoginClient(private val result: RecoverableErrorDetail) : MatrixLoginClient {
 		var loginCount = 0
+		var lastHomeserverUrl: String? = null
 		var closeCount = 0
 		private var lastUsername: String? = null
 		private var sessionExpiredListener: (() -> Unit)? = null
@@ -384,6 +443,7 @@ class MatrixAuthSessionImplTest {
 			storeConfiguration: MatrixStoreConfiguration?,
 		) = result.also {
 			loginCount++
+			lastHomeserverUrl = homeserverUrl
 			lastUsername = username
 		}
 		override fun restore(storeConfiguration: MatrixStoreConfiguration) =

@@ -76,8 +76,9 @@ class MatrixAuthSessionImpl(
 
 	@Synchronized
 	override fun submitHomeserver(homeserverUrl: String) {
-		val canSubmit = snapshot.authState == MatrixAuthState.HOMESERVER_ENTRY ||
-			(snapshot.authState == MatrixAuthState.RECOVERABLE_ERROR && snapshot.homeserverUrl == null)
+		val current = getSnapshot()
+		val canSubmit = current.authState == MatrixAuthState.HOMESERVER_ENTRY ||
+			(current.authState == MatrixAuthState.RECOVERABLE_ERROR && current.homeserverUrl == null)
 		if (!canSubmit) return
 		snapshot = when (val result = discoveryClient.discover(homeserverUrl)) {
 			is DiscoveryResult.Resolved -> Snapshot(
@@ -91,9 +92,10 @@ class MatrixAuthSessionImpl(
 
 	@Synchronized
 	override fun submitCredentials(username: String, password: String) {
-		val homeserverUrl = snapshot.homeserverUrl ?: return
-		if (snapshot.authState != MatrixAuthState.CREDENTIAL_ENTRY &&
-			snapshot.authState != MatrixAuthState.RECOVERABLE_ERROR
+		val current = getSnapshot()
+		val homeserverUrl = current.homeserverUrl ?: return
+		if (current.authState != MatrixAuthState.CREDENTIAL_ENTRY &&
+			current.authState != MatrixAuthState.RECOVERABLE_ERROR
 		) {
 			return
 		}
