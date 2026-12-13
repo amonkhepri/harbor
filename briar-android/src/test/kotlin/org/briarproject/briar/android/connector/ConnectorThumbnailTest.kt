@@ -23,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -161,6 +162,42 @@ class ConnectorThumbnailTest {
 
 		assertFalse(callbackInvoked)
 		assertNull(manager.getCached("thread1", "msg1"))
+	}
+
+	@Test
+	fun rejectedExecutorReportsFailureAndReturnsSafeHandle() {
+		val loader = ConnectorThumbnailLoader { _, _, _, _, _ -> null }
+		val executor = Executor { throw RejectedExecutionException() }
+		val manager = ConnectorThumbnailManager(loader, executor, directHandler)
+		var callbackCount = 0
+		val handle = manager.loadThumbnail(photoItem()) {
+			callbackCount++
+			assertNull(it)
+		}
+
+		handle.cancel()
+		assertEquals(1, callbackCount)
+	}
+
+	@Test
+	fun cancellationDuringDecodeRecyclesUncachedBitmap() {
+		val bytes = createSamplePng()
+		val bitmap = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888)
+		var task: Runnable? = null
+		val executor = Executor { task = it }
+		val loader = ConnectorThumbnailLoader { _, _, _, _, _ -> bytes }
+		lateinit var handle: Cancellable
+		val manager = ConnectorThumbnailManager(loader, executor, directHandler, decoder = { _, _, _ ->
+			handle.cancel()
+			bitmap
+		})
+		var callbackInvoked = false
+		handle = manager.loadThumbnail(photoItem()) { callbackInvoked = true }
+		task!!.run()
+
+		assertTrue(bitmap.isRecycled)
+		assertNull(manager.getCached("t1", "m1"))
+		assertFalse(callbackInvoked)
 	}
 
 	@Test

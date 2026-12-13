@@ -10,6 +10,7 @@ import org.briarproject.briar.api.connector.ConnectorThumbnailLoader
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 
 fun interface Cancellable {
 	fun cancel()
@@ -20,6 +21,7 @@ class ConnectorThumbnailManager(
 	private val executor: Executor = Executors.newFixedThreadPool(2),
 	private val mainHandler: Handler = Handler(Looper.getMainLooper()),
 	maxCacheSizeBytes: Int = DEFAULT_CACHE_SIZE_BYTES,
+	private val decoder: (ByteArray, Int, Int) -> Bitmap? = ::decodeBoundedBitmap,
 ) {
 	private val cache = object : LruCache<String, Bitmap>(maxCacheSizeBytes) {
 		override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -41,11 +43,11 @@ class ConnectorThumbnailManager(
 			return Cancellable {}
 		}
 
-		var cancelled = false
+		val cancelled = AtomicBoolean(false)
 		var future: Future<*>? = null
 
 		val task = Runnable {
-			if (cancelled) return@Runnable
+			if (cancelled.get()) return@Runnable
 			val rawBytes = try {
 				thumbnailLoader.loadThumbnail(
 					item.connectorThreadId,
@@ -57,38 +59,45 @@ class ConnectorThumbnailManager(
 			} catch (t: Throwable) {
 				null
 			}
-			if (cancelled) return@Runnable
+			if (cancelled.get()) return@Runnable
 			val bitmap = if (rawBytes != null && rawBytes.isNotEmpty()) {
-				decodeBoundedBitmap(rawBytes, maxWidth, maxHeight)
+				decoder(rawBytes, maxWidth, maxHeight)
 			} else {
 				null
 			}
-			if (bitmap != null && !cancelled) {
-				synchronized(cache) {
-					cache.put(key, bitmap)
+			if (bitmap != null) {
+				synchronized(cancelled) {
+					if (cancelled.get()) {
+						bitmap.recycle()
+						return@Runnable
+					}
+					synchronized(cache) { cache.put(key, bitmap) }
 				}
 			}
-			if (!cancelled) {
+			if (!cancelled.get()) {
 				if (Looper.myLooper() == Looper.getMainLooper()) {
 					onLoaded(bitmap)
 				} else {
 					mainHandler.post {
-						if (!cancelled) {
-							onLoaded(bitmap)
-						}
+						if (!cancelled.get()) onLoaded(bitmap)
 					}
 				}
 			}
 		}
 
-		if (executor is java.util.concurrent.ExecutorService) {
-			future = executor.submit(task)
-		} else {
-			executor.execute(task)
+		try {
+			if (executor is java.util.concurrent.ExecutorService) {
+				future = executor.submit(task)
+			} else {
+				executor.execute(task)
+			}
+		} catch (_: RuntimeException) {
+			onLoaded(null)
+			return Cancellable {}
 		}
 
 		return Cancellable {
-			cancelled = true
+			synchronized(cancelled) { cancelled.set(true) }
 			future?.cancel(true)
 		}
 	}
