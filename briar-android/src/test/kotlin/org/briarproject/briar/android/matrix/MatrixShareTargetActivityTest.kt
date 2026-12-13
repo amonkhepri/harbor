@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.view.View
+import android.widget.Button
 import android.widget.ListView
 import android.widget.TextView
 import org.briarproject.briar.BuildConfig
@@ -82,14 +84,18 @@ class MatrixShareTargetActivityTest {
 		Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
 
 	/** Shows the target without `onCreate()`, which needs the real application's Dagger graph. */
-	private fun show(intent: Intent = share(), enabled: Boolean = true): MatrixShareTargetActivity {
+	private fun show(
+		intent: Intent = share(),
+		enabled: Boolean = true,
+		executor: Executor = Executor { it.run() },
+	): MatrixShareTargetActivity {
 		Localizer.initialize(application.getSharedPreferences("test", 0))
 		val activity = Robolectric.buildActivity(MatrixShareTargetActivity::class.java, intent).get()
 		activity.setTheme(R.style.BriarTheme)
 		activity.connectorRegistry = object : ConnectorRegistry {
 			override val connectors = listOf(connector)
 		}
-		activity.ioExecutor = Executor { it.run() }
+		activity.ioExecutor = executor
 		activity.showShareTarget(enabled)
 		shadowOf(activity.mainLooper).idle()
 		return activity
@@ -97,6 +103,9 @@ class MatrixShareTargetActivityTest {
 
 	private fun status(activity: MatrixShareTargetActivity) =
 		activity.findViewById<TextView>(R.id.matrixShareStatus).text.toString()
+
+	private fun retry(activity: MatrixShareTargetActivity) =
+		activity.findViewById<Button>(R.id.matrixShareRetry)
 
 	private fun rooms(activity: MatrixShareTargetActivity) =
 		activity.findViewById<ListView>(R.id.matrixShareRooms)
@@ -180,12 +189,48 @@ class MatrixShareTargetActivityTest {
 		assertFalse(activity.isFinishing)
 		assertEquals(application.getString(R.string.matrix_share_signed_out), status(activity))
 		assertEquals(0, rooms(activity).adapter.count)
+		assertEquals(View.GONE, retry(activity).visibility)
 	}
 
-	@Test fun emptyAndFailedRoomListsExplainThemselves() {
-		assertEquals(application.getString(R.string.matrix_share_no_rooms), status(show()))
+	@Test fun emptyRoomListHidesRetry() {
+		val activity = show()
+		assertEquals(application.getString(R.string.matrix_share_no_rooms), status(activity))
+		assertEquals(View.GONE, retry(activity).visibility)
+	}
+
+	@Test fun retryRecoversRoomsAndPreservesSharedDraftWithoutOverlappingLoads() {
+		val tasks = mutableListOf<Runnable>()
 		connector.failing = true
-		assertEquals(application.getString(R.string.matrix_share_failed), status(show()))
+		val activity = show(executor = Executor { tasks.add(it) })
+		assertEquals(application.getString(R.string.matrix_share_loading), status(activity))
+		tasks.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(application.getString(R.string.matrix_share_failed), status(activity))
+		assertEquals(View.VISIBLE, retry(activity).visibility)
+
+		connector.failing = false
+		connector.threads = listOf(room("!recovered:example.org", "Recovered"))
+		retry(activity).performClick()
+		assertEquals(application.getString(R.string.matrix_share_loading), status(activity))
+		assertEquals(View.GONE, retry(activity).visibility)
+		assertFalse(retry(activity).isEnabled)
+		retry(activity).performClick()
+		assertEquals(1, tasks.size)
+		tasks.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(application.getString(R.string.matrix_share_choose_room), status(activity))
+		assertEquals(View.GONE, retry(activity).visibility)
+		assertEquals("Recovered", rooms(activity).adapter.getItem(0))
+		shadowOf(rooms(activity)).performItemClick(0)
+		val started = shadowOf(application).nextStartedActivity
+		assertEquals(
+			"!recovered:example.org",
+			started.getStringExtra(ConnectorConversationActivity.THREAD_ID),
+		)
+		assertEquals(
+			"https://example.org",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!recovered:example.org"),
+		)
 	}
 
 	@Test fun chosenRoomOpensWithTheSharedTextAsDraftAndInvitesAreNotOffered() {
