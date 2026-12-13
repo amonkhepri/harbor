@@ -81,7 +81,13 @@ class MatrixShareTargetActivity : BriarActivity() {
 				else -> R.string.matrix_share_choose_room
 			},
 		)
-		rooms.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, threads.map { it.title })
+		val names = threads.map { it.title.ifBlank { it.threadId } }
+		val duplicates = names.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+		val labels = threads.mapIndexed { index, thread ->
+			val name = names[index]
+			if (name in duplicates) "$name (${thread.threadId})" else name
+		}
+		rooms.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
 		rooms.setOnItemClickListener { _, _, position, _ -> openRoom(threads[position], text) }
 	}
 

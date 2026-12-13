@@ -222,6 +222,35 @@ class MatrixShareTargetActivityTest {
 		assertTrue(activity.isFinishing)
 	}
 
+	@Test fun roomLabelsDisambiguateDuplicatesAndBlankTitles() {
+		connector.threads = listOf(
+			room("!blank:example.org", "  "),
+			room("!a:example.org", "General"),
+			room("!b:example.org", "General"),
+			room("!unique:example.org", "Unique"),
+		)
+		val list = rooms(show())
+		assertEquals(
+			listOf(
+				"!blank:example.org",
+				"General (!a:example.org)",
+				"General (!b:example.org)",
+				"Unique",
+			),
+			(0 until list.adapter.count).map { list.adapter.getItem(it) },
+		)
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!b:example.org", "Existing")
+		shadowOf(list).performItemClick(2)
+		val started = shadowOf(application).nextStartedActivity
+		assertEquals("!b:example.org", started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
+		assertEquals("General", started.getStringExtra(ConnectorConversationActivity.THREAD_TITLE))
+		assertEquals(
+			"Existing\nhttps://example.org",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!b:example.org"),
+		)
+		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"))
+	}
+
 	@Test fun sharedTextIsAppendedToAnExistingDraft() {
 		connector.threads = listOf(room("!a:example.org", "Room A"))
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
