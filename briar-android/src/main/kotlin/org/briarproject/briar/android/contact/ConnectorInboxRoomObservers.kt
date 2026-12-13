@@ -20,6 +20,7 @@ internal class ConnectorInboxRoomObservers(private val onRemoteActivity: () -> U
 	private class Entry(val fence: Any?, val token: Any, val subscription: RoomSubscription)
 
 	private val entries = HashMap<ConnectorSource, HashMap<String, Entry>>()
+	private val sourceFences = HashMap<ConnectorSource, Any?>()
 	private var closed = false
 
 	@get:Synchronized
@@ -38,6 +39,7 @@ internal class ConnectorInboxRoomObservers(private val onRemoteActivity: () -> U
 		val stale = ArrayList<RoomSubscription>()
 		val missing = synchronized(this) {
 			if (closed) return
+			sourceFences[source] = fence
 			val current = entries.getOrPut(source) { HashMap() }
 			val iterator = current.entries.iterator()
 			while (iterator.hasNext()) {
@@ -55,13 +57,17 @@ internal class ConnectorInboxRoomObservers(private val onRemoteActivity: () -> U
 
 	/** Drops every subscription of [source], e.g. after sign-out or session expiry. */
 	fun clear(source: ConnectorSource) {
-		val removed = synchronized(this) { entries.remove(source)?.values?.toList() }
+		val removed = synchronized(this) {
+			sourceFences.remove(source)
+			entries.remove(source)?.values?.toList()
+		}
 		removed?.forEach { cancelQuietly(it.subscription) }
 	}
 
 	fun close() {
 		val removed = synchronized(this) {
 			closed = true
+			sourceFences.clear()
 			entries.values.flatMap { it.values }.also { entries.clear() }
 		}
 		removed.forEach { cancelQuietly(it.subscription) }
@@ -81,7 +87,12 @@ internal class ConnectorInboxRoomObservers(private val onRemoteActivity: () -> U
 		} ?: return
 		val kept = synchronized(this) {
 			val current = entries[source]
-			if (closed || current == null || threadId in current) {
+			if (closed ||
+				source !in sourceFences ||
+				sourceFences[source] !== fence ||
+				current == null ||
+				threadId in current
+			) {
 				false
 			} else {
 				current[threadId] = Entry(fence, token, subscription)
