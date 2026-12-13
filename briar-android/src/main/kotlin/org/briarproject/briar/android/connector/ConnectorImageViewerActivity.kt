@@ -167,7 +167,9 @@ internal sealed class ImageState {
 }
 
 /** Retains the decoded image across rotation so it is decoded at most once per viewer. */
-internal class ConnectorImageViewerState : ViewModel() {
+internal class ConnectorImageViewerState(
+	private val decode: (File) -> Bitmap? = { ConnectorImageViewerActivity.decodeImage(it) },
+) : ViewModel() {
 	val image = MutableLiveData<ImageState>()
 
 	@Volatile private var cleared = false
@@ -179,10 +181,17 @@ internal class ConnectorImageViewerState : ViewModel() {
 			return
 		}
 		image.value = ImageState.Loading
-		executor.execute {
-			val bitmap = ConnectorImageViewerActivity.decodeImage(file)
-			if (cleared) return@execute
-			image.postValue(bitmap?.let { ImageState.Loaded(it) } ?: ImageState.Failed)
+		try {
+			executor.execute {
+				val bitmap = decode(file)
+				if (cleared) {
+					bitmap?.recycle()
+					return@execute
+				}
+				image.postValue(bitmap?.let { ImageState.Loaded(it) } ?: ImageState.Failed)
+			}
+		} catch (e: RuntimeException) {
+			image.value = ImageState.Failed
 		}
 	}
 

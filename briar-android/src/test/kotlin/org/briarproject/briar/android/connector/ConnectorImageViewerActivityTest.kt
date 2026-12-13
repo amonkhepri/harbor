@@ -6,12 +6,16 @@ import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import androidx.appcompat.widget.Toolbar
 import androidx.exifinterface.media.ExifInterface
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import org.briarproject.briar.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
@@ -84,6 +89,39 @@ class ConnectorImageViewerActivityTest {
 		val viewer = ConnectorImageViewerState()
 		viewer.load(file) { it.run() }
 		assertSame(ImageState.Failed, viewer.image.value)
+	}
+
+	@Test
+	fun executorRejectionFailsWithoutCrashing() {
+		val viewer = ConnectorImageViewerState()
+		viewer.load(File(cacheDir, "matrix_attachments/photo.jpg")) {
+			throw RejectedExecutionException()
+		}
+		assertSame(ImageState.Failed, viewer.image.value)
+	}
+
+	@Test
+	fun clearingDuringDecodeRecyclesUndeliveredBitmap() {
+		val dir = File(cacheDir, "matrix_attachments/pending").apply { mkdirs() }
+		val file = File(dir, "photo.png")
+		file.outputStream().use { bitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
+		val store = ViewModelStore()
+		var decoded: Bitmap? = null
+		val viewer = ViewModelProvider(
+			store,
+			object : ViewModelProvider.Factory {
+				@Suppress("UNCHECKED_CAST")
+				override fun <T : ViewModel> create(modelClass: Class<T>): T = ConnectorImageViewerState {
+					decoded = ConnectorImageViewerActivity.decodeImage(it)
+					store.clear()
+					decoded
+				} as T
+			},
+		)[ConnectorImageViewerState::class.java]
+		viewer.load(file) { it.run() }
+		assertNotNull(decoded)
+		assertTrue(decoded!!.isRecycled)
+		assertSame(ImageState.Loading, viewer.image.value)
 	}
 
 	@Test
