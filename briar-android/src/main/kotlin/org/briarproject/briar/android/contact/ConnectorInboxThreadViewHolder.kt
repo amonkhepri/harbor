@@ -88,6 +88,19 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 				} else {
 					preview.resources.getString(R.string.connector_thread_invitation)
 				}
+			item.previewType == ConnectorMessageType.PHOTO &&
+				item.connectorSource == ConnectorSources.TELEGRAM &&
+				item.hasPreviewText() &&
+				item.previewText.isNotBlank() ->
+				previewText(
+					preview.resources,
+					item,
+					preview.resources.getString(
+						R.string.connector_file_details,
+						preview.resources.getString(R.string.connector_message_photo),
+						item.previewText,
+					),
+				)
 			item.previewType == ConnectorMessageType.PHOTO ->
 				previewText(preview.resources, item, R.string.connector_message_photo)
 			item.previewType == ConnectorMessageType.FILE &&
