@@ -3,9 +3,7 @@ package org.briarproject.briar.android.connector
 /**
  * Coalesces rapid room update notifications into bounded, serialized refreshes (MX-045).
  */
-internal class ConnectorRoomUpdateCoalescer(
-	private val refreshAction: () -> Unit,
-) {
+internal class ConnectorRoomUpdateCoalescer(private val refreshAction: () -> Unit) {
 	private var refreshing = false
 	private var pending = false
 	private var active = true
@@ -17,7 +15,12 @@ internal class ConnectorRoomUpdateCoalescer(
 			pending = true
 		} else {
 			refreshing = true
-			refreshAction()
+			try {
+				refreshAction()
+			} catch (t: Throwable) {
+				refreshing = false
+				throw t
+			}
 		}
 	}
 
@@ -26,7 +29,12 @@ internal class ConnectorRoomUpdateCoalescer(
 		if (!active) return
 		if (pending) {
 			pending = false
-			refreshAction()
+			try {
+				refreshAction()
+			} catch (t: Throwable) {
+				refreshing = false
+				throw t
+			}
 		} else {
 			refreshing = false
 		}
