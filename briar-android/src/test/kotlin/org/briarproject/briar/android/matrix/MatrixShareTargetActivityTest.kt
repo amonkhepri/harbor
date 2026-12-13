@@ -305,4 +305,41 @@ class MatrixShareTargetActivityTest {
 			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"),
 		)
 	}
+
+	@Test fun invisibleTitlesUseRoomIdsAndKeepTheSelectedRoomsDraft() {
+		connector.threads = listOf(
+			room("!invisible:example.org", "\u200B\u200D\uFEFF"),
+			room("!space:example.org", " \t\u00A0"),
+			room("!control:example.org", "\u0000\uD800"),
+			room("!emoji:example.org", "🏠"),
+			room("!visible:example.org", "\u200BRoom"),
+		)
+		val list = rooms(show())
+		assertEquals(
+			listOf(
+				"!invisible:example.org",
+				"!space:example.org",
+				"!control:example.org",
+				"🏠",
+				"\u200BRoom",
+			),
+			(0 until list.adapter.count).map { list.adapter.getItem(it) },
+		)
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!invisible:example.org", "Existing")
+		shadowOf(list).performItemClick(0)
+		val started = shadowOf(application).nextStartedActivity
+		assertEquals(
+			"!invisible:example.org",
+			started.getStringExtra(ConnectorConversationActivity.THREAD_ID),
+		)
+		assertEquals(
+			"\u200B\u200D\uFEFF",
+			started.getStringExtra(ConnectorConversationActivity.THREAD_TITLE),
+		)
+		assertEquals(
+			"Existing\nhttps://example.org",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!invisible:example.org"),
+		)
+		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!space:example.org"))
+	}
 }

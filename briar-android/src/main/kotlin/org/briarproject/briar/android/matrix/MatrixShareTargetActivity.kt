@@ -104,7 +104,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 				else -> R.string.matrix_share_choose_room
 			},
 		)
-		val names = threads.map { it.title.ifBlank { it.threadId } }
+		val names = threads.map { it.title.takeUnless(::isBlankOrInvisible) ?: it.threadId }
 		val duplicates = names.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
 		val labels = threads.mapIndexed { index, thread ->
 			val name = names[index]
@@ -130,6 +130,24 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	internal companion object {
 		private const val ROOM_LIMIT = 100
+
+		private fun isBlankOrInvisible(title: String): Boolean {
+			var index = 0
+			while (index < title.length) {
+				val codePoint = title.codePointAt(index)
+				val type = Character.getType(codePoint).toByte()
+				if (!Character.isWhitespace(codePoint) &&
+					!Character.isSpaceChar(codePoint) &&
+					type != Character.CONTROL &&
+					type != Character.FORMAT &&
+					type != Character.SURROGATE
+				) {
+					return false
+				}
+				index += Character.charCount(codePoint)
+			}
+			return true
+		}
 
 		/** The shared plain text, or null when the intent is not a usable `text/plain` share. */
 		fun sharedText(intent: Intent?): String? {
