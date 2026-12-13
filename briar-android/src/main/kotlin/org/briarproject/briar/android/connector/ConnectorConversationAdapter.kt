@@ -308,7 +308,7 @@ internal class ConnectorConversationAdapter(
 			val messageText = when (item.type) {
 				ConnectorMessageType.PHOTO -> {
 					val label = text.resources.getString(R.string.connector_message_photo)
-					if (item.text.isNotBlank()) {
+					if (item.connectorSource == ConnectorSources.TELEGRAM && item.text.isNotBlank()) {
 						text.resources.getString(R.string.connector_file_details, label, item.text)
 					} else {
 						label

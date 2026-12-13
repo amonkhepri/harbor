@@ -1554,7 +1554,7 @@ class ConnectorConversationAdapterTest {
 			onRetrySendClicked = null,
 		)
 		val photo = ConnectorConversationMessageItem(
-			connectorSource = ConnectorSources.MATRIX,
+			connectorSource = ConnectorSources.TELEGRAM,
 			connectorThreadId = "!room:example.org",
 			connectorMessageId = "\$photo",
 			dateMillis = 1_000L,
@@ -1579,9 +1579,12 @@ class ConnectorConversationAdapterTest {
 			text.text.toString(),
 		)
 
+		holder.recycle()
 		holder.bind(photo.copy(text = "  "))
 		assertEquals(label, text.text.toString())
 		holder.bind(photo.copy(text = ""))
+		assertEquals(label, text.text.toString())
+		holder.bind(photo.copy(connectorSource = ConnectorSources.MATRIX, text = "image.png"))
 		assertEquals(label, text.text.toString())
 	}
 
