@@ -192,6 +192,74 @@ class ConnectorForwardTargetPickerTest {
 	}
 
 	@Test
+	fun testBlankAndInvisibleTitlesFallBackToRoomId() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val spacesA = createThread("!spaces1:example.org", "   ")
+		val spacesB = createThread("!spaces2:example.org", "   ")
+		val nbsp = createThread("!nbsp:example.org", "\u00A0")
+		val formatOnly = createThread("!zw:example.org", "\u200B\uFEFF")
+		val controlAndSurrogate = createThread("!ctrl:example.org", "\u0007\uD83D")
+		val blankTargets = listOf(spacesA, spacesB, nbsp, formatOnly, controlAndSurrogate)
+		var selected: ConnectorThread? = null
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+			activity,
+			blankTargets,
+			{ selected = it },
+		)
+		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		blankTargets.forEachIndexed { index, target ->
+			assertEquals(target.threadId, list.adapter.getItem(index))
+		}
+		search.setText("!zw:")
+		assertEquals(1, list.adapter.count)
+		assertEquals("!zw:example.org", list.adapter.getItem(0))
+		search.setText("!spaces2")
+		assertEquals(1, list.adapter.count)
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
+		assertEquals(spacesB, selected)
+		for (target in listOf(spacesA, nbsp, formatOnly, controlAndSurrogate)) {
+			val confirm = ConnectorForwardTargetPicker.showConfirmDialog(activity, target, {})
+			val message = confirm.findViewById<android.widget.TextView>(android.R.id.message)!!
+			assertEquals(
+				activity.getString(R.string.connector_forward_confirm_message, target.threadId),
+				message.text.toString(),
+			)
+			confirm.dismiss()
+		}
+	}
+
+	@Test
+	fun testVisibleAndEmojiTitlesRemainUnchanged() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val emoji = createThread("!emoji:example.org", "\uD83D\uDE00")
+		val prefixed = createThread("!cafe:example.org", "\u200BCafé 東京")
+		val dupA = createThread("!fire1:example.org", "\uD83D\uDD25")
+		val dupB = createThread("!fire2:example.org", "\uD83D\uDD25")
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+			activity,
+			listOf(emoji, prefixed, dupA, dupB),
+			{},
+		)
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		assertEquals("\uD83D\uDE00", list.adapter.getItem(0))
+		assertEquals("\u200BCafé 東京", list.adapter.getItem(1))
+		assertEquals("\uD83D\uDD25 (!fire1:example.org)", list.adapter.getItem(2))
+		assertEquals("\uD83D\uDD25 (!fire2:example.org)", list.adapter.getItem(3))
+		val confirm = ConnectorForwardTargetPicker.showConfirmDialog(activity, emoji, {})
+		val message = confirm.findViewById<android.widget.TextView>(android.R.id.message)!!
+		assertEquals(
+			activity.getString(
+				R.string.connector_forward_confirm_message,
+				"\uD83D\uDE00 (!emoji:example.org)",
+			),
+			message.text.toString(),
+		)
+	}
+
+	@Test
 	fun testDuplicatePickerCancelSendsNothing() {
 		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
 		activity.setTheme(R.style.BriarTheme)

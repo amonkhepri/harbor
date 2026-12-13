@@ -27,17 +27,37 @@ internal object ConnectorForwardTargetPicker {
 	/** True when the lookup reached its bound, so more rooms may exist (exactly the bound is possible too). */
 	fun mayHaveMore(threads: List<ConnectorThread>) = threads.size >= ROOM_LIMIT
 
-	private fun displayName(thread: ConnectorThread) = thread.title.ifEmpty { thread.threadId }
+	private fun isBlankOrInvisible(title: String): Boolean {
+		var index = 0
+		while (index < title.length) {
+			val codePoint = title.codePointAt(index)
+			if (!isBlankOrInvisible(codePoint)) return false
+			index += Character.charCount(codePoint)
+		}
+		return true
+	}
+
+	private fun isBlankOrInvisible(codePoint: Int): Boolean {
+		if (Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)) return true
+		val type = Character.getType(codePoint).toByte()
+		return type == Character.FORMAT || type == Character.CONTROL || type == Character.SURROGATE
+	}
+
+	private fun visibleTitle(thread: ConnectorThread): String? =
+		thread.title.takeUnless(::isBlankOrInvisible)
+
+	private fun displayName(thread: ConnectorThread) = visibleTitle(thread) ?: thread.threadId
 
 	private fun confirmName(thread: ConnectorThread) =
-		if (thread.title.isEmpty()) thread.threadId else "${thread.title} (${thread.threadId})"
+		visibleTitle(thread)?.let { "$it (${thread.threadId})" } ?: thread.threadId
 
 	/** Labels are the title, plus the room ID when another target displays the same label. */
 	private fun pickerLabels(targets: List<ConnectorThread>): List<String> {
 		val duplicates = targets.groupingBy { displayName(it) }.eachCount().filterValues { it > 1 }.keys
 		return targets.map {
-			val name = displayName(it)
-			if (name in duplicates && it.title.isNotEmpty()) confirmName(it) else name
+			val visible = visibleTitle(it)
+			val name = visible ?: it.threadId
+			if (name in duplicates && visible != null) "$visible (${it.threadId})" else name
 		}
 	}
 
