@@ -26,6 +26,7 @@ internal class MatrixNotificationBaseline {
 	private val seen = HashMap<String, Set<String>>()
 	private val latestOrder = HashMap<String, Long>()
 
+	@Synchronized
 	fun update(room: String, session: Any?, messages: List<ConnectorMessage>): List<ConnectorMessage> {
 		if (fence !== session) {
 			fence = session
@@ -51,6 +52,7 @@ internal class MatrixNotificationBaseline {
 		}
 	}
 
+	@Synchronized
 	fun retain(rooms: Set<String>) {
 		seen.keys.retainAll(rooms)
 		latestOrder.keys.retainAll(rooms)
@@ -64,7 +66,8 @@ internal class MatrixActiveNotifications(
 ) : Application.ActivityLifecycleCallbacks {
 	private val baseline = MatrixNotificationBaseline()
 	private var resumed: Activity? = null
-	private var closed = false
+
+	@Volatile private var closed = false
 
 	init {
 		app.registerActivityLifecycleCallbacks(this)
@@ -77,13 +80,20 @@ internal class MatrixActiveNotifications(
 		threads: List<ConnectorThread>,
 		isCurrent: () -> Boolean,
 	) {
-		if (connector.source != ConnectorSources.MATRIX) return
+		if (closed || !isCurrent() || connector.source != ConnectorSources.MATRIX) return
 		val rooms = threads.filterNot { it.isInvited }
-		baseline.retain(rooms.mapTo(HashSet()) { it.threadId })
+		synchronized(baseline) {
+			if (closed || !isCurrent()) return
+			baseline.retain(rooms.mapTo(HashSet()) { it.threadId })
+		}
 		rooms.forEach { room ->
+			if (closed || !isCurrent()) return
 			val result = connector.getRecentMessageReadResult(room.threadId, 50) as? Success
 				?: return@forEach
-			val incoming = baseline.update(room.threadId, fence, result.messages)
+			val incoming = synchronized(baseline) {
+				if (closed || !isCurrent()) return
+				baseline.update(room.threadId, fence, result.messages)
+			}
 			if (incoming.isEmpty()) return@forEach
 			val preferences = (connector as? ConnectorRoomNotifications)
 				?.prepareRoomNotifications(room.threadId) ?: return@forEach
