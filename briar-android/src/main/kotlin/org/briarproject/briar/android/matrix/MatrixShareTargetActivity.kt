@@ -74,21 +74,26 @@ class MatrixShareTargetActivity : BriarActivity() {
 		status.setText(R.string.matrix_share_loading)
 		retry.visibility = View.GONE
 		retry.isEnabled = false
-		ioExecutor.execute {
-			// Null means signed out or unavailable; an exception means the rooms could not be read.
-			val result = runCatching {
-				connectorRegistry.connectors
-					.firstOrNull { it.source.id == ConnectorSources.MATRIX_ID }
-					?.takeIf { it.isEnabled() && it.isAuthorized() }
-					?.getRecentThreads(ROOM_LIMIT)
-					?.filterNot { it.isInvited }
-			}
-			runOnUiThread {
-				if (!isFinishing && !isDestroyed && generation == loadGeneration) {
-					loading = false
-					showRooms(result, text)
+		try {
+			ioExecutor.execute {
+				// Null means signed out or unavailable; an exception means the rooms could not be read.
+				val result = runCatching {
+					connectorRegistry.connectors
+						.firstOrNull { it.source.id == ConnectorSources.MATRIX_ID }
+						?.takeIf { it.isEnabled() && it.isAuthorized() }
+						?.getRecentThreads(ROOM_LIMIT)
+						?.filterNot { it.isInvited }
+				}
+				runOnUiThread {
+					if (!isFinishing && !isDestroyed && generation == loadGeneration) {
+						loading = false
+						showRooms(result, text)
+					}
 				}
 			}
+		} catch (e: RuntimeException) {
+			loading = false
+			if (!isFinishing && !isDestroyed) showRooms(Result.failure(e), text)
 		}
 	}
 

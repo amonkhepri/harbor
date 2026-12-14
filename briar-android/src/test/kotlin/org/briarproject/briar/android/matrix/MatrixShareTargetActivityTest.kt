@@ -42,6 +42,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -227,6 +228,31 @@ class MatrixShareTargetActivityTest {
 			"!recovered:example.org",
 			started.getStringExtra(ConnectorConversationActivity.THREAD_ID),
 		)
+		assertEquals(
+			"https://example.org",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!recovered:example.org"),
+		)
+	}
+
+	@Test fun rejectedLoadCanRetryAndPreservesSharedDraft() {
+		var rejecting = true
+		connector.threads = listOf(room("!recovered:example.org", "Recovered"))
+		val activity = show(
+			executor = Executor {
+				if (rejecting) throw RejectedExecutionException()
+				it.run()
+			},
+		)
+		assertEquals(application.getString(R.string.matrix_share_failed), status(activity))
+		assertEquals(View.VISIBLE, retry(activity).visibility)
+		assertTrue(retry(activity).isEnabled)
+
+		rejecting = false
+		retry(activity).performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(application.getString(R.string.matrix_share_choose_room), status(activity))
+		assertEquals("Recovered", rooms(activity).adapter.getItem(0))
+		shadowOf(rooms(activity)).performItemClick(0)
 		assertEquals(
 			"https://example.org",
 			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!recovered:example.org"),
