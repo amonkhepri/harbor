@@ -21,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 
 class MatrixSetupViewModelTest {
 	@get:Rule val rule = InstantTaskExecutorRule()
@@ -31,7 +32,9 @@ class MatrixSetupViewModelTest {
 
 	private class QueueExecutor : Executor {
 		val actions = ArrayDeque<Runnable>()
+		var reject = false
 		override fun execute(command: Runnable) {
+			if (reject) throw RejectedExecutionException()
 			actions.add(command)
 		}
 		fun runNext() = actions.removeFirst().run()
@@ -143,9 +146,12 @@ class MatrixSetupViewModelTest {
 			}
 		}
 
+		var failTrust = false
+		var failCleanup = false
 		var deviceTrustReads = 0
 		override fun getDeviceTrustState(): MatrixDeviceTrustState {
 			deviceTrustReads++
+			if (failTrust) error("sensitive trust response")
 			return deviceTrust
 		}
 
@@ -163,8 +169,14 @@ class MatrixSetupViewModelTest {
 			return TestVerificationHandle(
 				listener,
 				onConfirm = { deviceTrust = MatrixDeviceTrustState.VERIFIED },
-				onDecline = { deviceTrust = MatrixDeviceTrustState.UNVERIFIED },
-				onCancel = { deviceTrust = MatrixDeviceTrustState.UNVERIFIED },
+				onDecline = {
+					if (failCleanup) error("sensitive decline response")
+					deviceTrust = MatrixDeviceTrustState.UNVERIFIED
+				},
+				onCancel = {
+					if (failCleanup) error("sensitive cancel response")
+					deviceTrust = MatrixDeviceTrustState.UNVERIFIED
+				},
 			).also {
 				handle = it
 				lastCreatedHandle = it
@@ -412,6 +424,54 @@ class MatrixSetupViewModelTest {
 			MatrixAuthState.RECOVERABLE_ERROR,
 		)) {
 			assertNull(signedInUserId(ready.copy(authState = state)))
+		}
+	}
+
+	@Test fun verificationExecutorRejectionFailsWithoutThrowing() {
+		val session = Session().apply { restored = true }
+		val queue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, queue, true, Executor { it.run() })
+		model.start()
+		queue.runNext()
+		queue.reject = true
+		model.startVerification()
+		assertEquals(MatrixVerificationState.Failed, model.state.value!!.verificationState)
+	}
+
+	@Test fun verificationSdkExceptionFailsWithoutEscapingWorker() {
+		val session = Session().apply { restored = true }
+		val queue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, queue, true, Executor { it.run() })
+		model.start()
+		queue.runNext()
+		session.onStartVerification = { error("sensitive verification response") }
+		model.startVerification()
+		queue.runNext()
+		assertEquals(MatrixVerificationState.Failed, model.state.value!!.verificationState)
+	}
+
+	@Test fun verificationCleanupFailuresPreserveTerminalStates() {
+		for (decline in listOf(true, false)) {
+			for (failure in listOf("executor", "handle", "trust")) {
+				val session = Session().apply { restored = true }
+				val queue = QueueExecutor()
+				val model = MatrixSetupViewModel(session, queue, true, Executor { it.run() })
+				model.start()
+				queue.runNext()
+				model.startVerification()
+				queue.runNext()
+				queue.reject = failure == "executor"
+				session.failCleanup = failure == "handle"
+				session.failTrust = failure == "trust"
+				if (decline) model.declineVerification() else model.cancelVerification()
+				if (!queue.reject) queue.runNext()
+				val expected = if (decline) {
+					MatrixVerificationState.Failed
+				} else {
+					MatrixVerificationState.Cancelled
+				}
+				assertEquals(expected, model.state.value!!.verificationState)
+			}
 		}
 	}
 
