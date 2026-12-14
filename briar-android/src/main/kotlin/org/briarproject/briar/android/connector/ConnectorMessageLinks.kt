@@ -106,6 +106,8 @@ internal object ConnectorMessageLinks {
 
 		private val handler = Handler(Looper.getMainLooper())
 		private var pendingLongClick: Runnable? = null
+		private var pressedWidget: TextView? = null
+		private var pressedSpan: ClickableSpan? = null
 		private var longClickPerformed = false
 		private var downX = 0f
 		private var downY = 0f
@@ -123,10 +125,13 @@ internal object ConnectorMessageLinks {
 				x += widget.scrollX
 				y += widget.scrollY
 
-				val layout = widget.layout ?: return false
+				val layout = widget.layout ?: run {
+					cancelPress()
+					return false
+				}
 				val line = layout.getLineForVertical(y)
 				if (y < layout.getLineTop(line) || y > layout.getLineBottom(line)) {
-					cancelPendingLongClick()
+					cancelPress()
 					Selection.removeSelection(buffer)
 					return false
 				}
@@ -138,7 +143,7 @@ internal object ConnectorMessageLinks {
 					val lineLeft = layout.getLineLeft(line)
 					val lineRight = layout.getLineRight(line)
 					if (x < lineLeft || x > lineRight) {
-						cancelPendingLongClick()
+						cancelPress()
 						Selection.removeSelection(buffer)
 						return false
 					}
@@ -147,12 +152,15 @@ internal object ConnectorMessageLinks {
 					val spanStart = buffer.getSpanStart(link)
 					val spanEnd = buffer.getSpanEnd(link)
 					if (off < spanStart || off > spanEnd) {
-						cancelPendingLongClick()
+						cancelPress()
 						Selection.removeSelection(buffer)
 						return false
 					}
 
 					if (action == MotionEvent.ACTION_DOWN) {
+						cancelPress()
+						pressedWidget = widget
+						pressedSpan = link
 						downX = event.rawX
 						downY = event.rawY
 						isDragging = false
@@ -160,7 +168,7 @@ internal object ConnectorMessageLinks {
 						Selection.setSelection(buffer, spanStart, spanEnd)
 						val runnable = Runnable {
 							if (!widget.isAttachedToWindow) {
-								cancelPendingLongClick()
+								cancelPress()
 								return@Runnable
 							}
 							longClickPerformed = true
@@ -183,15 +191,19 @@ internal object ConnectorMessageLinks {
 						handler.postDelayed(runnable, ViewConfiguration.getLongPressTimeout().toLong())
 						return true
 					} else if (action == MotionEvent.ACTION_UP) {
-						cancelPendingLongClick()
+						val shouldClick = widget === pressedWidget &&
+							link === pressedSpan &&
+							!longClickPerformed &&
+							!isDragging
+						cancelPress()
 						Selection.removeSelection(buffer)
-						if (!longClickPerformed && !isDragging) {
+						if (shouldClick) {
 							link.onClick(widget)
 						}
 						return true
 					}
 				} else {
-					cancelPendingLongClick()
+					cancelPress()
 					Selection.removeSelection(buffer)
 					return false
 				}
@@ -201,11 +213,11 @@ internal object ConnectorMessageLinks {
 				val dy = abs(event.rawY - downY)
 				if (dx > slop || dy > slop) {
 					isDragging = true
-					cancelPendingLongClick()
+					cancelPress()
 					Selection.removeSelection(buffer)
 				}
 			} else if (action == MotionEvent.ACTION_CANCEL) {
-				cancelPendingLongClick()
+				cancelPress()
 				Selection.removeSelection(buffer)
 				return false
 			}
@@ -213,7 +225,9 @@ internal object ConnectorMessageLinks {
 			return false
 		}
 
-		private fun cancelPendingLongClick() {
+		private fun cancelPress() {
+			pressedWidget = null
+			pressedSpan = null
 			pendingLongClick?.let {
 				handler.removeCallbacks(it)
 				pendingLongClick = null
