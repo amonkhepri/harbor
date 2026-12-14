@@ -1,5 +1,6 @@
 package org.briarproject.briar.matrix
 
+import org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.HOMESERVER_DISCOVERY_FAILED
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.INVALID_CREDENTIALS
@@ -395,6 +396,56 @@ class MatrixAuthSessionImplTest {
 		assertEquals(false, text.contains("user"))
 	}
 
+	@Test
+	fun `prepared actions fail closed after session loss or rotation`() {
+		for (transition in listOf("expiry", "logout", "close", "relogin")) {
+			val client = FakeLoginClient(NONE)
+			val session = MatrixAuthSessionImpl(
+				FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org")),
+				client,
+			)
+			session.start()
+			session.submitHomeserver("matrix.example.org")
+			session.submitCredentials("user", "pass")
+			val join = requireNotNull(session.prepareJoinRoom("room"))
+			val direct = requireNotNull(session.prepareDirectChat("user"))
+			when (transition) {
+				"expiry" -> session.expireSession()
+				"logout" -> session.logout()
+				"close" -> session.close()
+				"relogin" -> {
+					session.logout()
+					session.submitHomeserver("matrix.example.org")
+					session.submitCredentials("user", "pass")
+				}
+			}
+			assertEquals(transition, false, join())
+			assertNull(transition, direct())
+			assertEquals(transition, 0, client.joinCount)
+			assertEquals(transition, 0, client.directCount)
+		}
+	}
+
+	@Test
+	fun `prepared actions delegate only while current`() {
+		val client = FakeLoginClient(NONE)
+		val session = MatrixAuthSessionImpl(
+			FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org")),
+			client,
+		)
+		session.start()
+		session.submitHomeserver("matrix.example.org")
+		session.submitCredentials("user", "pass")
+		val join = requireNotNull(session.prepareJoinRoom("room"))
+		val direct = requireNotNull(session.prepareDirectChat("user"))
+		assertEquals(true, join())
+		assertEquals("room", direct())
+		client.directCurrent = false
+		assertNull(direct())
+		assertEquals(1, client.joinCount)
+		assertEquals(1, client.directCount)
+	}
+
 	private fun fakeStoreConfiguration(): MatrixStoreConfiguration = MatrixStoreConfiguration(
 		testFolder.newFolder("matrix-sdk"),
 		"matrix-sdk",
@@ -421,7 +472,24 @@ class MatrixAuthSessionImplTest {
 		override fun discover(serverName: String): DiscoveryResult = result.also { discoveryCount++ }
 	}
 
-	private class FakeLoginClient(private val result: RecoverableErrorDetail) : MatrixLoginClient {
+	private class FakeLoginClient(private val result: RecoverableErrorDetail) :
+		MatrixLoginClient,
+		MatrixRoomSnapshotClient {
+		var joinCount = 0
+		var directCount = 0
+		var directCurrent = true
+		override fun getJoinedRooms(limit: Int) = emptyList<MatrixRoomSnapshot>()
+		override fun prepareJoinRoom(identifier: String): () -> Boolean = {
+			joinCount++
+			true
+		}
+		override fun prepareDirectChat(userId: String): PreparedDirectChat = object : PreparedDirectChat {
+			override fun isCurrent() = directCurrent
+			override fun start(): String {
+				directCount++
+				return "room"
+			}
+		}
 		var loginCount = 0
 		var lastHomeserverUrl: String? = null
 		var closeCount = 0

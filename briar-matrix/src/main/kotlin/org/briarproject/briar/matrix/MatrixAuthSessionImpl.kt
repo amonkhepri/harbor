@@ -28,6 +28,7 @@ class MatrixAuthSessionImpl(
 
 	private var snapshot = CLOSED_SNAPSHOT
 	private var isClosed = false
+	private var sessionGeneration = 0L
 
 	/**
 	 * Set lock-free from the login client's expiry callback (which may hold the client's
@@ -42,6 +43,7 @@ class MatrixAuthSessionImpl(
 	@Synchronized
 	override fun getSnapshot(): Snapshot {
 		if (snapshot.authState == MatrixAuthState.READY && pendingExpiry.getAndSet(false)) {
+			sessionGeneration++
 			snapshot = Snapshot(MatrixAuthState.RECOVERABLE_ERROR, SESSION_EXPIRED, snapshot.homeserverUrl)
 		}
 		return snapshot
@@ -72,6 +74,7 @@ class MatrixAuthSessionImpl(
 				)
 			}
 		}
+		if (snapshot.authState == MatrixAuthState.READY) sessionGeneration++
 	}
 
 	@Synchronized
@@ -104,6 +107,7 @@ class MatrixAuthSessionImpl(
 		val storeConfiguration = storeConfigurationProvider?.newStoreConfiguration()
 		val result = loginClient.login(homeserverUrl, username, password, storeConfiguration)
 		snapshot = if (result == NONE) {
+			sessionGeneration++
 			Snapshot(MatrixAuthState.READY, NONE, homeserverUrl, loginClient.currentUserId())
 		} else {
 			if (result == MatrixAuthSession.RecoverableErrorDetail.RATE_LIMITED) {
@@ -123,15 +127,22 @@ class MatrixAuthSessionImpl(
 	@Synchronized
 	override fun prepareJoinRoom(identifier: String): (() -> Boolean)? {
 		if (getSnapshot().authState != MatrixAuthState.READY) return null
-		return (loginClient as? MatrixRoomSnapshotClient)?.prepareJoinRoom(identifier)
+		val join = (loginClient as? MatrixRoomSnapshotClient)?.prepareJoinRoom(identifier) ?: return null
+		val generation = sessionGeneration
+		return { if (isCurrentSession(generation)) join() else false }
 	}
 
 	@Synchronized
 	override fun prepareDirectChat(userId: String): (() -> String?)? {
 		if (getSnapshot().authState != MatrixAuthState.READY) return null
 		val starter = (loginClient as? MatrixRoomSnapshotClient)?.prepareDirectChat(userId) ?: return null
-		return { starter.start() }
+		val generation = sessionGeneration
+		return { if (isCurrentSession(generation) && starter.isCurrent()) starter.start() else null }
 	}
+
+	@Synchronized
+	private fun isCurrentSession(generation: Long): Boolean =
+		getSnapshot().authState == MatrixAuthState.READY && sessionGeneration == generation
 
 	@Synchronized
 	override fun getDeviceTrustState(): MatrixDeviceTrustState {
@@ -152,6 +163,7 @@ class MatrixAuthSessionImpl(
 	@Synchronized
 	override fun logout() {
 		if (isClosed) return
+		sessionGeneration++
 		try {
 			loginClient.logout()
 		} finally {
@@ -173,6 +185,7 @@ class MatrixAuthSessionImpl(
 	override fun close() {
 		if (isClosed) return
 		isClosed = true
+		sessionGeneration++
 		loginClient.close()
 		snapshot = CLOSED_SNAPSHOT
 	}
