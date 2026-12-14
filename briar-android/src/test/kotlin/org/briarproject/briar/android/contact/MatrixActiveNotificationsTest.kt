@@ -31,6 +31,17 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class MatrixActiveNotificationsTest {
+	@Test fun nonMatrixRefreshDoesNotCheckSession() {
+		val notifier = MatrixActiveNotifications(RuntimeEnvironment.getApplication()) { it() }
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.TELEGRAM)
+		try {
+			notifier.update(connector, Any(), emptyList()) { error("Unexpected session check") }
+		} finally {
+			notifier.close()
+		}
+	}
+
 	private fun message(id: String, outgoing: Boolean = false) = ConnectorMessage(
 		ConnectorSources.MATRIX,
 		"room",

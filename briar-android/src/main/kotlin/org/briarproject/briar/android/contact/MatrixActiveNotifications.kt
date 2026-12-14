@@ -80,7 +80,7 @@ internal class MatrixActiveNotifications(
 		threads: List<ConnectorThread>,
 		isCurrent: () -> Boolean,
 	) {
-		if (closed || !isCurrent() || connector.source != ConnectorSources.MATRIX) return
+		if (closed || connector.source != ConnectorSources.MATRIX || !isCurrent()) return
 		val rooms = threads.filterNot { it.isInvited }
 		synchronized(baseline) {
 			if (closed || !isCurrent()) return
