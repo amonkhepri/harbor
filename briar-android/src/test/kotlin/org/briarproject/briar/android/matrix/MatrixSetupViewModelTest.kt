@@ -450,6 +450,27 @@ class MatrixSetupViewModelTest {
 		assertEquals(MatrixVerificationState.Failed, model.state.value!!.verificationState)
 	}
 
+	@Test fun retryContinuesWhenStaleHandleCancellationThrows() {
+		val session = Session().apply { restored = true }
+		val queue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, queue, true, Executor { it.run() })
+		model.start()
+		queue.runNext()
+		model.startVerification()
+		queue.runNext()
+		val staleHandle = session.lastCreatedHandle!!
+		session.lastVerificationListener!!.invoke(MatrixVerificationState.TimedOut)
+		session.failCleanup = true
+
+		model.startVerification()
+		queue.runNext()
+
+		assertTrue(staleHandle.cancelled)
+		assertEquals(2, session.verificationStarts)
+		assertEquals(MatrixVerificationState.Requesting, model.state.value!!.verificationState)
+		assertTrue(staleHandle !== session.lastCreatedHandle)
+	}
+
 	@Test fun verificationCleanupFailuresPreserveTerminalStates() {
 		for (decline in listOf(true, false)) {
 			for (failure in listOf("executor", "handle", "trust")) {

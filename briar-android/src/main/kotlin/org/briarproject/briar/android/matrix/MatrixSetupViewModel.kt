@@ -118,8 +118,13 @@ internal class MatrixSetupViewModel(
 			executor.execute {
 				try {
 					if (verificationAttempt.get() != attempt) return@execute
-					verificationHandle?.cancel()
+					val previousHandle = verificationHandle
 					verificationHandle = null
+					try {
+						previousHandle?.cancel()
+					} catch (_: Exception) {
+						// Stale verification cleanup is best effort.
+					}
 					val trust = session.getDeviceTrustState()
 					mainExecutor.execute {
 						if (verificationAttempt.get() == attempt) {
