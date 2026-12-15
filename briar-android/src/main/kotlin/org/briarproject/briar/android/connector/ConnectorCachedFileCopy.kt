@@ -9,6 +9,7 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Primitives for saving an existing cached download. The caller owns the source lifetime. */
 internal object ConnectorCachedFileCopy {
@@ -37,7 +38,7 @@ internal object ConnectorCachedFileCopy {
 		return if (extension == null) "file" else "file.$extension"
 	}
 
-	/** The executor must be an IO executor; completion runs on that executor as well. */
+	/** The executor must be an IO executor; completion runs there unless execution is rejected. */
 	fun copy(
 		source: File,
 		destination: Uri,
@@ -55,8 +56,14 @@ internal object ConnectorCachedFileCopy {
 		deleteDocument: (ContentResolver, Uri) -> Boolean,
 		onComplete: (Result) -> Unit,
 	) {
-		ioExecutor.execute {
-			onComplete(copyOnIoThread(source, destination, resolver, deleteDocument))
+		val delivered = AtomicBoolean(false)
+		try {
+			ioExecutor.execute {
+				val result = copyOnIoThread(source, destination, resolver, deleteDocument)
+				if (delivered.compareAndSet(false, true)) onComplete(result)
+			}
+		} catch (e: RuntimeException) {
+			if (delivered.compareAndSet(false, true)) onComplete(Result.FAILED) else throw e
 		}
 	}
 

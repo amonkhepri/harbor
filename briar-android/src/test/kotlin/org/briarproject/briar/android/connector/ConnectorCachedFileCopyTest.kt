@@ -5,18 +5,22 @@ import android.net.Uri
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -99,7 +103,10 @@ class ConnectorCachedFileCopyTest {
 			throw UnsupportedOperationException()
 		}) { result = it }
 		assertEquals(ConnectorCachedFileCopy.Result.FAILED, result)
-		ConnectorCachedFileCopy.copy(source, uri, resolver, Runnable::run, { _, _ -> false }) { result = it }
+		ConnectorCachedFileCopy.copy(source, uri, resolver, Runnable::run, { _, _ -> false }) {
+			result =
+				it
+		}
 		assertEquals(ConnectorCachedFileCopy.Result.FAILED, result)
 	}
 
@@ -113,9 +120,49 @@ class ConnectorCachedFileCopyTest {
 		val source = folder.newFile().apply { writeBytes(byteArrayOf(1)) }
 		`when`(resolver.openOutputStream(uri, "wt")).thenReturn(ByteArrayOutputStream())
 		ConnectorCachedFileCopy.copy(source, uri, resolver, Runnable::run, deleter, {})
-		ConnectorCachedFileCopy.copy(folder.root.resolve("missing"), uri, resolver, Runnable::run, deleter, {})
+		ConnectorCachedFileCopy.copy(
+			folder.root.resolve(
+				"missing",
+			),
+			uri,
+			resolver,
+			Runnable::run,
+			deleter,
+			{
+			},
+		)
 		`when`(resolver.openOutputStream(uri, "wt")).thenThrow(FileNotFoundException())
 		ConnectorCachedFileCopy.copy(source, uri, resolver, Runnable::run, deleter, {})
 		assertEquals(0, deletes)
+	}
+
+	@Test
+	fun rejectedExecutionDeliversFailedWithoutTouchingDestination() {
+		val source = folder.newFile().apply { writeBytes(byteArrayOf(1, 2, 3)) }
+		val rejecting = Executor { throw RejectedExecutionException("shutting down") }
+		var deletes = 0
+		val results = mutableListOf<ConnectorCachedFileCopy.Result>()
+		ConnectorCachedFileCopy.copy(source, uri, resolver, rejecting, { _, _ ->
+			deletes++
+			true
+		}) { results.add(it) }
+		assertEquals(listOf(ConnectorCachedFileCopy.Result.FAILED), results)
+		assertEquals(0, deletes)
+		verifyNoInteractions(resolver)
+	}
+
+	@Test
+	fun directExecutorCallbackExceptionDoesNotRedeliverFailure() {
+		val source = folder.newFile().apply { writeBytes(byteArrayOf(1)) }
+		`when`(resolver.openOutputStream(uri, "wt")).thenReturn(ByteArrayOutputStream())
+		val results = mutableListOf<ConnectorCachedFileCopy.Result>()
+		val error = assertThrows(IllegalStateException::class.java) {
+			ConnectorCachedFileCopy.copy(source, uri, resolver, Runnable::run) {
+				results.add(it)
+				throw IllegalStateException("callback bug")
+			}
+		}
+		assertEquals("callback bug", error.message)
+		assertEquals(listOf(ConnectorCachedFileCopy.Result.SAVED), results)
 	}
 }
