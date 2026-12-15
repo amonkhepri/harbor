@@ -122,17 +122,22 @@ internal class ContactListViewModel @Inject constructor(
 	) {
 		if (acceptingInvitation) return
 		acceptingInvitation = true
-		ioExecutor.execute {
-			val success = try {
-				prepared.isCurrent() && prepared.accept()
-			} catch (e: RuntimeException) {
-				false
+		try {
+			ioExecutor.execute {
+				val success = try {
+					prepared.isCurrent() && prepared.accept()
+				} catch (e: RuntimeException) {
+					false
+				}
+				androidExecutor.runOnUiThread {
+					acceptingInvitation = false
+					if (success && prepared.isCurrent()) refreshAfterRemoteActivity()
+					onComplete.accept(success && prepared.isCurrent())
+				}
 			}
-			androidExecutor.runOnUiThread {
-				acceptingInvitation = false
-				if (success && prepared.isCurrent()) refreshAfterRemoteActivity()
-				onComplete.accept(success && prepared.isCurrent())
-			}
+		} catch (_: RuntimeException) {
+			acceptingInvitation = false
+			onComplete.accept(false)
 		}
 	}
 
@@ -153,17 +158,22 @@ internal class ContactListViewModel @Inject constructor(
 	) {
 		if (acceptingInvitation) return
 		acceptingInvitation = true
-		ioExecutor.execute {
-			val success = try {
-				prepared.isCurrent() && prepared.decline()
-			} catch (e: RuntimeException) {
-				false
+		try {
+			ioExecutor.execute {
+				val success = try {
+					prepared.isCurrent() && prepared.decline()
+				} catch (e: RuntimeException) {
+					false
+				}
+				androidExecutor.runOnUiThread {
+					acceptingInvitation = false
+					if (success && prepared.isCurrent()) refreshAfterRemoteActivity()
+					onComplete.accept(success && prepared.isCurrent())
+				}
 			}
-			androidExecutor.runOnUiThread {
-				acceptingInvitation = false
-				if (success && prepared.isCurrent()) refreshAfterRemoteActivity()
-				onComplete.accept(success && prepared.isCurrent())
-			}
+		} catch (_: RuntimeException) {
+			acceptingInvitation = false
+			onComplete.accept(false)
 		}
 	}
 
@@ -201,47 +211,52 @@ internal class ContactListViewModel @Inject constructor(
 		_connectorAvailabilityStates.value = connectors.associate {
 			it.source to LOADING
 		}
-		ioExecutor.execute {
-			val items = ArrayList<ConnectorInboxThreadItem>()
-			val states = LinkedHashMap<ConnectorSource, ConnectorInboxAvailabilityState>()
-			connectors.forEach { connector ->
-				try {
-					if (connector.source == ConnectorSources.MATRIX) matrixAuthSession.start()
-					if (connector.isSessionExpired()) {
-						states[connector.source] = SESSION_EXPIRED
-						roomObservers.clear(connector.source)
-						return@forEach
-					}
-					if (!connector.isAuthorized()) {
-						states[connector.source] = ACCOUNT_UNAVAILABLE
-						roomObservers.clear(connector.source)
-						return@forEach
-					}
-					val fence = sessionFence(connector.source)
-					val threads = connector.getRecentThreads(20)
-					states[connector.source] = when {
-						threads.isNotEmpty() -> NONE
-						connector.isSessionExpired() -> SESSION_EXPIRED
-						else -> EMPTY
-					}
-					threads.mapTo(items, ::GenericConnectorInboxThreadItem)
-					roomObservers.update(connector, fence, threads)
+		try {
+			ioExecutor.execute {
+				val items = ArrayList<ConnectorInboxThreadItem>()
+				val states = LinkedHashMap<ConnectorSource, ConnectorInboxAvailabilityState>()
+				connectors.forEach { connector ->
 					try {
-						matrixNotifications.update(connector, fence, threads) {
-							connector.isAuthorized() && sessionFence(connector.source) === fence
+						if (connector.source == ConnectorSources.MATRIX) matrixAuthSession.start()
+						if (connector.isSessionExpired()) {
+							states[connector.source] = SESSION_EXPIRED
+							roomObservers.clear(connector.source)
+							return@forEach
+						}
+						if (!connector.isAuthorized()) {
+							states[connector.source] = ACCOUNT_UNAVAILABLE
+							roomObservers.clear(connector.source)
+							return@forEach
+						}
+						val fence = sessionFence(connector.source)
+						val threads = connector.getRecentThreads(20)
+						states[connector.source] = when {
+							threads.isNotEmpty() -> NONE
+							connector.isSessionExpired() -> SESSION_EXPIRED
+							else -> EMPTY
+						}
+						threads.mapTo(items, ::GenericConnectorInboxThreadItem)
+						roomObservers.update(connector, fence, threads)
+						try {
+							matrixNotifications.update(connector, fence, threads) {
+								connector.isAuthorized() && sessionFence(connector.source) === fence
+							}
+						} catch (e: RuntimeException) {
+							// Notification failure must not discard the loaded inbox.
 						}
 					} catch (e: RuntimeException) {
-						// Notification failure must not discard the loaded inbox.
+						states[connector.source] = LOAD_FAILED
+						items.addAll(previousItems[connector.source].orEmpty())
 					}
-				} catch (e: RuntimeException) {
-					states[connector.source] = LOAD_FAILED
-					items.addAll(previousItems[connector.source].orEmpty())
 				}
+				_connectorThreadItems.postValue(items)
+				_connectorAvailabilityStates.postValue(states)
+				// Queued after the posted values, so the LOADING guard is already cleared.
+				androidExecutor.runOnUiThread(Runnable(::runPendingRemoteRefresh))
 			}
-			_connectorThreadItems.postValue(items)
-			_connectorAvailabilityStates.postValue(states)
-			// Queued after the posted values, so the LOADING guard is already cleared.
-			androidExecutor.runOnUiThread(Runnable(::runPendingRemoteRefresh))
+		} catch (_: RuntimeException) {
+			_connectorAvailabilityStates.value = connectors.associate { it.source to LOAD_FAILED }
+			remoteRefreshPending = false
 		}
 	}
 
