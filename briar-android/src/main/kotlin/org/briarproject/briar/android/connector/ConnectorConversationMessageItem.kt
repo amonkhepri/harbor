@@ -109,6 +109,7 @@ data class ConnectorConversationMessageItem(
 					text = "",
 					type = ConnectorMessageType.DELETED,
 					isEdited = false,
+					isReply = false,
 					attachment = null,
 					reactions = emptyList(),
 					downloadState = null,
@@ -119,6 +120,7 @@ data class ConnectorConversationMessageItem(
 					isHighlighted = false,
 					isNotice = false,
 					replyReference = null,
+					decryptionSessionId = null,
 				)
 			}
 			val base = when {
@@ -149,26 +151,28 @@ data class ConnectorConversationMessageItem(
 			)
 		}
 
-		fun from(message: ConnectorMessage): ConnectorConversationMessageItem =
-			ConnectorConversationMessageItem(
-				message.source,
-				message.threadId,
-				message.messageId,
-				message.dateSeconds * 1000L,
-				message.isOutgoing,
-				message.text,
-				message.type,
-				message.isEdited,
-				message.isReply,
-				message.reactions,
-				attachment = message.attachment,
+		fun from(message: ConnectorMessage): ConnectorConversationMessageItem {
+			val isDeleted = message.type == ConnectorMessageType.DELETED
+			return ConnectorConversationMessageItem(
+				connectorSource = message.source,
+				connectorThreadId = message.threadId,
+				connectorMessageId = message.messageId,
+				dateMillis = message.dateSeconds * 1000L,
+				isOutgoing = message.isOutgoing,
+				text = if (isDeleted) "" else message.text,
+				type = message.type,
+				isEdited = !isDeleted && message.isEdited,
+				isReply = !isDeleted && message.isReply,
+				reactions = if (isDeleted) emptyList() else message.reactions,
+				attachment = if (isDeleted) null else message.attachment,
 				receiptState = message.receiptState,
 				sender = message.sender,
-				isEmote = message.isEmote,
-				isHighlighted = message.isHighlighted,
-				isNotice = message.isNotice,
-				replyReference = message.replyReference,
-				decryptionSessionId = message.decryptionSessionId,
+				isEmote = !isDeleted && message.isEmote,
+				isHighlighted = !isDeleted && message.isHighlighted,
+				isNotice = !isDeleted && message.isNotice,
+				replyReference = if (isDeleted) null else message.replyReference,
+				decryptionSessionId = if (isDeleted) null else message.decryptionSessionId,
 			)
+		}
 	}
 }

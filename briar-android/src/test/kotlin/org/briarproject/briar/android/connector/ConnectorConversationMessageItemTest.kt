@@ -5,6 +5,7 @@ import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
+import org.briarproject.briar.api.connector.ConnectorReplyReference
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -526,6 +527,101 @@ class ConnectorConversationMessageItemTest {
 		)
 		assertEquals(false, deletedItems.single().isEmote)
 		assertEquals(ConnectorMessageType.DELETED, deletedItems.single().type)
+	}
+
+	@Test
+	fun testFromClearsRedactedMetadataOnDeletedMessage() {
+		val attachment = ConnectorAttachmentMetadata("file.txt", "text/plain", 123L)
+		val replyReference = ConnectorReplyReference("orig-1", "original preview")
+		val message = connectorMessage(
+			"1",
+			10,
+			false,
+			"redacted body",
+			1L,
+			type = ConnectorMessageType.DELETED,
+			isEdited = true,
+			isReply = true,
+			reactions = listOf(ConnectorReactionSummary("👍", 1)),
+			attachment = attachment,
+		).copy(
+			receiptState = ConnectorMessageReceiptState.READ,
+			sender = "Alice",
+			isEmote = true,
+			isHighlighted = true,
+			isNotice = true,
+			replyReference = replyReference,
+			decryptionSessionId = "sess-1",
+		)
+
+		val item = ConnectorConversationMessageItem.from(message)
+
+		assertEquals(ConnectorMessageType.DELETED, item.type)
+		assertEquals("", item.text)
+		assertFalse(item.isEdited)
+		assertFalse(item.isReply)
+		assertEquals(emptyList<ConnectorReactionSummary>(), item.reactions)
+		assertNull(item.attachment)
+		assertFalse(item.isEmote)
+		assertFalse(item.isHighlighted)
+		assertFalse(item.isNotice)
+		assertNull(item.replyReference)
+		assertNull(item.decryptionSessionId)
+		assertEquals("Alice", item.sender)
+		assertEquals(ConnectorMessageReceiptState.READ, item.receiptState)
+	}
+
+	@Test
+	fun testFromMessagesClearsReplyAndDecryptionMetadataOnDeletedDuplicateInEitherOrder() {
+		val replyReference = ConnectorReplyReference("orig-1", "original preview")
+		val activeMessage = connectorMessage(
+			"1",
+			10,
+			false,
+			"reply text",
+			1L,
+			isReply = true,
+		).copy(
+			receiptState = ConnectorMessageReceiptState.UNREAD,
+			sender = "Alice",
+			replyReference = replyReference,
+			decryptionSessionId = "sess-1",
+		)
+		val deletedMessage = connectorMessage(
+			"1",
+			10,
+			false,
+			"",
+			1L,
+			type = ConnectorMessageType.DELETED,
+			isReply = true,
+		).copy(
+			receiptState = ConnectorMessageReceiptState.READ,
+			replyReference = replyReference,
+			decryptionSessionId = "sess-2",
+		)
+
+		val deletedSecond = ConnectorConversationMessageItem.fromMessages(
+			listOf(activeMessage, deletedMessage),
+		).single()
+		assertEquals(ConnectorMessageType.DELETED, deletedSecond.type)
+		assertEquals("", deletedSecond.text)
+		assertFalse(deletedSecond.isReply)
+		assertNull(deletedSecond.replyReference)
+		assertNull(deletedSecond.decryptionSessionId)
+		assertEquals("Alice", deletedSecond.sender)
+		assertEquals(ConnectorMessageReceiptState.READ, deletedSecond.receiptState)
+
+		val deletedFirst = ConnectorConversationMessageItem.fromMessages(
+			listOf(deletedMessage, activeMessage),
+		).single()
+		assertEquals(ConnectorMessageType.DELETED, deletedFirst.type)
+		assertEquals("", deletedFirst.text)
+		assertFalse(deletedFirst.isReply)
+		assertNull(deletedFirst.replyReference)
+		assertNull(deletedFirst.decryptionSessionId)
+		assertEquals("Alice", deletedFirst.sender)
+		assertEquals(ConnectorMessageReceiptState.READ, deletedFirst.receiptState)
 	}
 
 	companion object {
