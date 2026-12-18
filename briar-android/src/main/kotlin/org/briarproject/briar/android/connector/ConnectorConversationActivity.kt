@@ -1220,49 +1220,54 @@ class ConnectorConversationActivity : BriarActivity() {
 			connector === owner &&
 			threadId == room &&
 			prepared.isCurrent()
+		fun finish(result: Boolean?) {
+			if (!current()) return
+			if (result != null) confirmed = result
+			dialog.setMessage(
+				getString(
+					when (confirmed) {
+						true -> R.string.connector_room_muted
+						false -> R.string.connector_room_unmuted
+						null -> R.string.connector_room_notifications_failed
+					},
+				),
+			)
+			val button = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+			button.setText(
+				when (confirmed) {
+					true -> R.string.connector_room_unmute
+					false -> R.string.connector_room_mute
+					null -> R.string.connector_conversation_refresh
+				},
+			)
+			button.isEnabled = true
+			if (result == null) {
+				android.widget.Toast.makeText(
+					this,
+					R.string.connector_room_notifications_failed,
+					android.widget.Toast.LENGTH_LONG,
+				).show()
+			}
+		}
 		fun load(update: Boolean?) {
 			dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = false
-			ioExecutor.execute {
-				val result = try {
-					if (!prepared.isCurrent()) {
+			try {
+				ioExecutor.execute {
+					val result = try {
+						if (!prepared.isCurrent()) {
+							null
+						} else if (update == null) {
+							prepared.readMuted()
+						} else {
+							prepared.setMuted(update)
+						}
+					} catch (_: RuntimeException) {
 						null
-					} else if (update == null) {
-						prepared.readMuted()
-					} else {
-						prepared.setMuted(update)
 					}
-				} catch (_: RuntimeException) {
-					null
+					runOnUiThread { finish(result) }
 				}
-				runOnUiThread {
-					if (!current()) return@runOnUiThread
-					if (result != null) confirmed = result
-					dialog.setMessage(
-						getString(
-							when (confirmed) {
-								true -> R.string.connector_room_muted
-								false -> R.string.connector_room_unmuted
-								null -> R.string.connector_room_notifications_failed
-							},
-						),
-					)
-					val button = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
-					button.setText(
-						when (confirmed) {
-							true -> R.string.connector_room_unmute
-							false -> R.string.connector_room_mute
-							null -> R.string.connector_conversation_refresh
-						},
-					)
-					button.isEnabled = true
-					if (result == null) {
-						android.widget.Toast.makeText(
-							this,
-							R.string.connector_room_notifications_failed,
-							android.widget.Toast.LENGTH_LONG,
-						).show()
-					}
-				}
+			} catch (_: RuntimeException) {
+				finish(null)
 			}
 		}
 		dialog.show()

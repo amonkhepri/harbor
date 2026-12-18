@@ -13,6 +13,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.INVITED
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOINED
+import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ReadOnlyConnector
@@ -29,6 +30,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
@@ -198,6 +200,94 @@ class ConnectorRoomMembersTest {
 		)
 	}
 
+	@Test
+	fun rejectedInitialNotificationsReadIsRetryable() {
+		val connector = FakeMembersConnector()
+		var reject = true
+		val activity = newActivity(
+			connector,
+			Executor {
+				if (reject) throw RejectedExecutionException()
+				it.run()
+			},
+		)
+		activity.showRoomNotificationsForTest()
+		val dialog = shownDialog()
+		val button = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertEquals(0, connector.notifications.calls)
+		assertTrue(button.isEnabled)
+		assertEquals(activity.getString(R.string.connector_conversation_refresh), button.text.toString())
+		assertEquals(activity.getString(R.string.connector_room_notifications_failed), messageText(dialog))
+
+		reject = false
+		button.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(1, connector.notifications.calls)
+		assertEquals(activity.getString(R.string.connector_room_unmuted), messageText(dialog))
+		assertTrue(button.isEnabled)
+	}
+
+	@Test
+	fun rejectedToggleKeepsConfirmedStateAndRetrySucceeds() {
+		val connector = FakeMembersConnector()
+		var reject = false
+		val activity = newActivity(
+			connector,
+			Executor {
+				if (reject) throw RejectedExecutionException()
+				it.run()
+			},
+		)
+		activity.showRoomNotificationsForTest()
+		shadowOf(activity.mainLooper).idle()
+		val dialog = shownDialog()
+		val button = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertEquals(activity.getString(R.string.connector_room_unmuted), messageText(dialog))
+
+		reject = true
+		button.performClick()
+		assertEquals(0, connector.notifications.sets)
+		assertTrue(button.isEnabled)
+		assertEquals(activity.getString(R.string.connector_room_unmuted), messageText(dialog))
+		assertEquals(activity.getString(R.string.connector_room_mute), button.text.toString())
+
+		reject = false
+		button.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(1, connector.notifications.sets)
+		assertEquals(activity.getString(R.string.connector_room_muted), messageText(dialog))
+	}
+
+	@Test
+	fun rejectedNotificationsAfterDismissIsNotTouched() {
+		val connector = FakeMembersConnector()
+		var onSubmit: (() -> Unit)? = null
+		val activity = newActivity(
+			connector,
+			Executor {
+				onSubmit?.let { hook -> hook(); throw RejectedExecutionException() }
+				it.run()
+			},
+		)
+		activity.showRoomNotificationsForTest()
+		shadowOf(activity.mainLooper).idle()
+		val dialog = shownDialog()
+		val button = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		onSubmit = { dialog.dismiss() }
+		button.performClick()
+		assertEquals(0, connector.notifications.sets)
+		assertFalse(button.isEnabled)
+	}
+
+	private fun ConnectorConversationActivity.showRoomNotificationsForTest() {
+		val m = ConnectorConversationActivity::class.java.getDeclaredMethod("showRoomNotifications")
+		m.isAccessible = true
+		m.invoke(this)
+	}
+
+	private fun shownDialog(): androidx.appcompat.app.AlertDialog =
+		org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+
 	private fun newActivity(
 		connector: FakeMembersConnector? = null,
 		executor: Executor = Executor { it.run() },
@@ -227,7 +317,9 @@ class ConnectorRoomMembersTest {
 		var current: Boolean = true,
 		private val pages: ArrayDeque<MemberPage?> = ArrayDeque(),
 	) : ReadOnlyConnector,
-		ConnectorRoomMembers {
+		ConnectorRoomMembers,
+		ConnectorRoomNotifications {
+		val notifications = FakeNotifications()
 		var loadCalls = 0
 		var lastLimit = 0
 		var onLoad: (() -> Unit)? = null
@@ -248,5 +340,25 @@ class ConnectorRoomMembersTest {
 					return if (pages.isEmpty()) null else pages.removeFirst()
 				}
 			}
+
+		override fun prepareRoomNotifications(threadId: String): ConnectorRoomNotifications.PreparedNotifications =
+			notifications
+	}
+
+	private class FakeNotifications : ConnectorRoomNotifications.PreparedNotifications {
+		var calls = 0
+		var sets = 0
+		var muted = false
+		override fun isCurrent() = true
+		override fun readMuted(): Boolean {
+			calls++
+			return muted
+		}
+
+		override fun setMuted(muted: Boolean): Boolean {
+			sets++
+			this.muted = muted
+			return muted
+		}
 	}
 }
