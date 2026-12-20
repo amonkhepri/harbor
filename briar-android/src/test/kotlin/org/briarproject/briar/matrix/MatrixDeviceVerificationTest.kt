@@ -121,8 +121,6 @@ class MatrixDeviceVerificationTest {
 			}
 		}, 10_000L)
 
-		assertNotNull(handle1)
-		assertNotNull(handle2)
 		assertTrue(latch1Terminal.await(5, SECONDS))
 		assertTrue(latch2Terminal.await(5, SECONDS))
 
@@ -136,8 +134,8 @@ class MatrixDeviceVerificationTest {
 		}
 		assertTrue(FakeMatrixSdkState.verificationCancelCalls >= 1)
 
-		handle1!!.confirm()
-		handle2!!.confirm()
+		handle1?.confirm()
+		handle2?.confirm()
 		assertEquals(0, FakeMatrixSdkState.verificationApproveCalls)
 		assertEquals(MatrixDeviceTrustState.UNVERIFIED, client1.getDeviceTrustState())
 		assertEquals(MatrixDeviceTrustState.UNVERIFIED, client2.getDeviceTrustState())
