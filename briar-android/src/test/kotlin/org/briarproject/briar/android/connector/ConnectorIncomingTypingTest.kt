@@ -272,6 +272,30 @@ class ConnectorIncomingTypingTest {
 		assertNull(adapter.onReactClicked)
 	}
 
+	@Test fun navigationKeepsDraftsSeparateAcrossRooms() {
+		val source = ConnectorSources.MATRIX_ID
+		val activity = createActivity("first")
+		val compose = ConnectorConversationActivity::class.java.getDeclaredField("composeText")
+			.apply { isAccessible = true }.get(activity) as ConnectorComposeText
+		ConnectorDraftStore.setDraft(source, "second", "second draft")
+		try {
+			compose.setText("first draft")
+			navigate(activity, "second")
+			assertEquals("first draft", ConnectorDraftStore.getDraft(source, "first"))
+			assertEquals("second draft", compose.text.toString())
+			navigate(activity, "empty")
+			assertEquals("", compose.text.toString())
+			activity.saveDraft()
+			assertNull(ConnectorDraftStore.getDraft(source, "empty"))
+			navigate(activity, "first")
+			assertEquals("first draft", compose.text.toString())
+		} finally {
+			for (room in listOf("first", "second", "empty")) {
+				ConnectorDraftStore.clearDraft(source, room)
+			}
+		}
+	}
+
 	@Test fun navigationClearsReplyOnlyForAnotherRoom() {
 		val activity = createActivity()
 		val preview = TextView(activity)

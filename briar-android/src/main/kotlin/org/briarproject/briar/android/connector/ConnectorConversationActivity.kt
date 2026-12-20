@@ -846,10 +846,12 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onNewIntent(newIntent: Intent) {
 		super.onNewIntent(newIntent)
-		intent = newIntent
 		val newThreadId = newIntent.getStringExtra(THREAD_ID) ?: ""
 		val newSourceId = newIntent.getStringExtra(SOURCE_ID)
-		if (newSourceId != connector?.source?.id || newThreadId != threadId) {
+		val switching = newSourceId != connector?.source?.id || newThreadId != threadId
+		if (switching) saveDraft()
+		intent = newIntent
+		if (switching) {
 			fileUpload.discard()
 			setReplyTarget(null)
 			stopRoomObserver()
@@ -873,6 +875,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			threadId = newThreadId
 			roomAlias = null
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
+			restoreDraft(null)
 			configureDecryptionRetry()
 			textSender = connector as? ConnectorTextSender
 			replySender = (connector as? ConnectorReplySender)?.takeIf { textSender != null }
@@ -998,11 +1001,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun restoreDraft(state: Bundle?) {
 		if (state == null && ::composeText.isInitialized) {
 			val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
-			val draft = ConnectorDraftStore.getDraft(sourceId, threadId)
-			if (!draft.isNullOrEmpty()) {
-				composeText.setText(draft)
-				composeText.setSelection(composeText.length())
-			}
+			// Read before replacing the text, since the watcher saves even an empty edit.
+			val draft = ConnectorDraftStore.getDraft(sourceId, threadId).orEmpty()
+			composeText.setText(draft)
+			composeText.setSelection(composeText.length())
 		}
 	}
 
