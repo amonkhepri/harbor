@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.view.View
+import android.widget.EditText
 import androidx.appcompat.app.ActionBar
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
@@ -33,6 +35,28 @@ class ConnectorConversationActivityTest {
 	@Before
 	fun setUp() {
 		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+	}
+
+	@Test
+	fun clearingHiddenFindInputsDoesNotTriggerIntermediateSearch() {
+		val context = RuntimeEnvironment.getApplication()
+		val bar = View(context)
+		val query = EditText(context)
+		val sender = EditText(context)
+		var searches = 0
+		ConnectorConversationActivity.bindFindInputs(bar, query, sender) { searches++ }
+		query.setText("hello")
+		sender.setText("Alice")
+		assertEquals(2, searches)
+
+		bar.visibility = View.GONE
+		query.setText("")
+		sender.setText("")
+		assertEquals(2, searches)
+
+		bar.visibility = View.VISIBLE
+		sender.setText("Bob")
+		assertEquals(3, searches)
 	}
 
 	@Test
@@ -174,13 +198,17 @@ class ConnectorConversationActivityTest {
 	fun validPlainZipIsNotExecutableButApkLikeZipIs() {
 		assertFalse(
 			ConnectorConversationActivity.isExecutable(
-				zipFile(".zip", "a.txt"), "application/zip", "zip"
-			)
+				zipFile(".zip", "a.txt"),
+				"application/zip",
+				"zip",
+			),
 		)
 		assertTrue(
 			ConnectorConversationActivity.isExecutable(
-				zipFile(".zip", "classes.dex"), "application/zip", "zip"
-			)
+				zipFile(".zip", "classes.dex"),
+				"application/zip",
+				"zip",
+			),
 		)
 	}
 }

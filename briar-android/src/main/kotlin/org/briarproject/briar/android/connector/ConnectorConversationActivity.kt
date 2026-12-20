@@ -406,6 +406,23 @@ class ConnectorConversationActivity : BriarActivity() {
 				.putExtra(Intent.EXTRA_TEXT, "https://matrix.to/#/${Uri.encode(target)}")
 		}
 
+		internal fun bindFindInputs(
+			findBar: View,
+			findQuery: EditText,
+			findSender: EditText?,
+			onChanged: () -> Unit,
+		) {
+			val findWatcher = object : TextWatcher {
+				override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+				override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+				override fun afterTextChanged(s: Editable?) {
+					if (findBar.visibility == View.VISIBLE) onChanged()
+				}
+			}
+			findQuery.addTextChangedListener(findWatcher)
+			findSender?.addTextChangedListener(findWatcher)
+		}
+
 		internal fun bindTopic(
 			actionBar: ActionBar?,
 			topic: String?,
@@ -686,13 +703,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		findNext = findViewById(R.id.connectorConversationFindNext)
 		findOlder = findViewById(R.id.connectorConversationFindOlder)
 		findOlder.setOnClickListener { searchOlder() }
-		val findWatcher = object : TextWatcher {
-			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-			override fun afterTextChanged(s: Editable?) = onFindQueryChanged()
-		}
-		findQuery.addTextChangedListener(findWatcher)
-		findSender?.addTextChangedListener(findWatcher)
+		bindFindInputs(findBar, findQuery, findSender, ::onFindQueryChanged)
 		findPrevious.setOnClickListener { navigateFind(forward = false) }
 		findNext.setOnClickListener { navigateFind(forward = true) }
 		// EditText restores its own typed text across recreation by default; restore the find
@@ -864,10 +875,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeMembersDialog = null
 			activeForwardDialog?.dismiss()
 			activeForwardDialog = null
-			findBar.visibility = View.GONE
-			findQuery.setText("")
-			findSender?.setText("")
-			searchState = ConnectorConversationSearchState()
+			closeFind()
 			synchronized(unreadAnchorLock) {
 				loadOwner.invalidate()
 				unreadCaptured = false
@@ -1939,13 +1947,18 @@ class ConnectorConversationActivity : BriarActivity() {
 		scrollToSelectedMatch()
 	}
 
+	private fun closeFind() {
+		// Hide first so neither text change searches with a partially cleared filter.
+		findBar.visibility = View.GONE
+		searchState = ConnectorConversationSearchState()
+		findQuery.setText("")
+		findSender?.setText("")
+		updateFindUi()
+	}
+
 	private fun toggleFind() {
 		if (findBar.visibility == View.VISIBLE) {
-			findBar.visibility = View.GONE
-			findQuery.setText("")
-			findSender?.setText("")
-			searchState = ConnectorConversationSearchState()
-			updateFindUi()
+			closeFind()
 		} else {
 			findBar.visibility = View.VISIBLE
 			findQuery.requestFocus()
