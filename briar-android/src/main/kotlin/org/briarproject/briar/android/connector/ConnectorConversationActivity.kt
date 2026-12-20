@@ -1352,17 +1352,17 @@ class ConnectorConversationActivity : BriarActivity() {
 				),
 			)
 		}
-		ioExecutor.execute {
+		val load = Runnable {
 			if (!loadOwner.owns(loadGeneration)) {
 				roomUpdateCoalescer?.onRefreshCompleted()
 				retryCoalescer.onRefreshCompleted()
-				return@execute
+				return@Runnable
 			}
 			try {
 				if (!activeConnector.isEnabled() || !activeConnector.isAuthorized()) {
 					if (isInitialOpen && isNotificationIntent(intent)) {
 						runOnUiThread { fallbackToInbox() }
-						return@execute
+						return@Runnable
 					}
 					val availability = if (!activeConnector.isEnabled()) {
 						DISABLED
@@ -1376,12 +1376,12 @@ class ConnectorConversationActivity : BriarActivity() {
 						ConnectorConversationMessageListState(),
 						availability,
 					)
-					return@execute
+					return@Runnable
 				}
 				if (!loadOwner.owns(loadGeneration)) {
 					roomUpdateCoalescer?.onRefreshCompleted()
 					retryCoalescer.onRefreshCompleted()
-					return@execute
+					return@Runnable
 				}
 				val result = activeConnector.getRecentMessageReadResult(
 					threadId,
@@ -1422,7 +1422,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					ConnectorMessageReadResult.SessionExpired -> {
 						if (isInitialOpen && isNotificationIntent(intent)) {
 							runOnUiThread { fallbackToInbox() }
-							return@execute
+							return@Runnable
 						}
 						showMessages(
 							loadGeneration,
@@ -1433,7 +1433,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					ConnectorMessageReadResult.LoadFailed -> {
 						if (isInitialOpen && isNotificationIntent(intent)) {
 							runOnUiThread { fallbackToInbox() }
-							return@execute
+							return@Runnable
 						}
 						showMessages(
 							loadGeneration,
@@ -1445,13 +1445,22 @@ class ConnectorConversationActivity : BriarActivity() {
 			} catch (e: RuntimeException) {
 				if (isInitialOpen && isNotificationIntent(intent)) {
 					runOnUiThread { fallbackToInbox() }
-					return@execute
+					return@Runnable
 				}
 				showMessages(
 					loadGeneration,
 					ConnectorConversationMessageListState(),
 					LOAD_FAILED,
 				)
+			}
+		}
+		try {
+			ioExecutor.execute(load)
+		} catch (_: RuntimeException) {
+			if (isInitialOpen && isNotificationIntent(intent)) {
+				fallbackToInbox()
+			} else {
+				showMessages(loadGeneration, ConnectorConversationMessageListState(), LOAD_FAILED)
 			}
 		}
 	}
