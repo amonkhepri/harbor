@@ -1851,13 +1851,52 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			null
 		}
 
+		fun execute(onRejected: () -> Unit, task: Runnable) {
+			try {
+				typingExecutor.execute(task)
+			} catch (_: RuntimeException) {
+				onRejected()
+			}
+		}
+
+		fun closeResources() {
+			if (syncService != null) {
+				try {
+					invokeUnit(syncService, "stop", emptyArray(), emptyArray())
+				} catch (_: Exception) {}
+				closeQuietly(syncService)
+			}
+			closeQuietly(controller)
+		}
+
+		fun finishSession(terminalState: MatrixVerificationState, action: String? = null) {
+			if (!closed.compareAndSet(false, true)) return
+			scheduledFutureRef.getAndSet(null)?.cancel(false)
+			syncThreadRef.getAndSet(null)?.interrupt()
+			synchronized(lifecycleLock) {
+				activeVerificationSessions.remove(handleRef.get())
+			}
+			execute(::closeResources) {
+				if (action != null) {
+					try {
+						invokeUnit(controller, action, emptyArray(), emptyArray())
+					} catch (_: Exception) {}
+				}
+				closeResources()
+			}
+			if (isCurrent()) listener(terminalState)
+		}
+
+		fun failSession() = finishSession(MatrixVerificationState.Failed)
+
 		if (syncService != null) {
-			typingExecutor.execute {
+			execute(::failSession) {
 				if (closed.get() || !isCurrent()) return@execute
 				try {
 					invokeUnit(syncService, "start", emptyArray(), emptyArray())
 				} catch (_: Exception) {}
 			}
+			if (closed.get()) return null
 		} else {
 			val syncOnceMethod = client.javaClass.methods.firstOrNull { it.name == "syncOnceV2" }
 			if (syncOnceMethod != null) {
@@ -1908,60 +1947,6 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			}
 		}
 
-		fun stopTimer() {
-			scheduledFutureRef.getAndSet(null)?.cancel(false)
-		}
-
-		fun stopPollingThread() {
-			syncThreadRef.getAndSet(null)?.interrupt()
-		}
-
-		fun stopSyncService() {
-			if (syncService != null) {
-				try {
-					invokeUnit(syncService, "stop", emptyArray(), emptyArray())
-				} catch (_: Exception) {}
-				closeQuietly(syncService)
-			}
-		}
-
-		fun finishSession(terminalState: MatrixVerificationState) {
-			if (closed.compareAndSet(false, true)) {
-				stopTimer()
-				stopPollingThread()
-				synchronized(lifecycleLock) {
-					activeVerificationSessions.remove(handleRef.get())
-				}
-				typingExecutor.execute {
-					stopSyncService()
-					closeQuietly(controller)
-				}
-				if (isCurrent()) {
-					listener(terminalState)
-				}
-			}
-		}
-
-		fun cancelAndFail() {
-			if (closed.compareAndSet(false, true)) {
-				stopTimer()
-				stopPollingThread()
-				synchronized(lifecycleLock) {
-					activeVerificationSessions.remove(handleRef.get())
-				}
-				typingExecutor.execute {
-					try {
-						invokeUnit(controller, "cancelVerification", emptyArray(), emptyArray())
-					} catch (_: Exception) {}
-					stopSyncService()
-					closeQuietly(controller)
-				}
-				if (isCurrent()) {
-					listener(MatrixVerificationState.Failed)
-				}
-			}
-		}
-
 		val hasNonEmptyData = AtomicBoolean(false)
 
 		val delegateProxy = Proxy.newProxyInstance(
@@ -1998,7 +1983,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 							}
 						}
 					}
-					typingExecutor.execute {
+					execute(::failSession) {
 						if (closed.get() || !isCurrent()) return@execute
 						if (ownUserId.isNullOrBlank() ||
 							senderId.isNullOrBlank() ||
@@ -2024,7 +2009,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					null
 				}
 				"didAcceptVerificationRequest" -> {
-					typingExecutor.execute {
+					execute(::failSession) {
 						if (closed.get() || !isCurrent()) return@execute
 						try {
 							invokeUnit(controller, "startSasVerification", emptyArray(), emptyArray())
@@ -2041,7 +2026,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 						val data = args?.getOrNull(0)
 						val emojis = extractVerificationEmojis(data)
 						if (emojis.isEmpty()) {
-							cancelAndFail()
+							finishSession(MatrixVerificationState.Failed, "cancelVerification")
 						} else {
 							hasNonEmptyData.set(true)
 							listener(MatrixVerificationState.Comparing(emojis))
@@ -2071,7 +2056,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		try {
 			controller.javaClass.getMethod("setDelegate", delegateClass).invoke(controller, delegateProxy)
 			if (!closed.get() && isCurrent()) listener(MatrixVerificationState.Requesting)
-			typingExecutor.execute {
+			execute(::failSession) {
 				if (closed.get() || !isCurrent()) return@execute
 				try {
 					invokeUnit(controller, "requestDeviceVerification", emptyArray(), emptyArray())
@@ -2084,26 +2069,17 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			return null
 		}
 
-		val timeoutTask = verificationTimerExecutor.schedule({
-			if (closed.compareAndSet(false, true)) {
-				stopTimer()
-				stopPollingThread()
-				synchronized(lifecycleLock) {
-					activeVerificationSessions.remove(handleRef.get())
-				}
-				typingExecutor.execute {
-					try {
-						invokeUnit(controller, "cancelVerification", emptyArray(), emptyArray())
-					} catch (_: Exception) {}
-					stopSyncService()
-					closeQuietly(controller)
-				}
-				if (isCurrent()) {
-					listener(MatrixVerificationState.TimedOut)
-				}
-			}
-		}, timeoutMs, TimeUnit.MILLISECONDS)
+		if (closed.get()) return null
+		val timeoutTask = try {
+			verificationTimerExecutor.schedule({
+				finishSession(MatrixVerificationState.TimedOut, "cancelVerification")
+			}, timeoutMs, TimeUnit.MILLISECONDS)
+		} catch (_: RuntimeException) {
+			failSession()
+			return null
+		}
 		scheduledFutureRef.set(timeoutTask)
+		if (closed.get()) timeoutTask.cancel(false)
 
 		val confirmed = AtomicBoolean(false)
 
@@ -2111,7 +2087,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			override fun confirm() {
 				if (!hasNonEmptyData.get()) return
 				if (closed.get() || !isCurrent() || !confirmed.compareAndSet(false, true)) return
-				typingExecutor.execute {
+				execute(::failSession) {
 					if (closed.get() || !isCurrent()) return@execute
 					try {
 						invokeUnit(controller, "approveVerification", emptyArray(), emptyArray())
@@ -2122,43 +2098,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			}
 
 			override fun decline() {
-				if (closed.compareAndSet(false, true)) {
-					stopTimer()
-					stopPollingThread()
-					synchronized(lifecycleLock) {
-						activeVerificationSessions.remove(this)
-					}
-					typingExecutor.execute {
-						try {
-							invokeUnit(controller, "declineVerification", emptyArray(), emptyArray())
-						} catch (_: Exception) {}
-						stopSyncService()
-						closeQuietly(controller)
-					}
-					if (isCurrent()) {
-						listener(MatrixVerificationState.Failed)
-					}
-				}
+				finishSession(MatrixVerificationState.Failed, "declineVerification")
 			}
 
 			override fun cancel() {
-				if (closed.compareAndSet(false, true)) {
-					stopTimer()
-					stopPollingThread()
-					synchronized(lifecycleLock) {
-						activeVerificationSessions.remove(this)
-					}
-					typingExecutor.execute {
-						try {
-							invokeUnit(controller, "cancelVerification", emptyArray(), emptyArray())
-						} catch (_: Exception) {}
-						stopSyncService()
-						closeQuietly(controller)
-					}
-					if (isCurrent()) {
-						listener(MatrixVerificationState.Cancelled)
-					}
-				}
+				finishSession(MatrixVerificationState.Cancelled, "cancelVerification")
 			}
 		}
 		val current = synchronized(lifecycleLock) {

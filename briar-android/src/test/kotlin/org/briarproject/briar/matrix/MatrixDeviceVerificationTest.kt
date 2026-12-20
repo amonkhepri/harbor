@@ -2,6 +2,7 @@ package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.NONE
 import org.briarproject.briar.api.matrix.MatrixDeviceTrustState
+import org.briarproject.briar.api.matrix.MatrixVerificationSessionHandle
 import org.briarproject.briar.api.matrix.MatrixVerificationState
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -17,6 +18,8 @@ import java.util.ArrayList
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicReference
 
@@ -127,6 +130,10 @@ class MatrixDeviceVerificationTest {
 		assertEquals(MatrixVerificationState.Failed, state2.get())
 		assertEquals(MatrixDeviceTrustState.UNVERIFIED, client1.getDeviceTrustState())
 		assertEquals(MatrixDeviceTrustState.UNVERIFIED, client2.getDeviceTrustState())
+		val end = System.nanoTime() + SECONDS.toNanos(5)
+		while (FakeMatrixSdkState.verificationCancelCalls == 0 && System.nanoTime() < end) {
+			Thread.sleep(10)
+		}
 		assertTrue(FakeMatrixSdkState.verificationCancelCalls >= 1)
 
 		handle1!!.confirm()
@@ -429,6 +436,60 @@ class MatrixDeviceVerificationTest {
 			assertEquals(MatrixVerificationState.Failed, terminalState.get())
 		} finally {
 			testClient.close()
+		}
+	}
+
+	@Test fun `sync startup rejection fails verification`() = checkRejection(acceptTasks = 0)
+
+	@Test fun `request rejection fails verification`() = checkRejection(acceptTasks = 1)
+
+	@Test fun `timer rejection fails verification`() = checkRejection(rejectTimer = true)
+
+	@Test fun `approval rejection fails verification`() = checkRejection { confirm() }
+
+	@Test fun `decline rejection fails verification`() = checkRejection { decline() }
+
+	@Test fun `cancel rejection preserves cancellation`() =
+		checkRejection(expected = MatrixVerificationState.Cancelled) { cancel() }
+
+	private fun checkRejection(
+		acceptTasks: Int = Int.MAX_VALUE,
+		rejectTimer: Boolean = false,
+		expected: MatrixVerificationState = MatrixVerificationState.Failed,
+		action: (MatrixVerificationSessionHandle.() -> Unit)? = null,
+	) {
+		var remaining = acceptTasks
+		val executor = Executor {
+			if (remaining-- <= 0) throw RejectedExecutionException()
+			it.run()
+		}
+		val timer = ScheduledThreadPoolExecutor(1)
+		val client = ReflectiveMatrixHomeserverDiscoveryClient(
+			typingExecutor = executor,
+			verificationTimerExecutor = timer,
+		)
+		try {
+			assertEquals(NONE, client.login("https://matrix.example.org", "alice", "password"))
+			val stopsBefore = FakeMatrixSdkState.syncServiceStopCalls
+			if (rejectTimer) timer.shutdown()
+			val states = CopyOnWriteArrayList<MatrixVerificationState>()
+			val handle = client.startVerification({ states.add(it) }, 10_000L)
+			if (action == null) {
+				assertNull(handle)
+			} else {
+				assertTrue(states.last() is MatrixVerificationState.Comparing)
+				remaining = 0
+				handle!!.action()
+			}
+			assertEquals(expected, states.last())
+			assertEquals(1, states.count { it == expected })
+			assertEquals(0, FakeMatrixSdkState.verificationApproveCalls)
+			assertEquals(MatrixDeviceTrustState.UNVERIFIED, client.getDeviceTrustState())
+			assertTrue(FakeMatrixSdkState.syncServiceStopCalls > stopsBefore)
+			assertTrue(FakeMatrixSdkState.activeVerificationControllers.isEmpty())
+		} finally {
+			timer.shutdownNow()
+			client.close()
 		}
 	}
 
