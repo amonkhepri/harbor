@@ -1912,7 +1912,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val generation = ++olderGeneration
 		val room = threadId
 		updateFindUi()
-		ioExecutor.execute {
+		val loadOlder = Runnable {
 			val result = try {
 				loader.loadOlderMessages(room, anchor.connectorMessageId, MESSAGE_LIMIT)
 			} catch (e: RuntimeException) {
@@ -1944,6 +1944,14 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 				updateFindUi()
 			}
+		}
+		try {
+			ioExecutor.execute(loadOlder)
+		} catch (_: RuntimeException) {
+			if (generation != olderGeneration || isFinishing || isDestroyed) return
+			olderLoading = false
+			showOlderFeedback(R.string.connector_search_older_failed)
+			updateFindUi()
 		}
 	}
 

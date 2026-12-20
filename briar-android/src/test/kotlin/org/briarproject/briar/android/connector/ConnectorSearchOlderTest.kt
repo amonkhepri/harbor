@@ -30,6 +30,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
@@ -231,6 +232,30 @@ class ConnectorSearchOlderTest {
 			isAccessible = true
 		}.get(activity) as ConnectorConversationSearchState
 		assertEquals(messageState(activity).messages[1].stableId, search.selectedId)
+	}
+
+	@Test fun rejectedSearchReEnablesOlderButtonAndAllowsRetry() {
+		val activity = createActivity()
+		val findOlder = Button(activity)
+		setField(activity, "findOlder", findOlder)
+		val current = ConnectorConversationMessageItem.fromMessages(listOf(message("2", "current")))
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = current))
+		setField(activity, "searchState", ConnectorConversationSearchState().withQuery("hit", current))
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+
+		invoke(activity, "searchOlder")
+		assertEquals(0, fakeConnector.calls)
+		assertEquals(true, findOlder.isEnabled)
+
+		activity.ioExecutor = executor
+		fakeConnector.result =
+			ConnectorOlderMessageReadResult.Success(listOf(message("1", "hit")), false)
+		invoke(activity, "searchOlder")
+		assertEquals(false, findOlder.isEnabled)
+		drainWork()
+		assertEquals(1, fakeConnector.calls)
+		assertEquals(listOf("1", "2"), messageState(activity).messages.map { it.connectorMessageId })
 	}
 
 	@Test fun failedAndExpiredRequestsCanBeRetried() {
