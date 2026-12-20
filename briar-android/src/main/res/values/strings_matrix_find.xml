@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_conversation_find_sender_hint">Filter by sender name</string>
+</resources>

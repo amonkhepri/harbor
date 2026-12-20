@@ -9,6 +9,27 @@ import org.junit.Test
 class ConnectorConversationSearchStateTest {
 
 	@Test
+	fun senderFilterNarrowsIdenticalMessagesAndSurvivesRefresh() {
+		val alice = item("1", "same text").copy(sender = "Alice Smith")
+		val bob = item("2", "same text").copy(sender = "Bob")
+		val other = item("3", "different").copy(sender = "Alice Smith")
+		val messages = listOf(
+			alice,
+			bob,
+			other,
+			item("4", "same text").copy(sender = "Alice Smith", isOutgoing = true),
+			item("5", "same text"),
+		)
+		val state = ConnectorConversationSearchState().withQuery("same", messages, "aLiCe")
+		assertEquals(listOf(alice.stableId), state.matchIds)
+		assertNull(state.withMessages(listOf(bob)).selectedId)
+
+		val senderOnly = state.withQuery("", messages, "Smith")
+		assertEquals(listOf(alice.stableId, other.stableId), senderOnly.matchIds)
+		assertEquals(other.stableId, senderOnly.next().withMessages(messages).selectedId)
+	}
+
+	@Test
 	fun matchesAreCaseInsensitiveAndExcludeNonTextOrUnconfirmedRows() {
 		val messages = listOf(
 			item("1", "Hello World"),

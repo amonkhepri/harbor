@@ -542,6 +542,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var imageUpload: ConnectorImageUploadState
 	private lateinit var findBar: View
 	private lateinit var findQuery: EditText
+	private var findSender: EditText? = null
 	private lateinit var findCount: TextView
 	private lateinit var findPrevious: ImageButton
 	private lateinit var findNext: ImageButton
@@ -679,16 +680,19 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		findBar = findViewById(R.id.connectorConversationFindBar)
 		findQuery = findViewById(R.id.connectorConversationFindQuery)
+		findSender = findViewById(R.id.connectorConversationFindSender)
 		findCount = findViewById(R.id.connectorConversationFindCount)
 		findPrevious = findViewById(R.id.connectorConversationFindPrevious)
 		findNext = findViewById(R.id.connectorConversationFindNext)
 		findOlder = findViewById(R.id.connectorConversationFindOlder)
 		findOlder.setOnClickListener { searchOlder() }
-		findQuery.addTextChangedListener(object : TextWatcher {
+		val findWatcher = object : TextWatcher {
 			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
 			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-			override fun afterTextChanged(s: Editable?) = onFindQueryChanged(s?.toString().orEmpty())
-		})
+			override fun afterTextChanged(s: Editable?) = onFindQueryChanged()
+		}
+		findQuery.addTextChangedListener(findWatcher)
+		findSender?.addTextChangedListener(findWatcher)
 		findPrevious.setOnClickListener { navigateFind(forward = false) }
 		findNext.setOnClickListener { navigateFind(forward = true) }
 		// EditText restores its own typed text across recreation by default; restore the find
@@ -862,6 +866,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeForwardDialog = null
 			findBar.visibility = View.GONE
 			findQuery.setText("")
+			findSender?.setText("")
 			searchState = ConnectorConversationSearchState()
 			synchronized(unreadAnchorLock) {
 				loadOwner.invalidate()
@@ -1918,8 +1923,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		updateComposeBarVisibility()
 	}
 
-	private fun onFindQueryChanged(query: String) {
-		searchState = searchState.withQuery(query, messageState.messages)
+	private fun onFindQueryChanged() {
+		searchState = searchState.withQuery(
+			findQuery.text.toString(),
+			messageState.messages,
+			findSender?.text?.toString().orEmpty().trim(),
+		)
 		updateFindUi()
 		scrollToSelectedMatch()
 	}
@@ -1934,6 +1943,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (findBar.visibility == View.VISIBLE) {
 			findBar.visibility = View.GONE
 			findQuery.setText("")
+			findSender?.setText("")
 			searchState = ConnectorConversationSearchState()
 			updateFindUi()
 		} else {
@@ -2002,6 +2012,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun updateFindUi() {
+		findSender?.visibility =
+			if (connector?.source?.id == ConnectorSources.MATRIX_ID) View.VISIBLE else View.GONE
 		findCount.text = when {
 			!searchState.isActive -> ""
 			searchState.matchCount == 0 -> getString(R.string.connector_conversation_find_no_matches)

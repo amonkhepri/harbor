@@ -8,25 +8,27 @@ internal data class ConnectorConversationSearchState(
 	val query: String = "",
 	val matchIds: List<String> = emptyList(),
 	val selectedId: String? = null,
+	val sender: String = "",
 ) {
-	val isActive: Boolean get() = query.isNotEmpty()
+	val isActive: Boolean get() = query.isNotEmpty() || sender.isNotEmpty()
 	val matchCount: Int get() = matchIds.size
 	val selectedIndex: Int get() = matchIds.indexOf(selectedId)
 
 	fun withQuery(
 		query: String,
 		messages: List<ConnectorConversationMessageItem>,
+		sender: String = "",
 	): ConnectorConversationSearchState {
-		if (query.isEmpty()) return ConnectorConversationSearchState()
-		val matches = findMatches(messages, query)
-		return ConnectorConversationSearchState(query, matches, matches.firstOrNull())
+		if (query.isEmpty() && sender.isEmpty()) return ConnectorConversationSearchState()
+		val matches = findMatches(messages, query, sender)
+		return ConnectorConversationSearchState(query, matches, matches.firstOrNull(), sender)
 	}
 
 	fun withMessages(
 		messages: List<ConnectorConversationMessageItem>,
 	): ConnectorConversationSearchState {
 		if (!isActive) return this
-		val matches = findMatches(messages, query)
+		val matches = findMatches(messages, query, sender)
 		val selected = selectedId?.takeIf { it in matches } ?: matches.firstOrNull()
 		return copy(matchIds = matches, selectedId = selected)
 	}
@@ -48,11 +50,21 @@ internal data class ConnectorConversationSearchState(
 	}
 
 	companion object {
-		fun findMatches(messages: List<ConnectorConversationMessageItem>, query: String): List<String> =
-			messages
-				.filter { it.isSearchableText() }
-				.filter { it.text.contains(query, ignoreCase = true) }
-				.map { it.stableId }
+		fun findMatches(
+			messages: List<ConnectorConversationMessageItem>,
+			query: String,
+			sender: String = "",
+		): List<String> = messages
+			.filter { it.isSearchableText() }
+			.filter {
+				sender.isEmpty() ||
+					(
+						!it.isOutgoing &&
+							it.sender?.contains(sender, ignoreCase = true) == true
+						)
+			}
+			.filter { it.text.contains(query, ignoreCase = true) }
+			.map { it.stableId }
 
 		private fun ConnectorConversationMessageItem.isSearchableText(): Boolean = (
 			type == ConnectorMessageType.TEXT ||
