@@ -10,6 +10,7 @@ import android.widget.ImageButton
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.FAILED
@@ -665,6 +666,57 @@ class ConnectorLocalEchoTest {
 			.getDeclaredMethod("onReplyClicked", ConnectorConversationMessageItem::class.java)
 			.apply { isAccessible = true }
 			.invoke(activity, item)
+	}
+
+	@Test fun rejectedSendRestoresComposeAndPreservesReplyForNextSend() {
+		val work = mutableListOf<Runnable>()
+		val connector = FakeReplyConnector()
+		val (activity, _) = buildActivityForReply(connector, work)
+		selectReply(activity, server.copy(isOutgoing = false, connectorMessageId = "parent"))
+		val compose = getField(activity, "composeText") as EditText
+		compose.setText("answer")
+		val send = ConnectorConversationActivity::class.java.getDeclaredMethod("onSendClicked")
+		send.isAccessible = true
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+
+		send.invoke(activity)
+
+		assertTrue(connector.sentTexts.isEmpty())
+		assertTrue(connector.sentReplies.isEmpty())
+		assertEquals(FAILED, echoStatus(activity))
+		assertEquals(false, getField(activity, "sendInFlight"))
+		assertTrue(compose.isEnabled)
+		assertEquals("answer", compose.text.toString())
+
+		activity.ioExecutor = executor
+		send.invoke(activity)
+		work.removeAt(0).run()
+		assertEquals(listOf("parent" to "answer"), connector.sentReplies)
+		assertEquals(SENT, messageState(activity).messages.last().localEchoStatus)
+	}
+
+	@Test fun rejectedRetryReleasesEchoForAnotherAttempt() {
+		val work = mutableListOf<Runnable>()
+		val connector = FakeReplyConnector(sendResult = false)
+		val (activity, _) = buildActivityForReply(connector, work)
+		val failed = sendFailingText(activity, work)
+		connector.sendResult = true
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+
+		activity.onRetrySendClicked(failed)
+
+		assertEquals(listOf("retry"), connector.sentTexts)
+		assertTrue(connector.sentReplies.isEmpty())
+		assertEquals(FAILED, echoStatus(activity))
+		assertTrue((getField(activity, "inFlightRetryIds") as Set<*>).isEmpty())
+
+		activity.ioExecutor = executor
+		activity.onRetrySendClicked(failed)
+		work.removeAt(0).run()
+		assertEquals(listOf("retry", "retry"), connector.sentTexts)
+		assertEquals(SENT, echoStatus(activity))
 	}
 
 	@Test fun selectedReplySendsReplyRelationAndClearsAfterSuccess() {

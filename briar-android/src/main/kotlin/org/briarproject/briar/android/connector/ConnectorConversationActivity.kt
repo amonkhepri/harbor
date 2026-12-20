@@ -2051,15 +2051,24 @@ class ConnectorConversationActivity : BriarActivity() {
 		)
 		val echoId = messageState.localEchoes.last().item.stableId
 		val activeThreadId = threadId
-		ioExecutor.execute {
-			val sent = sendTextOrReply(sender, activeThreadId, replyToId, text)
-			runOnUiThread {
-				if (isFinishing || isDestroyed) return@runOnUiThread
-				submitMessageState(messageState.completeSend(echoId, sent))
-				// A failed send keeps the composed text, so it also keeps the selected reply.
-				if (sent && replyTarget == target) setReplyTarget(null)
-				onSendCompleted(sent, clearComposeText = true)
+		try {
+			ioExecutor.execute {
+				val sent = sendTextOrReply(sender, activeThreadId, replyToId, text)
+				runOnUiThread {
+					if (isFinishing || isDestroyed) return@runOnUiThread
+					submitMessageState(messageState.completeSend(echoId, sent))
+					// A failed send keeps the composed text, so it also keeps the selected reply.
+					if (sent && replyTarget == target) setReplyTarget(null)
+					onSendCompleted(sent, clearComposeText = true)
+				}
 			}
+		} catch (_: RuntimeException) {
+			if (isFinishing || isDestroyed) {
+				sendInFlight = false
+				return
+			}
+			submitMessageState(messageState.completeSend(echoId, false))
+			onSendCompleted(false, clearComposeText = true)
 		}
 	}
 
@@ -2618,29 +2627,33 @@ class ConnectorConversationActivity : BriarActivity() {
 			.firstOrNull { it.item.stableId == echoId }
 			?.replyToMessageId
 		submitMessageState(messageState.retrySend(echoId))
-		ioExecutor.execute {
-			val authorized = try {
-				activeConnector.isAuthorized()
-			} catch (e: RuntimeException) {
-				false
+
+		fun finishRetry(sent: Boolean) {
+			inFlightRetryIds.remove(echoId)
+			val ownsRetry = retryOwner.owns(echoId, generation)
+			retryOwner.clear(echoId)
+			if (!ownsRetry || isFinishing || isDestroyed) return
+			submitMessageState(messageState.completeSend(echoId, sent))
+			if (sent) {
+				loadMessages(showLoading = false)
+			} else if (::list.isInitialized) {
+				val res = R.string.connector_conversation_send_failed
+				BriarSnackbarBuilder().make(list, res, Snackbar.LENGTH_LONG).show()
 			}
-			val sent = authorized && sendTextOrReply(sender, activeThreadId, replyToId, item.text)
-			runOnUiThread {
-				inFlightRetryIds.remove(echoId)
-				val dead = !retryOwner.owns(echoId, generation) || isFinishing || isDestroyed
-				if (dead) {
-					retryOwner.clear(echoId)
-					return@runOnUiThread
+		}
+
+		try {
+			ioExecutor.execute {
+				val authorized = try {
+					activeConnector.isAuthorized()
+				} catch (e: RuntimeException) {
+					false
 				}
-				retryOwner.clear(echoId)
-				submitMessageState(messageState.completeSend(echoId, sent))
-				if (sent) {
-					loadMessages(showLoading = false)
-				} else {
-					val res = R.string.connector_conversation_send_failed
-					BriarSnackbarBuilder().make(list, res, Snackbar.LENGTH_LONG).show()
-				}
+				val sent = authorized && sendTextOrReply(sender, activeThreadId, replyToId, item.text)
+				runOnUiThread { finishRetry(sent) }
 			}
+		} catch (_: RuntimeException) {
+			finishRetry(false)
 		}
 	}
 
