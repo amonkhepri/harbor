@@ -7,6 +7,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ListView
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.view.BriarRecyclerView
@@ -366,6 +367,43 @@ class ConnectorForwardTargetPickerTest {
 			it.msg.contains(secret) || it.tag.contains(secret)
 		}
 		assertFalse("Message body must not be logged during forward", loggedSecret)
+	}
+
+	@Test
+	fun rejectedLookupRetriesFromSnackbarAfterExecutorRecovery() {
+		var lookups = 0
+		val (activity, _) = buildActivity(threadsProvider = {
+			lookups++
+			listOf(createThread(targetRoomId, "Target Room"))
+		})
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+		activity.onForwardMessageClicked(createMessageItem("Sample"))
+
+		assertEquals(0, lookups)
+		assertNull(activity.getActiveForwardDialog())
+		assertEquals(1, snackbarViews(activity, R.string.connector_forward_load_failed).size)
+		activity.ioExecutor = executor
+		snackbarViews(activity, R.string.connector_conversation_retry_refresh).single().performClick()
+		ShadowLooper.idleMainLooper()
+		assertEquals(1, lookups)
+		assertNotNull(activity.getActiveForwardDialog())
+	}
+
+	@Test
+	fun rejectedSendCanBeRetriedAfterExecutorRecovery() {
+		val (activity, sender) = buildActivity()
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+		activity.sendForwardedMessage("Sample", sender, targetRoomId)
+
+		assertEquals(0, sender.sendAttempts)
+		assertNotNull(activity.getForwardFailedSnackbar())
+		assertEquals(1, snackbarViews(activity, R.string.connector_conversation_send_failed).size)
+		activity.ioExecutor = executor
+		activity.sendForwardedMessage("Sample", sender, targetRoomId)
+		ShadowLooper.idleMainLooper()
+		assertEquals(listOf(targetRoomId to "Sample"), sender.sentMessages)
 	}
 
 	@Test

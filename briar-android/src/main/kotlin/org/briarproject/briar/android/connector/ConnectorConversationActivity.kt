@@ -2388,7 +2388,20 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (isFinishing || isDestroyed) return
 
 		val sourceRoomId = threadId
-		ioExecutor.execute {
+		fun showFailure() {
+			if (isFinishing || isDestroyed || !::list.isInitialized) return
+			BriarSnackbarBuilder()
+				.setAction(R.string.connector_conversation_retry_refresh) {
+					onForwardMessageClicked(item)
+				}
+				.make(
+					list,
+					R.string.connector_forward_load_failed,
+					Snackbar.LENGTH_LONG,
+				).show()
+		}
+
+		val lookup = Runnable {
 			val candidateThreads = try {
 				activeConnector.getRecentThreads(ConnectorForwardTargetPicker.ROOM_LIMIT)
 			} catch (e: RuntimeException) {
@@ -2402,20 +2415,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			runOnUiThread {
 				if (isFinishing || isDestroyed || threadId != sourceRoomId) return@runOnUiThread
-				if (targets == null) {
-					if (::list.isInitialized) {
-						BriarSnackbarBuilder()
-							.setAction(R.string.connector_conversation_retry_refresh) {
-								onForwardMessageClicked(item)
-							}
-							.make(
-								list,
-								R.string.connector_forward_load_failed,
-								Snackbar.LENGTH_LONG,
-							).show()
-					}
-					return@runOnUiThread
-				}
+				if (targets == null) return@runOnUiThread showFailure()
 				if (targets.isEmpty()) {
 					if (::list.isInitialized) {
 						BriarSnackbarBuilder().make(
@@ -2432,6 +2432,11 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 				showForwardTargetPicker(item, sender, targets, mayHaveMore)
 			}
+		}
+		try {
+			ioExecutor.execute(lookup)
+		} catch (_: RuntimeException) {
+			showFailure()
 		}
 	}
 
@@ -2472,22 +2477,27 @@ class ConnectorConversationActivity : BriarActivity() {
 		sender: ConnectorTextSender,
 		targetThreadId: String,
 	) {
-		ioExecutor.execute {
+		fun showFailure() {
+			if (isFinishing || isDestroyed || !::list.isInitialized) return
+			forwardFailedSnackbar = BriarSnackbarBuilder().make(
+				list,
+				R.string.connector_conversation_send_failed,
+				Snackbar.LENGTH_LONG,
+			).apply { show() }
+		}
+
+		val send = Runnable {
 			val sent = try {
 				sender.sendText(targetThreadId, text)
 			} catch (e: RuntimeException) {
 				false
 			}
-			runOnUiThread {
-				if (isFinishing || isDestroyed) return@runOnUiThread
-				if (!sent && ::list.isInitialized) {
-					forwardFailedSnackbar = BriarSnackbarBuilder().make(
-						list,
-						R.string.connector_conversation_send_failed,
-						Snackbar.LENGTH_LONG,
-					).apply { show() }
-				}
-			}
+			if (!sent) runOnUiThread { showFailure() }
+		}
+		try {
+			ioExecutor.execute(send)
+		} catch (_: RuntimeException) {
+			showFailure()
 		}
 	}
 
