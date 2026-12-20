@@ -1532,34 +1532,39 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (!leavePending && current()) {
 			leavePending = true
 			invalidateOptionsMenu()
-			ioExecutor.execute {
-				if (!current()) return@execute
-				val success = try {
-					prepared?.leave() == true
-				} catch (e: RuntimeException) {
-					false
+			fun complete(success: Boolean) {
+				if (!current()) return
+				leavePending = false
+				invalidateOptionsMenu()
+				if (success) {
+					ConnectorDraftStore.clearDraft(
+						intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id,
+						room,
+					)
+					// finish() triggers onPause(), whose saveDraft() would otherwise
+					// resurrect the just-cleared draft from the still-populated field.
+					if (::composeText.isInitialized) composeText.setText("")
+					// ContactListFragment.onStart reloads the unified inbox on return.
+					finish()
+				} else {
+					BriarSnackbarBuilder()
+						.setAction(R.string.connector_leave_room_retry) { confirmLeaveRoom() }
+						.make(list, R.string.connector_leave_room_failed, Snackbar.LENGTH_LONG)
+						.show()
 				}
-				runOnUiThread {
-					if (!current()) return@runOnUiThread
-					leavePending = false
-					invalidateOptionsMenu()
-					if (success) {
-						ConnectorDraftStore.clearDraft(
-							intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id,
-							room,
-						)
-						// finish() triggers onPause(), whose saveDraft() would otherwise
-						// resurrect the just-cleared draft from the still-populated field.
-						if (::composeText.isInitialized) composeText.setText("")
-						// ContactListFragment.onStart reloads the unified inbox on return.
-						finish()
-					} else {
-						BriarSnackbarBuilder()
-							.setAction(R.string.connector_leave_room_retry) { confirmLeaveRoom() }
-							.make(list, R.string.connector_leave_room_failed, Snackbar.LENGTH_LONG)
-							.show()
+			}
+			try {
+				ioExecutor.execute {
+					if (!current()) return@execute
+					val success = try {
+						prepared?.leave() == true
+					} catch (e: RuntimeException) {
+						false
 					}
+					runOnUiThread { complete(success) }
 				}
+			} catch (_: RuntimeException) {
+				complete(false)
 			}
 		}
 	}
@@ -1577,42 +1582,48 @@ class ConnectorConversationActivity : BriarActivity() {
 		val generation = unreadOwner.begin()
 		unreadPending = true
 		invalidateOptionsMenu()
-		ioExecutor.execute {
-			// Only background work takes this lock: finish an active read before setting unread.
-			val success = synchronized(readStateLock) {
-				if (!unreadOwner.owns(generation) ||
-					threadId != room ||
-					!activeConnector.isAuthorized()
-				) {
-					return@execute
-				}
-				try {
-					prepared?.markUnread() == true
-				} catch (e: RuntimeException) {
-					false
-				}
+		fun complete(success: Boolean) {
+			if (!unreadOwner.owns(generation) ||
+				threadId != room ||
+				isFinishing ||
+				isDestroyed ||
+				!activeConnector.isAuthorized() ||
+				prepared?.isCurrent() == false
+			) {
+				return
 			}
-			runOnUiThread {
-				if (!unreadOwner.owns(generation) ||
-					threadId != room ||
-					isFinishing ||
-					!activeConnector.isAuthorized() ||
-					prepared?.isCurrent() == false
-				) {
-					return@runOnUiThread
-				}
-				if (success) {
-					finish()
-				} else {
-					unreadPending = false
-					invalidateOptionsMenu()
-					BriarSnackbarBuilder().make(
-						list,
-						R.string.connector_mark_unread_failed,
-						Snackbar.LENGTH_LONG,
-					).show()
-				}
+			if (success) {
+				finish()
+			} else {
+				unreadPending = false
+				invalidateOptionsMenu()
+				BriarSnackbarBuilder().make(
+					list,
+					R.string.connector_mark_unread_failed,
+					Snackbar.LENGTH_LONG,
+				).show()
 			}
+		}
+		try {
+			ioExecutor.execute {
+				// Only background work takes this lock: finish an active read before setting unread.
+				val success = synchronized(readStateLock) {
+					if (!unreadOwner.owns(generation) ||
+						threadId != room ||
+						!activeConnector.isAuthorized()
+					) {
+						return@execute
+					}
+					try {
+						prepared?.markUnread() == true
+					} catch (e: RuntimeException) {
+						false
+					}
+				}
+				runOnUiThread { complete(success) }
+			}
+		} catch (_: RuntimeException) {
+			complete(false)
 		}
 	}
 

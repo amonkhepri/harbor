@@ -243,6 +243,28 @@ class ConnectorReadMarkerTest {
 		assertEquals(true, activity.isFinishing)
 	}
 
+	@Test fun rejectedLeaveKeepsConversationOpenAndAllowsRetry() {
+		val connector = MarkingConnector()
+		val activity = activity(connector)
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw java.util.concurrent.RejectedExecutionException() }
+		activity.confirmLeaveRoom("room")
+		assertEquals(0, connector.leaves)
+		assertEquals(false, field(activity, "leavePending"))
+		assertEquals(false, activity.isFinishing)
+		org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+		val root = (field(activity, "list") as BriarRecyclerView).parent as FrameLayout
+		assertEquals(
+			activity.getString(R.string.connector_leave_room_failed),
+			root.findViewById<TextView>(com.google.android.material.R.id.snackbar_text).text,
+		)
+		activity.ioExecutor = executor
+		activity.confirmLeaveRoom("room")
+		work.removeAt(0).run()
+		assertEquals(1, connector.leaves)
+		assertEquals(true, activity.isFinishing)
+	}
+
 	@Test fun failedLeaveShowsRetryAndKeepsConversationOpen() {
 		val connector = MarkingConnector().apply { leaveResult = false }
 		val activity = activity(connector)
@@ -324,6 +346,28 @@ class ConnectorReadMarkerTest {
 		assertEquals(2, work.size)
 		work.removeAt(0).run()
 		assertEquals(0, connector.marks)
+		work.removeAt(0).run()
+		assertEquals(1, connector.unreadMarks)
+		assertEquals(true, activity.isFinishing)
+	}
+
+	@Test fun rejectedMarkUnreadKeepsConversationOpenAndAllowsRetry() {
+		val connector = MarkingConnector()
+		val activity = activity(connector)
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw java.util.concurrent.RejectedExecutionException() }
+		markUnread(activity)
+		assertEquals(0, connector.unreadMarks)
+		assertEquals(false, field(activity, "unreadPending"))
+		assertEquals(false, activity.isFinishing)
+		org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+		val root = (field(activity, "list") as BriarRecyclerView).parent as FrameLayout
+		assertEquals(
+			activity.getString(R.string.connector_mark_unread_failed),
+			root.findViewById<TextView>(com.google.android.material.R.id.snackbar_text).text,
+		)
+		activity.ioExecutor = executor
+		markUnread(activity)
 		work.removeAt(0).run()
 		assertEquals(1, connector.unreadMarks)
 		assertEquals(true, activity.isFinishing)
