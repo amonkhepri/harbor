@@ -390,7 +390,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
 			override fun send(typing: Boolean, wanted: () -> Boolean) {
 				if (typing && !pendingStart.compareAndSet(false, true)) return
-				typingExecutor.execute {
+				val submission = Runnable {
 					lane.queue.add operation@{
 						if (typing) pendingStart.set(false)
 						var room: Any? = null
@@ -398,9 +398,13 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 						fun complete() {
 							if (!completed.compareAndSet(false, true)) return
 							closeQuietly(room)
-							typingExecutor.execute {
-								lane.busy = false
-								drainTyping(lane)
+							try {
+								typingExecutor.execute {
+									lane.busy = false
+									drainTyping(lane)
+								}
+							} catch (_: RuntimeException) {
+								// The room is closed. Only the executor may advance the lane.
 							}
 						}
 						try {
@@ -448,6 +452,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 						}
 					}
 					drainTyping(lane)
+				}
+				try {
+					typingExecutor.execute(submission)
+				} catch (_: RuntimeException) {
+					if (typing) pendingStart.set(false)
 				}
 			}
 		}
