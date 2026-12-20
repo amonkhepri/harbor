@@ -86,7 +86,11 @@ internal class MatrixSetupViewModel(
 		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
 		val trimmed = identifier.trim()
 		if (trimmed.startsWith("@")) {
-			val directChat = session.prepareDirectChat(trimmed)
+			val directChat = try {
+				session.prepareDirectChat(trimmed)
+			} catch (_: RuntimeException) {
+				null
+			}
 			if (directChat == null) {
 				val previous = state.value ?: MatrixSetupState()
 				mutableState.value = failureState(previous, directChatFailed = true)
@@ -100,7 +104,12 @@ internal class MatrixSetupViewModel(
 			}
 			return
 		}
-		val join = session.prepareJoinRoom(trimmed)
+		val join = try {
+			session.prepareJoinRoom(trimmed)
+		} catch (_: RuntimeException) {
+			mutableState.value = failureState(state.value ?: MatrixSetupState())
+			return
+		}
 		runAction(joiningRoom = true) { check(join?.invoke() == true) }
 	}
 
@@ -196,7 +205,14 @@ internal class MatrixSetupViewModel(
 		if (current !is MatrixVerificationState.Comparing || current.emojis.isEmpty()) {
 			return
 		}
-		verificationHandle?.confirm()
+		try {
+			verificationHandle?.confirm()
+		} catch (_: RuntimeException) {
+			verificationAttempt.incrementAndGet()
+			verificationHandle = null
+			val latest = mutableState.value ?: MatrixSetupState()
+			mutableState.value = latest.copy(verificationState = MatrixVerificationState.Failed)
+		}
 	}
 
 	fun declineVerification() {

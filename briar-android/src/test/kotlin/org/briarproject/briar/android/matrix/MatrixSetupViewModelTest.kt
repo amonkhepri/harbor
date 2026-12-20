@@ -52,10 +52,12 @@ class MatrixSetupViewModelTest {
 		var failLogout = false
 		var keepReadyOnLogoutFailure = false
 		var failSnapshot = false
+		var failPreparation = false
 		var joins = 0
 		var joinAllowed = true
 		var lastJoinIdentifier: String? = null
 		override fun prepareJoinRoom(identifier: String): (() -> Boolean) {
+			check(!failPreparation)
 			lastJoinIdentifier = identifier
 			return {
 				joins++
@@ -64,8 +66,9 @@ class MatrixSetupViewModelTest {
 		}
 		var directChats = 0
 		var directChatRoomId: String? = "!direct:example.org"
-		override fun prepareDirectChat(userId: String): (() -> String?)? =
-			if (userId.startsWith("@") && !userId.contains("invalid")) {
+		override fun prepareDirectChat(userId: String): (() -> String?)? {
+			check(!failPreparation)
+			return if (userId.startsWith("@") && !userId.contains("invalid")) {
 				{
 					directChats++
 					directChatRoomId
@@ -73,6 +76,7 @@ class MatrixSetupViewModelTest {
 			} else {
 				null
 			}
+		}
 		override fun getSnapshot(): Snapshot {
 			if (failSnapshot) error("sensitive snapshot response")
 			return current
@@ -125,11 +129,13 @@ class MatrixSetupViewModelTest {
 			val onDecline: () -> Unit,
 			val onCancel: () -> Unit,
 		) : MatrixVerificationSessionHandle {
+			var failConfirm = false
 			var confirmed = false
 			var declined = false
 			var cancelled = false
 
 			override fun confirm() {
+				if (failConfirm) throw RejectedExecutionException()
 				confirmed = true
 				onConfirm()
 				listener(MatrixVerificationState.Verified)
@@ -180,6 +186,36 @@ class MatrixSetupViewModelTest {
 			).also {
 				handle = it
 				lastCreatedHandle = it
+			}
+		}
+	}
+
+	@Test fun roomPreparationExceptionsAllowRetryWithoutQueuingFailedActions() {
+		for (identifier in listOf("@bob:example.org", "#room:example.org")) {
+			val session = Session().apply { restored = true }
+			val queue = QueueExecutor()
+			val model = MatrixSetupViewModel(session, queue, true)
+			model.start()
+			queue.runNext()
+
+			session.failPreparation = true
+			model.joinRoom("  $identifier  ")
+			val failed = model.state.value!!
+			assertTrue(failed.actionFailed)
+			assertEquals(identifier.startsWith("@"), failed.directChatFailed)
+			assertFalse(failed.busy)
+			assertTrue(queue.actions.isEmpty())
+
+			session.failPreparation = false
+			model.joinRoom(identifier)
+			queue.runNext()
+			val retried = model.state.value!!
+			assertFalse(retried.actionFailed)
+			assertFalse(retried.directChatFailed)
+			if (identifier.startsWith("@")) {
+				assertEquals(session.directChatRoomId, retried.openedRoomId)
+			} else {
+				assertTrue(retried.roomJoined)
 			}
 		}
 	}
@@ -494,6 +530,34 @@ class MatrixSetupViewModelTest {
 				assertEquals(expected, model.state.value!!.verificationState)
 			}
 		}
+	}
+
+	@Test fun confirmationFailureIgnoresLateCallbacksAndAllowsRetry() {
+		val session = Session().apply {
+			restored = true
+			deliverComparingSynchronously = true
+		}
+		val queue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, queue, true)
+		model.start()
+		queue.runNext()
+		model.startVerification()
+		queue.runNext()
+		val failedHandle = session.lastCreatedHandle!!
+		failedHandle.failConfirm = true
+
+		model.confirmVerification()
+		assertEquals(MatrixVerificationState.Failed, model.state.value!!.verificationState)
+		failedHandle.listener(MatrixVerificationState.Verified)
+		assertEquals(MatrixVerificationState.Failed, model.state.value!!.verificationState)
+		assertEquals(MatrixDeviceTrustState.UNVERIFIED, model.state.value!!.deviceTrustState)
+
+		model.startVerification()
+		queue.runNext()
+		assertFalse(failedHandle.cancelled)
+		model.confirmVerification()
+		assertEquals(MatrixVerificationState.Verified, model.state.value!!.verificationState)
+		assertEquals(MatrixDeviceTrustState.VERIFIED, model.state.value!!.deviceTrustState)
 	}
 
 	@Test fun verificationFlowTransitionsStateAndUpdatesTrust() {
