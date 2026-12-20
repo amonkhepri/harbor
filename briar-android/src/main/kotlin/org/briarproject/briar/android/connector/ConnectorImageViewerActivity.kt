@@ -145,7 +145,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		viewer.image.observe(this) { image ->
 			progress.visibility = if (image is ImageState.Loading) View.VISIBLE else View.GONE
 			error.visibility = if (image is ImageState.Failed) View.VISIBLE else View.GONE
-			photoView.setImageBitmap((image as? ImageState.Loaded)?.bitmap)
+			photoView.showImage((image as? ImageState.Loaded)?.bitmap)
 		}
 		val file = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
 		viewer.load(file, ioExecutor)
@@ -158,6 +158,13 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		}
 		return super.onOptionsItemSelected(item)
 	}
+}
+
+/** Match the conversation viewer's zoom levels, relative to the upright image at fit. */
+internal fun PhotoView.showImage(bitmap: Bitmap?) {
+	setScaleLevels(1f, 2f, 4f)
+	// PhotoView resets its pan and zoom matrix when the drawable changes.
+	setImageBitmap(bitmap)
 }
 
 internal sealed class ImageState {

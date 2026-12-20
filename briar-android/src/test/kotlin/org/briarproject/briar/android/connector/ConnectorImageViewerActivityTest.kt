@@ -4,12 +4,16 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
 import androidx.appcompat.widget.Toolbar
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import com.github.chrisbanes.photoview.PhotoView
 import org.briarproject.briar.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -22,6 +26,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowBitmapFactory
 import java.io.File
 import java.util.concurrent.RejectedExecutionException
 
@@ -84,6 +90,8 @@ class ConnectorImageViewerActivityTest {
 
 	@Test
 	fun corruptStagedFileFails() {
+		// Robolectric otherwise creates a placeholder bitmap for arbitrary bytes.
+		ShadowBitmapFactory.setAllowInvalidImageData(false)
 		val dir = File(cacheDir, "matrix_attachments/corrupt").apply { mkdirs() }
 		val file = File(dir, "photo.jpg").apply { writeBytes(ByteArray(64) { 0x7f }) }
 		val viewer = ConnectorImageViewerState()
@@ -137,12 +145,75 @@ class ConnectorImageViewerActivityTest {
 
 	@Test
 	fun viewerLayoutProvidesToolbarForTitleAndUpNavigation() {
+		assertNotNull(viewerLayout().findViewById<Toolbar>(R.id.toolbar))
+	}
+
+	private fun viewerLayout(): View {
 		val themed = ContextThemeWrapper(
 			RuntimeEnvironment.getApplication(),
 			R.style.BriarTheme_ActionBarOverlay,
 		)
-		val root = LayoutInflater.from(themed).inflate(R.layout.activity_connector_image_viewer, null)
-		assertNotNull(root.findViewById<Toolbar>(R.id.toolbar))
+		return LayoutInflater.from(themed).inflate(R.layout.activity_connector_image_viewer, null)
+	}
+
+	// The default Robolectric shadow records touches without detecting pinches.
+	@Implements(ScaleGestureDetector::class)
+	class RealScaleGestures
+
+	@Test
+	@Config(sdk = [28], shadows = [RealScaleGestures::class])
+	fun pinchAndPanUprightImageThenReopenAtFit() {
+		val upright = ConnectorImageViewerActivity.orient(
+			bitmap(),
+			ExifInterface.ORIENTATION_ROTATE_90,
+		)
+		fun open() = viewerLayout().findViewById<PhotoView>(R.id.connectorImageView).apply {
+			layout(0, 0, 800, 800)
+			showImage(upright)
+		}
+
+		val photo = open()
+		assertEquals(400f, photo.displayRect.width(), 0.1f)
+		assertEquals(800f, photo.displayRect.height(), 0.1f)
+		assertEquals(1f, photo.minimumScale)
+		assertEquals(4f, photo.maximumScale)
+
+		var time = 0L
+		fun touch(action: Int, vararg xs: Float) {
+			val pointers = Array(xs.size) { MotionEvent.PointerProperties().apply { id = it } }
+			val coords = Array(xs.size) { index ->
+				MotionEvent.PointerCoords().apply {
+					x = xs[index]
+					y = 400f
+				}
+			}
+			time += 150
+			val event = MotionEvent.obtain(
+				0L, time, action, xs.size, pointers, coords, 0, 0, 1f, 1f, 0, 0, 0, 0,
+			)
+			photo.dispatchTouchEvent(event)
+			event.recycle()
+		}
+
+		val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+		touch(MotionEvent.ACTION_DOWN, 350f)
+		touch(MotionEvent.ACTION_POINTER_DOWN or second, 350f, 450f)
+		touch(MotionEvent.ACTION_MOVE, 300f, 500f)
+		touch(MotionEvent.ACTION_MOVE, 100f, 700f)
+		touch(MotionEvent.ACTION_POINTER_UP or second, 100f, 700f)
+		touch(MotionEvent.ACTION_UP, 100f)
+		assertEquals(3f, photo.scale, 0.01f)
+
+		touch(MotionEvent.ACTION_DOWN, 400f)
+		touch(MotionEvent.ACTION_MOVE, 790f)
+		assertEquals(0f, photo.displayRect.left, 0.1f)
+		touch(MotionEvent.ACTION_MOVE, 10f)
+		assertEquals(800f, photo.displayRect.right, 0.1f)
+		touch(MotionEvent.ACTION_CANCEL, 10f)
+
+		val reopened = open()
+		assertEquals(1f, reopened.scale, 0.01f)
+		assertEquals(200f, reopened.displayRect.left, 0.1f)
 	}
 
 	private fun bitmap() = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888)
