@@ -2583,21 +2583,27 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun confirmEditMessage(targetThreadId: String, connectorMessageId: String, text: String) {
 		val editor = connector as? ConnectorMessageEditor ?: return
 		if (text.isBlank()) return
-		ioExecutor.execute {
-			val success = editor.editTextMessage(targetThreadId, connectorMessageId, text)
-			runOnUiThread {
-				if (isFinishing || isDestroyed) return@runOnUiThread
-				if (!success) {
-					Snackbar.make(list, R.string.connector_conversation_edit_failed, Snackbar.LENGTH_LONG).show()
-					return@runOnUiThread
+		try {
+			ioExecutor.execute {
+				val success = editor.editTextMessage(targetThreadId, connectorMessageId, text)
+				runOnUiThread {
+					if (isFinishing || isDestroyed) return@runOnUiThread
+					if (!success) {
+						Snackbar.make(list, R.string.connector_conversation_edit_failed, Snackbar.LENGTH_LONG).show()
+						return@runOnUiThread
+					}
+					olderRows = markMessageEdited(
+						messageState.copy(messages = olderRows),
+						targetThreadId,
+						connectorMessageId,
+						text,
+					).messages
+					submitMessageState(markMessageEdited(messageState, targetThreadId, connectorMessageId, text))
 				}
-				olderRows = markMessageEdited(
-					messageState.copy(messages = olderRows),
-					targetThreadId,
-					connectorMessageId,
-					text,
-				).messages
-				submitMessageState(markMessageEdited(messageState, targetThreadId, connectorMessageId, text))
+			}
+		} catch (_: RuntimeException) {
+			if (!isFinishing && !isDestroyed && ::list.isInitialized) {
+				Snackbar.make(list, R.string.connector_conversation_edit_failed, Snackbar.LENGTH_LONG).show()
 			}
 		}
 	}
@@ -2613,20 +2619,30 @@ class ConnectorConversationActivity : BriarActivity() {
 		targetThreadId: String,
 		connectorMessageId: String,
 	) {
-		ioExecutor.execute {
-			val success = deleter.deleteMessage(targetThreadId, connectorMessageId)
-			runOnUiThread {
-				if (isFinishing || isDestroyed) return@runOnUiThread
-				if (!success) {
-					Snackbar.make(list, R.string.connector_conversation_delete_failed, Snackbar.LENGTH_LONG).show()
-					return@runOnUiThread
+		try {
+			ioExecutor.execute {
+				val success = deleter.deleteMessage(targetThreadId, connectorMessageId)
+				runOnUiThread {
+					if (isFinishing || isDestroyed) return@runOnUiThread
+					if (!success) {
+						Snackbar.make(
+							list,
+							R.string.connector_conversation_delete_failed,
+							Snackbar.LENGTH_LONG,
+						).show()
+						return@runOnUiThread
+					}
+					val item = messageState.messages.firstOrNull {
+						it.connectorThreadId == targetThreadId && it.connectorMessageId == connectorMessageId
+					} ?: return@runOnUiThread
+					clearMessageDownload(item.stableId)
+					olderRows = markMessageDeleted(messageState.copy(messages = olderRows), item).messages
+					submitMessageState(markMessageDeleted(messageState, item))
 				}
-				val item = messageState.messages.firstOrNull {
-					it.connectorThreadId == targetThreadId && it.connectorMessageId == connectorMessageId
-				} ?: return@runOnUiThread
-				clearMessageDownload(item.stableId)
-				olderRows = markMessageDeleted(messageState.copy(messages = olderRows), item).messages
-				submitMessageState(markMessageDeleted(messageState, item))
+			}
+		} catch (_: RuntimeException) {
+			if (!isFinishing && !isDestroyed && ::list.isInitialized) {
+				Snackbar.make(list, R.string.connector_conversation_delete_failed, Snackbar.LENGTH_LONG).show()
 			}
 		}
 	}
