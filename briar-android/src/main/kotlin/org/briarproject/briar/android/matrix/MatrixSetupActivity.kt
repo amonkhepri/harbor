@@ -1,7 +1,13 @@
 package org.briarproject.briar.android.matrix
 
 import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -39,6 +45,7 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var submit: Button
 	private lateinit var status: TextView
 	private lateinit var account: TextView
+	private lateinit var copyId: Button
 	private lateinit var connectedHomeserver: TextView
 	private lateinit var signOut: Button
 	private lateinit var roomIdentifier: EditText
@@ -69,6 +76,7 @@ class MatrixSetupActivity : BriarActivity() {
 		submit = findViewById(R.id.matrixSubmit)
 		status = findViewById(R.id.matrixStatus)
 		account = findViewById(R.id.matrixAccount)
+		copyId = findViewById(R.id.matrixCopyId)
 		connectedHomeserver = findViewById(R.id.matrixConnectedHomeserver)
 		signOut = findViewById(R.id.matrixSignOut)
 		roomIdentifier = findViewById(R.id.matrixRoomIdentifier)
@@ -178,9 +186,7 @@ class MatrixSetupActivity : BriarActivity() {
 			else -> R.string.matrix_homeserver
 		}
 		status.setText(message)
-		val userId = signedInUserId(state.snapshot)
-		account.visibility = if (userId != null) View.VISIBLE else View.GONE
-		account.text = userId?.let { getString(R.string.matrix_signed_in_as, it) }.orEmpty()
+		renderAccount(account, copyId, state.snapshot)
 		renderConnectedHomeserver(connectedHomeserver, state.snapshot)
 
 		val ready = step == MatrixSetupStep.READY
@@ -276,6 +282,33 @@ class MatrixSignOutDialogFragment : DialogFragment() {
 			.setNegativeButton(R.string.cancel) { _, _ -> activity.confirmSignOut(false) }
 			.setPositiveButton(R.string.matrix_sign_out) { _, _ -> activity.confirmSignOut(true) }
 			.create()
+	}
+}
+
+internal fun renderAccount(
+	account: TextView,
+	copyId: Button,
+	snapshot: MatrixAuthSession.Snapshot?,
+) {
+	val userId = signedInUserId(snapshot)
+	account.visibility = if (userId != null) View.VISIBLE else View.GONE
+	copyId.visibility = account.visibility
+	if (userId == null) {
+		account.text = ""
+		copyId.setOnClickListener(null)
+		return
+	}
+	val context = account.context
+	account.text = context.getString(R.string.matrix_signed_in_as, userId)
+	copyId.setOnClickListener {
+		val clip = ClipData.newPlainText(copyId.text, userId)
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+			clip.description.extras = PersistableBundle().apply {
+				putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+			}
+		}
+		val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		clipboard.setPrimaryClip(clip)
 	}
 }
 
