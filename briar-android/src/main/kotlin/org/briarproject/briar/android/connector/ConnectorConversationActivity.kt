@@ -2176,15 +2176,19 @@ class ConnectorConversationActivity : BriarActivity() {
 		)
 		pendingImageEchoId = messageState.localEchoes.last().item.stableId
 		val activeThreadId = threadId
-		ioExecutor.execute {
-			val sent = try {
-				sendPickedImage(sender, activeThreadId, uri)
-			} catch (e: IOException) {
-				false
-			} catch (e: RuntimeException) {
-				false
+		try {
+			ioExecutor.execute {
+				val sent = try {
+					sendPickedImage(sender, activeThreadId, uri)
+				} catch (e: IOException) {
+					false
+				} catch (e: RuntimeException) {
+					false
+				}
+				runOnUiThread { imageUpload.complete(sent) }
 			}
-			runOnUiThread { imageUpload.complete(sent) }
+		} catch (_: RuntimeException) {
+			imageUpload.complete(false)
 		}
 	}
 
