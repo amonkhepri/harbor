@@ -41,6 +41,28 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun fullRosterScrollsBelowFilterWhenHeightIsLimited() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		val content = ConnectorConversationActivity.MemberListView(RuntimeEnvironment.getApplication())
+		val page = MemberPage(
+			List(50) { Member("@member$it:example.org", null, JOINED) },
+			hasMore = true,
+		)
+		activity.bindMemberFilter(content.filter, page) { content.results.text = it }
+		val density = content.resources.displayMetrics.density
+		content.measure(
+			View.MeasureSpec.makeMeasureSpec((320 * density).toInt(), View.MeasureSpec.EXACTLY),
+			View.MeasureSpec.makeMeasureSpec((160 * density).toInt(), View.MeasureSpec.AT_MOST),
+		)
+		content.layout(0, 0, content.measuredWidth, content.measuredHeight)
+		assertTrue(content.filter.height > 0)
+		assertTrue(content.filter.bottom <= content.scroll.top)
+		assertTrue(content.scroll.height > 0)
+		assertTrue(content.scroll.bottom <= content.height)
+		assertTrue(content.scroll.canScrollVertically(1))
+	}
+
+	@Test
 	fun filtersLoadedMembersByNameAndFullIdAndClearsEmptyResult() {
 		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
 		val input = EditText(RuntimeEnvironment.getApplication())

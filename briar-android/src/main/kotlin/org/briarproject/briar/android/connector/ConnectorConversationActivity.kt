@@ -21,6 +21,8 @@ import android.webkit.MimeTypeMap
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.ActivityResult
@@ -1122,7 +1124,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
 			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
 			override fun afterTextChanged(s: Editable?) {
-				render(formatRoomMembers(page, s.toString().trim()))
+				render(formatRoomMembers(page, s?.toString().orEmpty().trim()))
 			}
 		})
 	}
@@ -1162,6 +1164,26 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	internal class MemberListView(context: Context) : LinearLayout(context) {
+		val filter = EditText(context).apply {
+			setHint(R.string.connector_room_members_filter)
+			isSingleLine = true
+			isSaveEnabled = false
+			visibility = View.GONE
+		}
+		val results = TextView(context).apply { id = android.R.id.text1 }
+		val scroll = ScrollView(context)
+
+		init {
+			orientation = VERTICAL
+			val margin = (24 * resources.displayMetrics.density).toInt()
+			setPadding(margin, margin / 2, margin, 0)
+			addView(filter, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+			scroll.addView(results)
+			addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+		}
+	}
+
 	internal fun showRoomMembers() {
 		val active = connector as? ConnectorRoomMembers ?: return
 		if (!canViewRoomMembers() ||
@@ -1176,16 +1198,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		val prepared = active.prepareRoomMembers(room) ?: return
 		val cancelled = AtomicBoolean(false)
 		val requestId = AtomicLong(0)
-		val filter = EditText(this).apply {
-			setHint(R.string.connector_room_members_filter)
-			isSingleLine = true
-			isSaveEnabled = false
-			visibility = View.GONE
-		}
-		val dialog = AlertDialog.Builder(this)
-			.setView(filter)
+		val builder = AlertDialog.Builder(this)
+		val content = MemberListView(builder.context)
+		val dialog = builder
+			.setView(content)
 			.setTitle(R.string.connector_room_members)
-			.setMessage(R.string.connector_room_members_loading)
 			.setPositiveButton(R.string.connector_room_members_retry, null)
 			.setNegativeButton(android.R.string.cancel, null)
 			.create()
@@ -1201,7 +1218,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			val retryButton = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
 			retryButton?.visibility = View.GONE
 			retryButton?.isEnabled = false
-			dialog.setMessage(getString(R.string.connector_room_members_loading))
+			content.results.setText(R.string.connector_room_members_loading)
 			fun complete(page: ConnectorRoomMembers.MemberPage?) {
 				runOnUiThread {
 					if (cancelled.get() ||
@@ -1217,11 +1234,14 @@ class ConnectorConversationActivity : BriarActivity() {
 						return@runOnUiThread
 					}
 					if (page == null) {
-						dialog.setMessage(getString(R.string.connector_room_members_failed))
+						content.results.setText(R.string.connector_room_members_failed)
 						retryButton?.visibility = View.VISIBLE
 						retryButton?.isEnabled = true
 					} else {
-						bindMemberFilter(filter, page) { dialog.setMessage(it) }
+						bindMemberFilter(content.filter, page) {
+							content.results.text = it
+							content.scroll.scrollTo(0, 0)
+						}
 						retryButton?.visibility = View.GONE
 						retryButton?.isEnabled = false
 					}
