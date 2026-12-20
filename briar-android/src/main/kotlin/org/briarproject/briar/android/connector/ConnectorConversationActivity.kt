@@ -2486,31 +2486,32 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (!isRemove && sender == null) return
 		val flightKey = "$targetThreadId:$connectorMessageId:$reaction"
 		if (!inFlightReactions.add(flightKey)) return
-		ioExecutor.execute {
-			val success = try {
-				if (isRemove) {
-					remover?.removeReaction(targetThreadId, connectorMessageId, reaction) ?: false
-				} else {
-					sender?.sendReaction(targetThreadId, connectorMessageId, reaction) ?: false
-				}
-			} finally {
-				inFlightReactions.remove(flightKey)
+		fun showFailure() {
+			if (isFinishing || isDestroyed || !::list.isInitialized) return
+			val errorRes = if (isRemove) {
+				R.string.connector_conversation_reaction_remove_failed
+			} else {
+				R.string.connector_conversation_reaction_failed
 			}
-			runOnUiThread {
-				if (isFinishing || isDestroyed) return@runOnUiThread
-				if (!success) {
-					val errorRes = if (isRemove) {
-						R.string.connector_conversation_reaction_remove_failed
+			Snackbar.make(list, errorRes, Snackbar.LENGTH_LONG).show()
+		}
+
+		try {
+			ioExecutor.execute {
+				val success = try {
+					if (isRemove) {
+						remover?.removeReaction(targetThreadId, connectorMessageId, reaction) ?: false
 					} else {
-						R.string.connector_conversation_reaction_failed
+						sender?.sendReaction(targetThreadId, connectorMessageId, reaction) ?: false
 					}
-					Snackbar.make(
-						list,
-						errorRes,
-						Snackbar.LENGTH_LONG,
-					).show()
+				} finally {
+					inFlightReactions.remove(flightKey)
 				}
+				if (!success) runOnUiThread { showFailure() }
 			}
+		} catch (_: RuntimeException) {
+			inFlightReactions.remove(flightKey)
+			showFailure()
 		}
 	}
 

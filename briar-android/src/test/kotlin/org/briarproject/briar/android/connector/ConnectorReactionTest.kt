@@ -8,6 +8,7 @@ import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoMoreInteractions
@@ -17,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -122,5 +124,49 @@ class ConnectorReactionTest {
 		val remover = connector as ConnectorReactionRemover
 		verify(remover).removeReaction("room", "a", "👍")
 		verifyNoMoreInteractions(remover)
+	}
+
+	@Test
+	fun rejectedReactionSendCanBeRetried() {
+		assertReactionRetry(isRemove = false)
+	}
+
+	@Test
+	fun rejectedReactionRemovalCanBeRetried() {
+		assertReactionRetry(isRemove = true)
+	}
+
+	private fun assertReactionRetry(isRemove: Boolean) {
+		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		val sender = mock(ConnectorReactionSender::class.java)
+		val remover = mock(ConnectorReactionRemover::class.java)
+		activity.javaClass.getDeclaredField("reactionSender").apply {
+			isAccessible = true
+			set(activity, sender)
+		}
+		activity.javaClass.getDeclaredField("reactionRemover").apply {
+			isAccessible = true
+			set(activity, remover)
+		}
+		var submissions = 0
+		activity.ioExecutor = Executor {
+			submissions++
+			throw RejectedExecutionException()
+		}
+		activity.confirmReaction("room", "a", "👍", isRemove)
+		assertEquals(1, submissions)
+		verifyNoMoreInteractions(sender, remover)
+
+		doReturn(true).`when`(sender).sendReaction("room", "a", "👍")
+		doReturn(true).`when`(remover).removeReaction("room", "a", "👍")
+		activity.ioExecutor = Executor { it.run() }
+		activity.confirmReaction("room", "a", "👍", isRemove)
+		if (isRemove) {
+			verify(remover).removeReaction("room", "a", "👍")
+		} else {
+			verify(sender).sendReaction("room", "a", "👍")
+		}
+		verifyNoMoreInteractions(sender, remover)
 	}
 }
