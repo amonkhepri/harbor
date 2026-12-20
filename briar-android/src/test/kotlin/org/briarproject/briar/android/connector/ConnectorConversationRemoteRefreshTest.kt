@@ -46,6 +46,7 @@ import java.io.File
 import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -85,6 +86,7 @@ class ConnectorConversationRemoteRefreshTest {
 		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
 
 		val messages = mutableListOf<ConnectorMessage>()
+		var downloadCalls = 0
 		var downloadFailure: ConnectorFileDownloader.FailureCause? = null
 		var ignoreCancellation = false
 		var sessionExpired = false
@@ -92,7 +94,10 @@ class ConnectorConversationRemoteRefreshTest {
 
 		override fun isSessionExpired() = sessionExpired
 
-		override fun getRecentMessageReadResult(threadId: String, limit: Int): ConnectorMessageReadResult {
+		override fun getRecentMessageReadResult(
+			threadId: String,
+			limit: Int,
+		): ConnectorMessageReadResult {
 			loadCount++
 			return ConnectorMessageReadResult.Success(messages.toList())
 		}
@@ -107,6 +112,7 @@ class ConnectorConversationRemoteRefreshTest {
 			destinationDir: File,
 			isCancelled: () -> Boolean,
 		): ConnectorFileDownloader.DownloadResult {
+			downloadCalls++
 			if (isCancelled() && !ignoreCancellation) {
 				return ConnectorFileDownloader.DownloadResult.Failure(
 					ConnectorFileDownloader.FailureCause.CANCELLED,
@@ -1311,6 +1317,55 @@ class ConnectorConversationRemoteRefreshTest {
 	}
 
 	@Test
+	fun rejectedAttachmentDownloadCleansUpAndAllowsRetry() {
+		val activity = createActivity()
+		start(activity)
+		drainWork()
+		addReceivedImage(activity, "rejected")
+		val item = messageState(activity).messages.single()
+		fun trackingField(name: String) =
+			ConnectorConversationActivity::class.java.getDeclaredField(name).apply {
+				isAccessible = true
+			}.get(activity)
+		val downloads = trackingField("activeDownloads") as Map<*, *>
+		val dirs = trackingField("downloadDirs") as Map<*, *>
+		val processDirs = trackingField("activeProcessDownloadDirs") as Set<*>
+		val executor = activity.ioExecutor
+		lateinit var dir: File
+		activity.ioExecutor = Executor {
+			dir = activity.ownedDownloadDirs.single()
+			assertTrue(dir.isDirectory)
+			assertTrue(processDirs.contains(dir))
+			assertEquals(dir, dirs[item.stableId])
+			assertTrue(downloads.containsKey(item.stableId))
+			throw RejectedExecutionException()
+		}
+
+		activity.onFileClicked(item)
+
+		assertEquals(0, fakeConnector.downloadCalls)
+		assertEquals(
+			ConnectorDownloadState.FAILED,
+			messageState(activity).messages.single().downloadState,
+		)
+		assertTrue(downloads.isEmpty())
+		assertTrue(dirs.isEmpty())
+		assertTrue(activity.ownedDownloadDirs.isEmpty())
+		assertFalse(processDirs.contains(dir))
+		assertFalse(dir.exists())
+
+		activity.ioExecutor = executor
+		activity.onFileClicked(item)
+		drainWork()
+		assertEquals(1, fakeConnector.downloadCalls)
+		val retried = messageState(activity).messages.single()
+		assertEquals(ConnectorDownloadState.DOWNLOADED, retried.downloadState)
+		assertTrue(retried.downloadedFile!!.isFile)
+		destroy(activity)
+		drainWork()
+	}
+
+	@Test
 	fun receivedImageTapDownloadsAndOpensInAppViewer() {
 		val activity = createActivity()
 		start(activity)
@@ -1367,11 +1422,11 @@ class ConnectorConversationRemoteRefreshTest {
 		assertNull(ConnectorConversationActivity.encryptionLabelRes(null))
 		assertEquals(
 			R.string.connector_conversation_encrypted,
-			ConnectorConversationActivity.encryptionLabelRes(true)
+			ConnectorConversationActivity.encryptionLabelRes(true),
 		)
 		assertEquals(
 			R.string.connector_conversation_not_encrypted,
-			ConnectorConversationActivity.encryptionLabelRes(false)
+			ConnectorConversationActivity.encryptionLabelRes(false),
 		)
 	}
 

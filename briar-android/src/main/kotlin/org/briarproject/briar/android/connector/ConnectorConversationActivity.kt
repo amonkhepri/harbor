@@ -2727,7 +2727,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		downloadDirs[echoId] = downloadSubdir
 		activeProcessDownloadDirs.add(downloadSubdir)
 
-		ioExecutor.execute {
+		val download = Runnable {
 			val result = activeDownloader.downloadFile(
 				threadId = item.connectorThreadId,
 				messageId = item.connectorMessageId,
@@ -2743,7 +2743,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				downloadSubdir.deleteRecursively()
 				ownedDownloadDirs.remove(downloadSubdir)
 				activeProcessDownloadDirs.remove(downloadSubdir)
-				return@execute
+				return@Runnable
 			}
 			runOnUiThread {
 				if (isFinishing ||
@@ -2787,6 +2787,17 @@ class ConnectorConversationActivity : BriarActivity() {
 						}
 					}
 				}
+			}
+		}
+
+		try {
+			ioExecutor.execute(download)
+		} catch (_: RuntimeException) {
+			clearMessageDownload(echoId)
+			if (!isFinishing && !isDestroyed) {
+				submitMessageState(
+					messageState.updateDownloadState(echoId, ConnectorDownloadState.FAILED, null),
+				)
 			}
 		}
 	}
