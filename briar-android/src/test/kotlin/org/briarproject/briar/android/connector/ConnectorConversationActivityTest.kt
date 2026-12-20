@@ -10,6 +10,9 @@ import androidx.appcompat.app.ActionBar
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOINED
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +38,37 @@ class ConnectorConversationActivityTest {
 	@Before
 	fun setUp() {
 		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+	}
+
+	@Test
+	fun filtersLoadedMembersByNameAndFullIdAndClearsEmptyResult() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		val input = EditText(RuntimeEnvironment.getApplication())
+		val page = MemberPage(
+			listOf(
+				Member("@a:one.example", "Alex", JOINED),
+				Member("@b:two.example", "Alex", JOINED),
+				Member("@bob:one.example", null, JOINED),
+			),
+			hasMore = true,
+		)
+		var result = ""
+		activity.bindMemberFilter(input, page) { result = it }
+		val original = result
+		assertTrue(original.contains("Alex (@a:one.example)"))
+		assertTrue(original.contains("Alex (@b:two.example)"))
+
+		input.setText(" aLeX ")
+		assertEquals(
+			"Loaded members only\nAlex (@a:one.example)\nAlex (@b:two.example)",
+			result,
+		)
+		input.setText("@b:two.example")
+		assertEquals("Loaded members only\nAlex (@b:two.example)", result)
+		input.setText("nobody")
+		assertEquals("No matching loaded members.", result)
+		input.text.clear()
+		assertEquals(original, result)
 	}
 
 	@Test

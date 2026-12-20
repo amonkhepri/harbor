@@ -1110,9 +1110,31 @@ class ConnectorConversationActivity : BriarActivity() {
 		connector?.isAuthorized() == true &&
 		hasValidThreadId(threadId)
 
-	internal fun formatRoomMembers(page: ConnectorRoomMembers.MemberPage): String {
+	internal fun bindMemberFilter(
+		input: EditText,
+		page: ConnectorRoomMembers.MemberPage,
+		render: (String) -> Unit,
+	) {
+		render(formatRoomMembers(page, ""))
+		if (page.members.isEmpty()) return
+		input.visibility = View.VISIBLE
+		input.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				render(formatRoomMembers(page, s.toString().trim()))
+			}
+		})
+	}
+
+	private fun formatRoomMembers(page: ConnectorRoomMembers.MemberPage, query: String): String {
 		if (page.members.isEmpty()) return getString(R.string.connector_room_members_empty)
-		val sorted = page.members.sortedWith(
+		val matches = page.members.filter {
+			it.label.contains(query, ignoreCase = true) || it.userId.contains(query, ignoreCase = true)
+		}
+		if (matches.isEmpty()) return getString(R.string.connector_room_members_no_matches)
+		val labels = matches.groupingBy { it.label.lowercase(Locale.ROOT) }.eachCount()
+		val sorted = matches.sortedWith(
 			compareBy<ConnectorRoomMembers.Member>(
 				{ if (it.membership == ConnectorRoomMembers.Membership.JOINED) 0 else 1 },
 				{ it.label.lowercase(Locale.ROOT) },
@@ -1120,12 +1142,19 @@ class ConnectorConversationActivity : BriarActivity() {
 			),
 		)
 		val lines = sorted.joinToString("\n") { member ->
+			val duplicate = labels.getValue(member.label.lowercase(Locale.ROOT)) > 1
+			val label = if (member.label != member.userId && (duplicate || query.isNotEmpty())) {
+				getString(R.string.connector_room_member_with_id, member.label, member.userId)
+			} else {
+				member.label
+			}
 			when (member.membership) {
-				ConnectorRoomMembers.Membership.JOINED -> member.label
+				ConnectorRoomMembers.Membership.JOINED -> label
 				ConnectorRoomMembers.Membership.INVITED ->
-					getString(R.string.connector_room_member_invited, member.label)
+					getString(R.string.connector_room_member_invited, label)
 			}
 		}
+		if (query.isNotEmpty()) return getString(R.string.connector_room_members_matches, lines)
 		return if (page.hasMore) {
 			"$lines\n\n${getString(R.string.connector_room_members_truncated, page.members.size)}"
 		} else {
@@ -1147,7 +1176,14 @@ class ConnectorConversationActivity : BriarActivity() {
 		val prepared = active.prepareRoomMembers(room) ?: return
 		val cancelled = AtomicBoolean(false)
 		val requestId = AtomicLong(0)
+		val filter = EditText(this).apply {
+			setHint(R.string.connector_room_members_filter)
+			isSingleLine = true
+			isSaveEnabled = false
+			visibility = View.GONE
+		}
 		val dialog = AlertDialog.Builder(this)
+			.setView(filter)
 			.setTitle(R.string.connector_room_members)
 			.setMessage(R.string.connector_room_members_loading)
 			.setPositiveButton(R.string.connector_room_members_retry, null)
@@ -1185,7 +1221,7 @@ class ConnectorConversationActivity : BriarActivity() {
 						retryButton?.visibility = View.VISIBLE
 						retryButton?.isEnabled = true
 					} else {
-						dialog.setMessage(formatRoomMembers(page))
+						bindMemberFilter(filter, page) { dialog.setMessage(it) }
 						retryButton?.visibility = View.GONE
 						retryButton?.isEnabled = false
 					}
