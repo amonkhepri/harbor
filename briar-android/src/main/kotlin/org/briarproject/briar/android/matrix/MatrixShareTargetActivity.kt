@@ -2,9 +2,12 @@ package org.briarproject.briar.android.matrix
 
 import android.content.Intent
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
 import dagger.Component
@@ -115,8 +118,42 @@ class MatrixShareTargetActivity : BriarActivity() {
 			val name = names[index]
 			if (name in duplicates) "$name (${thread.threadId})" else name
 		}
-		rooms.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-		rooms.setOnItemClickListener { _, _, position, _ -> openRoom(threads[position], text) }
+		val adapter = ArrayAdapter<String>(this, android.R.layout.simple_list_item_1)
+		rooms.adapter = adapter
+		if (threads.isEmpty()) return
+
+		findViewById<View>(R.id.matrixShareFilterBar).visibility = View.VISIBLE
+		val filter = findViewById<EditText>(R.id.matrixShareFilter)
+		val clear = findViewById<Button>(R.id.matrixShareClear)
+		fun updateRooms(input: String) {
+			val query = input.trim()
+			val matches = threads.indices.filter {
+				labels[it].contains(query, ignoreCase = true) ||
+					threads[it].threadId.contains(query, ignoreCase = true)
+			}
+			clear.isEnabled = input.isNotEmpty()
+			status.setText(
+				if (matches.isEmpty()) {
+					R.string.matrix_share_no_matches
+				} else {
+					R.string.matrix_share_choose_room
+				},
+			)
+			adapter.setNotifyOnChange(false)
+			adapter.clear()
+			adapter.addAll(matches.map { labels[it] })
+			adapter.notifyDataSetChanged()
+			rooms.setOnItemClickListener { _, _, position, _ ->
+				openRoom(threads[matches[position]], text)
+			}
+		}
+		clear.setOnClickListener { filter.text.clear() }
+		filter.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) = updateRooms(s.toString())
+		})
+		updateRooms(filter.text.toString())
 	}
 
 	private fun openRoom(thread: ConnectorThread, text: String) {

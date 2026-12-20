@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
 import org.briarproject.briar.BuildConfig
@@ -320,6 +321,39 @@ class MatrixShareTargetActivityTest {
 			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!b:example.org"),
 		)
 		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"))
+	}
+
+	@Test fun filteringUsesLoadedLabelsAndIdsAndKeepsTheSelectedDestination() {
+		connector.threads = listOf(
+			room("!a:example.org", "General"),
+			room("!hidden:example.org", "News"),
+			room("!b:example.org", "General"),
+		)
+		val activity = show()
+		val list = rooms(activity)
+		val filter = activity.findViewById<EditText>(R.id.matrixShareFilter)
+		fun labels() = (0 until list.count).map { list.getItemAtPosition(it) }
+
+		val original = labels()
+		connector.threads = emptyList()
+		filter.setText("missing")
+		assertEquals(0, list.count)
+		assertEquals(activity.getString(R.string.matrix_share_no_matches), status(activity))
+		filter.setText("EW")
+		assertEquals(listOf("News"), labels())
+		filter.setText("!hidden")
+		assertEquals(listOf("News"), labels())
+		filter.setText("!b:")
+		assertEquals(listOf("General (!b:example.org)"), labels())
+		activity.findViewById<Button>(R.id.matrixShareClear).performClick()
+		assertEquals("", filter.text.toString())
+		assertEquals(original, labels())
+		assertEquals(activity.getString(R.string.matrix_share_choose_room), status(activity))
+
+		filter.setText("!b:")
+		shadowOf(list).performItemClick(0)
+		val started = shadowOf(application).nextStartedActivity
+		assertEquals("!b:example.org", started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
 	}
 
 	@Test fun sharedTextIsAppendedToAnExistingDraft() {
