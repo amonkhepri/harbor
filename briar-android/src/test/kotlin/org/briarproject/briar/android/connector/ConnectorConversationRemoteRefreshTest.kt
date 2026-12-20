@@ -17,6 +17,7 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorDecryptionRetry
 import org.briarproject.briar.api.connector.ConnectorMessageDeleter
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorMessage
@@ -42,6 +43,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.ArrayDeque
 import java.util.UUID
@@ -1218,6 +1220,55 @@ class ConnectorConversationRemoteRefreshTest {
 	}
 
 	@Test
+	fun rejectedDecryptionRetryShowsUnavailableAndAllowsRetry() {
+		val activity = createActivity("room")
+		val calls = mutableListOf<Pair<String, String>>()
+		val retry = object : ReadOnlyConnector by fakeConnector, ConnectorDecryptionRetry {
+			override fun retryDecryption(threadId: String, sessionId: String): Boolean {
+				calls.add(threadId to sessionId)
+				return true
+			}
+		}
+		setField(activity, "connector", retry)
+		activity.javaClass.getDeclaredMethod("configureDecryptionRetry").apply {
+			isAccessible = true
+		}.invoke(activity)
+		val adapter = activity.javaClass.getDeclaredField("adapter").apply {
+			isAccessible = true
+		}.get(activity) as ConnectorConversationAdapter
+		val click = checkNotNull(adapter.onDecryptClicked)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"event",
+			1_000L,
+			false,
+			"",
+			ConnectorMessageType.UNDECRYPTABLE,
+			decryptionSessionId = "session",
+		)
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+		click(item)
+		drainWork()
+		assertTrue(calls.isEmpty())
+		assertEquals(
+			activity.getString(R.string.connector_decrypt_unavailable),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		activity.ioExecutor = executor
+		click(item)
+		drainWork()
+		assertEquals(listOf("room" to "session"), calls)
+		assertEquals(
+			activity.getString(R.string.connector_decrypt_requested),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		destroy(activity)
+	}
+
+	@Test
 	fun unknownFileWithoutExtensionFallsBackToOctetStreamNotWildcard() {
 		val activity = createActivity()
 		start(activity)
@@ -1244,6 +1295,13 @@ class ConnectorConversationRemoteRefreshTest {
 		}
 		shadowPackageManager.addResolveInfoForIntent(octetIntent, resolveInfo)
 
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+		activity.openDownloadedFile(safeFile, null)
+		drainWork()
+		assertNull(shadowOf(activity).nextStartedActivity)
+
+		activity.ioExecutor = executor
 		// Open with rawMime = null, should use application/octet-stream instead of */*
 		activity.openDownloadedFile(safeFile, null)
 		drainWork()

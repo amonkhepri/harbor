@@ -812,26 +812,32 @@ class ConnectorConversationActivity : BriarActivity() {
 				val sessionId = item.decryptionSessionId
 				val requestedThread = threadId
 				if (sessionId != null && item.connectorThreadId == requestedThread) {
-					ioExecutor.execute {
-						val accepted = retry.retryDecryption(requestedThread, sessionId)
-						runOnUiThread {
-							if (!isFinishing &&
-								!isDestroyed &&
-								threadId == requestedThread &&
-								generation == decryptionRetryGeneration &&
-								connector === retry
-							) {
-								Toast.makeText(
-									this,
-									if (accepted) {
-										R.string.connector_decrypt_requested
-									} else {
-										R.string.connector_decrypt_unavailable
-									},
-									Toast.LENGTH_SHORT,
-								).show()
-							}
+					fun showResult(accepted: Boolean) {
+						if (!isFinishing &&
+							!isDestroyed &&
+							threadId == requestedThread &&
+							generation == decryptionRetryGeneration &&
+							connector === retry
+						) {
+							Toast.makeText(
+								this,
+								if (accepted) {
+									R.string.connector_decrypt_requested
+								} else {
+									R.string.connector_decrypt_unavailable
+								},
+								Toast.LENGTH_SHORT,
+							).show()
 						}
+					}
+
+					try {
+						ioExecutor.execute {
+							val accepted = retry.retryDecryption(requestedThread, sessionId)
+							runOnUiThread { showResult(accepted) }
+						}
+					} catch (_: RuntimeException) {
+						showResult(false)
 					}
 				}
 			}
@@ -2870,8 +2876,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			return
 		}
 
-		ioExecutor.execute {
-			if (!file.exists()) return@execute
+		val openFile = Runnable {
+			if (!file.exists()) return@Runnable
 			val executable = isExecutable(file, type, ext)
 			runOnUiThread {
 				if (isFinishing || isDestroyed || !file.exists()) return@runOnUiThread
@@ -2924,6 +2930,16 @@ class ConnectorConversationActivity : BriarActivity() {
 						.make(list, R.string.error_start_activity, Snackbar.LENGTH_SHORT)
 						.show()
 				}
+			}
+		}
+
+		try {
+			ioExecutor.execute(openFile)
+		} catch (_: RuntimeException) {
+			if (!isFinishing && !isDestroyed && ::list.isInitialized) {
+				BriarSnackbarBuilder()
+					.make(list, R.string.error_start_activity, Snackbar.LENGTH_SHORT)
+					.show()
 			}
 		}
 	}
