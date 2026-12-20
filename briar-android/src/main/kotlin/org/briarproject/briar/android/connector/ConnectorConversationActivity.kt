@@ -1763,15 +1763,24 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 		}
 		synchronized(this) { roomUpdateCoalescer = coalescer }
-		ioExecutor.execute {
-			val sub = observer.observeRoom(room) {
-				coalescer.onUpdate()
+		try {
+			ioExecutor.execute {
+				val sub = observer.observeRoom(room) {
+					coalescer.onUpdate()
+				}
+				synchronized(this) {
+					if (roomUpdateCoalescer === coalescer) {
+						roomObserverSubscription = sub
+					} else {
+						sub?.cancel()
+					}
+				}
 			}
+		} catch (_: RuntimeException) {
 			synchronized(this) {
 				if (roomUpdateCoalescer === coalescer) {
-					roomObserverSubscription = sub
-				} else {
-					sub?.cancel()
+					coalescer.cancel()
+					roomUpdateCoalescer = null
 				}
 			}
 		}
@@ -1797,19 +1806,27 @@ class ConnectorConversationActivity : BriarActivity() {
 		synchronized(this) {
 			typingGeneration = generation
 		}
-		ioExecutor.execute {
-			val sub = observer.observeTyping(room) { isTyping ->
-				runOnUiThread {
-					if (!isFinishing && !isDestroyed) {
-						updateTypingIndicator(generation, isTyping)
+		try {
+			ioExecutor.execute {
+				val sub = observer.observeTyping(room) { isTyping ->
+					runOnUiThread {
+						if (!isFinishing && !isDestroyed) {
+							updateTypingIndicator(generation, isTyping)
+						}
+					}
+				}
+				synchronized(this) {
+					if (typingGeneration === generation && threadId == room) {
+						typingObserverSubscription = sub
+					} else {
+						sub?.cancel()
 					}
 				}
 			}
+		} catch (_: RuntimeException) {
 			synchronized(this) {
-				if (typingGeneration === generation && threadId == room) {
-					typingObserverSubscription = sub
-				} else {
-					sub?.cancel()
+				if (typingGeneration === generation) {
+					typingGeneration = null
 				}
 			}
 		}

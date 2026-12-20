@@ -37,6 +37,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -159,6 +160,7 @@ class ConnectorIncomingTypingTest {
 		setField(activity, "sendButton", Button(activity))
 		setField(activity, "attachButton", ImageButton(activity))
 		setField(activity, "fileButton", ImageButton(activity))
+		setField(activity, "fileUpload", ConnectorFileUploadState())
 		setField(activity, "findBar", FrameLayout(activity))
 		setField(activity, "findQuery", android.widget.EditText(activity))
 		setField(activity, "findCount", android.widget.TextView(activity))
@@ -185,6 +187,46 @@ class ConnectorIncomingTypingTest {
 					putExtra(ConnectorConversationActivity.THREAD_ID, room)
 				},
 			)
+	}
+
+	@Test
+	fun rejectedRoomObserverClearsCoalescerAndCanRestart() {
+		val activity = createActivity()
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+		activity.startRoomObserver()
+		assertTrue(fakeConnector.rooms.isEmpty())
+		assertNull(
+			activity.javaClass.getDeclaredField("roomUpdateCoalescer")
+				.apply { isAccessible = true }.get(activity),
+		)
+
+		activity.ioExecutor = executor
+		activity.startRoomObserver()
+		drainWork()
+		fakeConnector.rooms.single().update()
+		drainWork()
+		assertEquals(listOf("!room1:matrix.org"), fakeConnector.loadedRooms)
+	}
+
+	@Test
+	fun rejectedTypingObserverClearsGenerationAndCanRestart() {
+		val activity = createActivity()
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+		activity.startTypingObserver()
+		assertTrue(fakeConnector.subscriptions.isEmpty())
+		assertNull(
+			activity.javaClass.getDeclaredField("typingGeneration")
+				.apply { isAccessible = true }.get(activity),
+		)
+
+		activity.ioExecutor = executor
+		activity.startTypingObserver()
+		drainWork()
+		fakeConnector.subscriptions.single().onTypingChanged(true)
+		drainWork()
+		assertEquals(View.VISIBLE, activity.getTypingIndicator().visibility)
 	}
 
 	@Test fun navigationClearsTimelineAndRejectsStaleRetries() {
