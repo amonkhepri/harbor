@@ -4,11 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.os.Bundle
 import android.view.MenuItem
 import android.view.View
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -55,17 +57,69 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			return sample
 		}
 
+		/** Returns the EXIF orientation of the file, or normal if absent or unreadable. */
+		internal fun readOrientation(file: File): Int = try {
+			val value = ExifInterface(file.path).getAttributeInt(
+				ExifInterface.TAG_ORIENTATION,
+				ExifInterface.ORIENTATION_NORMAL,
+			)
+			if (value in ExifInterface.ORIENTATION_NORMAL..ExifInterface.ORIENTATION_ROTATE_270) {
+				value
+			} else {
+				ExifInterface.ORIENTATION_NORMAL
+			}
+		} catch (e: IOException) {
+			ExifInterface.ORIENTATION_NORMAL
+		} catch (e: RuntimeException) {
+			ExifInterface.ORIENTATION_NORMAL
+		}
+
+		/** Rotates/flips the bitmap to upright for the EXIF orientation; unknown values are unchanged. */
+		internal fun orient(bitmap: Bitmap, orientation: Int): Bitmap {
+			val matrix = Matrix()
+			when (orientation) {
+				ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+				ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+				ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+				ExifInterface.ORIENTATION_TRANSPOSE -> {
+					matrix.postRotate(90f)
+					matrix.postScale(-1f, 1f)
+				}
+				ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+				ExifInterface.ORIENTATION_TRANSVERSE -> {
+					matrix.postRotate(270f)
+					matrix.postScale(-1f, 1f)
+				}
+				ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+				else -> return bitmap
+			}
+			val result = Bitmap.createBitmap(
+				bitmap,
+				0,
+				0,
+				bitmap.width,
+				bitmap.height,
+				matrix,
+				true,
+			)
+			if (result !== bitmap) bitmap.recycle()
+			return result
+		}
+
 		internal fun decodeImage(file: File, maxDimension: Int = MAX_IMAGE_DIMENSION): Bitmap? {
 			if (!file.isFile) return null
-			val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-			BitmapFactory.decodeFile(file.path, bounds)
-			if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-			val options = BitmapFactory.Options().apply {
-				inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
-			}
 			return try {
-				BitmapFactory.decodeFile(file.path, options)
+				val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+				BitmapFactory.decodeFile(file.path, bounds)
+				if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+				val options = BitmapFactory.Options().apply {
+					inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+				}
+				val decoded = BitmapFactory.decodeFile(file.path, options) ?: return null
+				orient(decoded, readOrientation(file))
 			} catch (e: OutOfMemoryError) {
+				null
+			} catch (e: RuntimeException) {
 				null
 			}
 		}
@@ -113,7 +167,9 @@ internal sealed class ImageState {
 }
 
 /** Retains the decoded image across rotation so it is decoded at most once per viewer. */
-internal class ConnectorImageViewerState : ViewModel() {
+internal class ConnectorImageViewerState(
+	private val decode: (File) -> Bitmap? = { ConnectorImageViewerActivity.decodeImage(it) },
+) : ViewModel() {
 	val image = MutableLiveData<ImageState>()
 
 	@Volatile private var cleared = false
@@ -125,10 +181,17 @@ internal class ConnectorImageViewerState : ViewModel() {
 			return
 		}
 		image.value = ImageState.Loading
-		executor.execute {
-			val bitmap = ConnectorImageViewerActivity.decodeImage(file)
-			if (cleared) return@execute
-			image.postValue(bitmap?.let { ImageState.Loaded(it) } ?: ImageState.Failed)
+		try {
+			executor.execute {
+				val bitmap = decode(file)
+				if (cleared) {
+					bitmap?.recycle()
+					return@execute
+				}
+				image.postValue(bitmap?.let { ImageState.Loaded(it) } ?: ImageState.Failed)
+			}
+		} catch (e: RuntimeException) {
+			image.value = ImageState.Failed
 		}
 	}
 

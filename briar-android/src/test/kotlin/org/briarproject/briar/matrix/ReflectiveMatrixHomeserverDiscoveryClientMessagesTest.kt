@@ -33,6 +33,64 @@ import java.util.concurrent.TimeUnit
 
 class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 
+	@Test
+	fun `undecryptable event survives and retry preserves row identity without duplicates`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					TimelineItem(
+						FakeTimelineEventSpec(
+							EventOrTransactionId.EventId("\$encrypted"),
+							"@bob:example.org",
+							null,
+							1_000uL,
+							decryptionSessionId = "session-key-id",
+						),
+					),
+				),
+			),
+		)
+		val placeholder = client.getRecentMessages("!room:example.org", 1)!!.single()
+		assertEquals(ConnectorMessageType.UNDECRYPTABLE, placeholder.type)
+		assertEquals("session-key-id", placeholder.decryptionSessionId)
+		val row = org.briarproject.briar.android.connector.ConnectorConversationMessageItem
+		val message = org.briarproject.briar.api.connector.ConnectorMessage(
+			org.briarproject.briar.api.connector.ConnectorSources.MATRIX,
+			"!room:example.org",
+			placeholder.eventId,
+			1,
+			false,
+			"",
+			1,
+			placeholder.type,
+		)
+		assertEquals(1, row.fromMessages(listOf(message)).size)
+		val subscription = client.observeRoom("!room:example.org") {}!!
+		val conversation = client.observeRoom("!room:example.org") {}!!
+		assertFalse(client.retryDecryption("!other:example.org", "session-key-id"))
+		assertTrue(client.retryDecryption("!room:example.org", "session-key-id"))
+		assertEquals(2, FakeMatrixSdkState.decryptionRetryCount)
+		val decrypted = client.getRecentMessages("!room:example.org", 1)!!.single()
+		assertEquals(placeholder.eventId, decrypted.eventId)
+		assertEquals("session-key-id", decrypted.bodyText)
+		val rows = row.fromMessages(
+			listOf(
+				message,
+				message.copy(
+					text = decrypted.bodyText,
+					type = decrypted.type,
+				),
+			),
+		)
+		assertEquals(1, rows.size)
+		assertEquals(decrypted.bodyText, rows.single().text)
+		subscription.cancel()
+		conversation.cancel()
+		assertFalse(client.retryDecryption("!room:example.org", "session-key-id"))
+	}
+
 	@After
 	fun tearDown() {
 		FakeMatrixSdkState.reset()

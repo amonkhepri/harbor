@@ -7,6 +7,8 @@ import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.TextView
+import android.view.View
 import androidx.appcompat.app.AlertDialog
 import org.briarproject.briar.R
 import org.briarproject.briar.api.connector.ConnectorSources
@@ -22,14 +24,53 @@ internal object ConnectorForwardTargetPicker {
 				it.source.id == ConnectorSources.MATRIX_ID
 		}
 
+	/** True when the lookup reached its bound, so more rooms may exist (exactly the bound is possible too). */
+	fun mayHaveMore(threads: List<ConnectorThread>) = threads.size >= ROOM_LIMIT
+
+	private fun isBlankOrInvisible(title: String): Boolean {
+		var index = 0
+		while (index < title.length) {
+			val codePoint = title.codePointAt(index)
+			if (!isBlankOrInvisible(codePoint)) return false
+			index += Character.charCount(codePoint)
+		}
+		return true
+	}
+
+	private fun isBlankOrInvisible(codePoint: Int): Boolean {
+		if (Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)) return true
+		val type = Character.getType(codePoint).toByte()
+		return type == Character.FORMAT || type == Character.CONTROL || type == Character.SURROGATE
+	}
+
+	private fun visibleTitle(thread: ConnectorThread): String? =
+		thread.title.takeUnless(::isBlankOrInvisible)
+
+	private fun displayName(thread: ConnectorThread) = visibleTitle(thread) ?: thread.threadId
+
+	private fun confirmName(thread: ConnectorThread) =
+		visibleTitle(thread)?.let { "$it (${thread.threadId})" } ?: thread.threadId
+
+	/** Labels are the title, plus the room ID when another target displays the same label. */
+	private fun pickerLabels(targets: List<ConnectorThread>): List<String> {
+		val duplicates = targets.groupingBy { displayName(it) }.eachCount().filterValues { it > 1 }.keys
+		return targets.map {
+			val visible = visibleTitle(it)
+			val name = visible ?: it.threadId
+			if (name in duplicates && visible != null) "$visible (${it.threadId})" else name
+		}
+	}
+
 	fun showTargetPickerDialog(
 		context: Context,
 		targets: List<ConnectorThread>,
 		onTargetSelected: (ConnectorThread) -> Unit,
 		onCancel: (() -> Unit)? = null,
+		mayHaveMore: Boolean = false,
 	): AlertDialog {
 		var handled = false
 		val snapshot = targets.toList()
+		val labels = pickerLabels(snapshot)
 		var visibleTargets = snapshot
 		val search = EditText(context).apply {
 			setSingleLine()
@@ -44,12 +85,16 @@ internal object ConnectorForwardTargetPicker {
 			override fun isEnabled(position: Int) = visibleTargets.isNotEmpty()
 		}
 		fun updateResults(query: String) {
-			visibleTargets = snapshot.filter { it.title.contains(query, ignoreCase = true) }
+			val visible = snapshot.indices.filter {
+				labels[it].contains(query, ignoreCase = true) ||
+					snapshot[it].threadId.contains(query, ignoreCase = true)
+			}
+			visibleTargets = visible.map { snapshot[it] }
 			adapter.clear()
 			if (visibleTargets.isEmpty()) {
 				adapter.add(context.getString(R.string.connector_forward_filter_no_matches))
 			} else {
-				adapter.addAll(visibleTargets.map { it.title.ifEmpty { it.threadId } })
+				adapter.addAll(visible.map { labels[it] })
 			}
 		}
 		updateResults("")
@@ -75,6 +120,15 @@ internal object ConnectorForwardTargetPicker {
 					1f,
 				),
 			)
+			if (mayHaveMore) {
+				addView(
+					TextView(context).apply {
+						setText(R.string.connector_forward_limit_note)
+						importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+						setPadding(0, 16, 0, 0)
+					},
+				)
+			}
 		}
 		val dialog = AlertDialog.Builder(context, R.style.BriarDialogTheme)
 			.setTitle(R.string.connector_forward_target_title)
@@ -111,7 +165,7 @@ internal object ConnectorForwardTargetPicker {
 		onCancel: (() -> Unit)? = null,
 	): AlertDialog {
 		var handled = false
-		val targetName = target.title.ifEmpty { target.threadId }
+		val targetName = confirmName(target)
 		return AlertDialog.Builder(context, R.style.BriarDialogTheme)
 			.setTitle(R.string.connector_conversation_forward)
 			.setMessage(

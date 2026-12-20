@@ -1,6 +1,7 @@
 package org.briarproject.briar.matrix
 
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
@@ -14,9 +15,13 @@ import org.matrix.rustcomponents.sdk.FakeRoomSpec
 
 class MatrixTypingTest {
 	private val work = java.util.ArrayDeque<Runnable>()
+	private var rejectWork = false
 	private val client = ReflectiveMatrixHomeserverDiscoveryClient(
 		discoveryTimeoutMs = 1,
-		typingExecutor = Executor { work.add(it) },
+		typingExecutor = Executor {
+			if (rejectWork) throw RejectedExecutionException()
+			work.add(it)
+		},
 	)
 	private fun drain() {
 		while (work.isNotEmpty()) work.removeFirst().run()
@@ -29,6 +34,33 @@ class MatrixTypingTest {
 	@After fun reset() {
 		client.close()
 		FakeMatrixSdkState.reset()
+	}
+
+	@Test fun rejectedStartAllowsRetryOnSameSession() {
+		login()
+		val session = client.prepareTyping("!room:example.org")!!
+		rejectWork = true
+		session.send(true) { true }
+		drain()
+		assertTrue(FakeMatrixSdkState.typingCalls.isEmpty())
+
+		rejectWork = false
+		session.send(true) { true }
+		drain()
+		assertEquals(listOf(true), FakeMatrixSdkState.typingCalls)
+	}
+
+	@Test fun rejectedCompletionClosesRoomWithoutThrowingOnResume() {
+		login()
+		lateinit var completion: Continuation<Unit>
+		FakeMatrixSdkState.typingOperation = { suspendCoroutine { completion = it } }
+		client.prepareTyping("!room:example.org")!!.send(true) { true }
+		drain()
+		assertEquals(0, FakeMatrixSdkState.roomCloseCount)
+
+		rejectWork = true
+		completion.resume(Unit)
+		assertEquals(1, FakeMatrixSdkState.roomCloseCount)
 	}
 
 	@Test fun delayedNativeStartCannotOvertakeStopAndQueuedRenewalIsFenced() {

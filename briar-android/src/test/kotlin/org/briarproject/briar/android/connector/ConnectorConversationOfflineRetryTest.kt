@@ -10,6 +10,8 @@ import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import androidx.recyclerview.widget.LinearLayoutManager
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.contact.MATRIX_ROOM_ACTION_PREFIX
+import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
@@ -21,6 +23,7 @@ import org.briarproject.briar.api.connector.ConnectorTextSender
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -30,10 +33,12 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
@@ -274,6 +279,50 @@ class ConnectorConversationOfflineRetryTest {
 	}
 
 	@Test
+	fun rejectedRetryClearsLoadingAndAllowsAnotherRetry() {
+		val activity = createActivity()
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+
+		activity.retryRefresh()
+
+		assertEquals(0, fakeConnector.readCount)
+		val state = messageState(activity)
+		assertFalse(state.isLoading)
+		assertEquals(
+			activity.getString(
+				R.string.connector_conversation_load_failed,
+				fakeConnector.source.displayName,
+			),
+			state.emptyText,
+		)
+		val retry = activity.findViewById<TextView>(R.id.emptyAction)
+		assertEquals("Retry", retry.text.toString())
+
+		activity.ioExecutor = executor
+		fakeConnector.messages.add(createMessage("event", "Recovered", 1000L))
+		retry.performClick()
+		drainWork()
+
+		assertEquals(1, fakeConnector.readCount)
+		assertEquals("Recovered", messageState(activity).messages.single().text)
+	}
+
+	@Test
+	fun rejectedInitialNotificationLoadFallsBackToInbox() {
+		val activity = createActivity()
+		activity.intent.action = MATRIX_ROOM_ACTION_PREFIX + "room"
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+
+		loadInitial(activity)
+
+		assertEquals(0, fakeConnector.readCount)
+		assertTrue(activity.isFinishing)
+		val fallback = shadowOf(activity).nextStartedActivity
+		assertEquals(NavDrawerActivity::class.java.name, fallback.component?.className)
+	}
+
+	@Test
 	fun failedInitialLoadShowsEmptyStateAndRetryRecovers() {
 		fakeConnector.failLoads = true
 		val activity = createActivity()
@@ -346,7 +395,9 @@ class ConnectorConversationOfflineRetryTest {
 		assertEquals(initialSnackbar, activity.getLoadFailedSnackbar())
 
 		// Repeated automatic periodic refresh while still offline does not recreate snackbar
-		val automaticRefresh = ConnectorConversationActivity::class.java.getDeclaredField("automaticRefresh").apply {
+		val automaticRefresh = ConnectorConversationActivity::class.java.getDeclaredField(
+			"automaticRefresh",
+		).apply {
 			isAccessible = true
 		}.get(activity) as Runnable
 		automaticRefresh.run()

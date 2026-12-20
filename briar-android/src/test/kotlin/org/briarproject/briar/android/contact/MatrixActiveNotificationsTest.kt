@@ -31,6 +31,17 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class MatrixActiveNotificationsTest {
+	@Test fun nonMatrixRefreshDoesNotCheckSession() {
+		val notifier = MatrixActiveNotifications(RuntimeEnvironment.getApplication()) { it() }
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.TELEGRAM)
+		try {
+			notifier.update(connector, Any(), emptyList()) { error("Unexpected session check") }
+		} finally {
+			notifier.close()
+		}
+	}
+
 	private fun message(id: String, outgoing: Boolean = false) = ConnectorMessage(
 		ConnectorSources.MATRIX,
 		"room",
@@ -169,6 +180,68 @@ class MatrixActiveNotificationsTest {
 		}
 	}
 
+	@Test fun staleAndClosedRefreshesLeaveCurrentBaselineIntact() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = app.getSystemService(NotificationManager::class.java)
+		manager.createNotificationChannel(
+			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
+		)
+		var scheduled = 0
+		val notifier = MatrixActiveNotifications(app) {
+			scheduled++
+			it()
+		}
+		notifier.onActivityResumed(Robolectric.buildActivity(Activity::class.java).setup().get())
+		val connector = Mockito.mock(
+			ReadOnlyConnector::class.java,
+			Mockito.withSettings().extraInterfaces(ConnectorRoomNotifications::class.java),
+		)
+		val prefs = Mockito.mock(PreparedNotifications::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		Mockito.`when`((connector as ConnectorRoomNotifications).prepareRoomNotifications("room"))
+			.thenReturn(prefs)
+		Mockito.`when`(prefs.isCurrent()).thenReturn(true)
+		Mockito.`when`(prefs.readMuted()).thenReturn(false)
+		val room = ConnectorThread(
+			ConnectorSources.MATRIX,
+			"room",
+			"Room",
+			0,
+			"",
+			false,
+			ConnectorMessageType.TEXT,
+		)
+		val session1 = Any()
+		val session2 = Any()
+		Mockito.`when`(connector.getRecentMessageReadResult("room", 50))
+			.thenReturn(Success(listOf(message("baseline"))))
+		try {
+			notifier.update(connector, session2, listOf(room)) { true }
+			Mockito.clearInvocations(connector)
+			notifier.update(connector, session1, listOf(room)) { false }
+			Mockito.verify(connector, Mockito.never()).getRecentMessageReadResult("room", 50)
+
+			var current = true
+			Mockito.`when`(connector.getRecentMessageReadResult("room", 50)).thenAnswer {
+				current = false
+				Success(listOf(message("stale")))
+			}
+			notifier.update(connector, session1, listOf(room)) { current }
+			assertEquals(0, scheduled)
+			Mockito.`when`(connector.getRecentMessageReadResult("room", 50))
+				.thenReturn(Success(listOf(message("baseline"), message("incoming"))))
+			notifier.update(connector, session2, listOf(room)) { true }
+			assertEquals(1, manager.activeNotifications.size)
+			assertEquals(1, scheduled)
+		} finally {
+			notifier.close()
+		}
+		Mockito.clearInvocations(connector)
+		notifier.update(connector, session2, listOf(room)) { true }
+		Mockito.verify(connector, Mockito.never()).getRecentMessageReadResult("room", 50)
+		assertEquals(1, scheduled)
+	}
+
 	@Test fun sourceQualifiedNotificationIntentStructureAndNoContentExposure() {
 		val app = RuntimeEnvironment.getApplication()
 		val intent = createMatrixRoomNotificationIntent(app, "!room1:example.org", "Room One")
@@ -176,7 +249,10 @@ class MatrixActiveNotificationsTest {
 		assertEquals(ConnectorConversationActivity::class.java.name, intent.component?.className)
 		assertEquals("matrix-room:!room1:example.org", intent.action)
 		assertEquals(Intent.FLAG_ACTIVITY_CLEAR_TOP, intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP)
-		assertEquals(ConnectorSources.MATRIX_ID, intent.getStringExtra(ConnectorConversationActivity.SOURCE_ID))
+		assertEquals(
+			ConnectorSources.MATRIX_ID,
+			intent.getStringExtra(ConnectorConversationActivity.SOURCE_ID),
+		)
 		assertEquals("!room1:example.org", intent.getStringExtra(ConnectorConversationActivity.THREAD_ID))
 		assertEquals("Room One", intent.getStringExtra(ConnectorConversationActivity.THREAD_TITLE))
 

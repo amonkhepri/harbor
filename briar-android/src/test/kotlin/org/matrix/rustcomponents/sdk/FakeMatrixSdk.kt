@@ -2,6 +2,7 @@ package org.matrix.rustcomponents.sdk
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -324,6 +325,24 @@ class Timeline {
 	}
 
 	/** Mirrors the pinned AAR's suspend lookup (MX-058); unknown ids throw like the SDK. */
+	fun retryDecryption(sessionIds: List<String>) {
+		FakeMatrixSdkState.decryptionRetryCount++
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(
+					TimelineItem(
+						FakeTimelineEventSpec(
+							EventOrTransactionId.EventId("\$encrypted"),
+							"@bob:example.org",
+							sessionIds.single(),
+							1_000uL,
+						),
+					),
+				),
+			),
+		)
+	}
+
 	suspend fun getEventTimelineItemByEventId(eventId: String): EventTimelineItem =
 		FakeMatrixSdkState.eventItemsById[eventId]?.toEventTimelineItem()
 			?: throw ClientException.Generic("not found", "not found")
@@ -477,6 +496,7 @@ data class FakeTimelineEventSpec(
 	val isReply: Boolean = false,
 	val reactions: List<Reaction> = emptyList(),
 	val redacted: Boolean = false,
+	val decryptionSessionId: String? = null,
 	val editable: Boolean = own,
 	val readReceipts: Map<String, Receipt> = emptyMap(),
 	val senderProfile: ProfileDetails? = null,
@@ -485,6 +505,14 @@ data class FakeTimelineEventSpec(
 	fun toEventTimelineItem(): EventTimelineItem {
 		val content = if (redacted) {
 			TimelineItemContent.MsgLike(MsgLikeContent(MsgLikeKind.Redacted))
+		} else if (decryptionSessionId != null) {
+			TimelineItemContent.MsgLike(
+				MsgLikeContent(
+					MsgLikeKind.UnableToDecrypt(
+						EncryptedMessage.MegolmV1AesSha2(decryptionSessionId),
+					),
+				),
+			)
 		} else if (body == null) {
 			TimelineItemContent.Other
 		} else {
@@ -605,7 +633,15 @@ sealed class EmbeddedEventDetails {
 	}
 }
 
+sealed class EncryptedMessage {
+	class MegolmV1AesSha2(val sessionId: String) : EncryptedMessage()
+}
+
 sealed class MsgLikeKind {
+	class UnableToDecrypt(val msg: EncryptedMessage) : MsgLikeKind() {
+		override fun destroy() = Unit
+	}
+
 	abstract fun destroy()
 
 	object Redacted : MsgLikeKind() {
@@ -1206,6 +1242,11 @@ class ClientBuilder : AutoCloseable {
 		return suspendCoroutine { continuation ->
 			Thread {
 				if (FakeMatrixSdkState.asyncDelayMs > 0) Thread.sleep(FakeMatrixSdkState.asyncDelayMs)
+				if (FakeMatrixSdkState.buildRequiresDispatcher &&
+					continuation.context[ContinuationInterceptor] == null
+				) {
+					return@Thread
+				}
 				val asyncFailure = FakeMatrixSdkState.failureToThrow
 				if (asyncFailure != null && FakeMatrixSdkState.failAsynchronously) {
 					continuation.resumeWithException(asyncFailure)
@@ -1281,7 +1322,8 @@ class MalformedRoom(
 
 class SessionVerificationController(private val client: Client? = null) : AutoCloseable {
 	private var controllerDelegate: SessionVerificationControllerDelegate? = null
-	var isClosed = false
+	@Volatile var isClosed = false
+		private set
 
 	init {
 		FakeMatrixSdkState.activeVerificationControllers.add(this)
@@ -1291,10 +1333,12 @@ class SessionVerificationController(private val client: Client? = null) : AutoCl
 		FakeMatrixSdkState.activeVerificationControllers.firstOrNull { it !== this && !it.isClosed }
 
 	fun setDelegate(delegate: SessionVerificationControllerDelegate) {
+		if (isClosed) return
 		this.controllerDelegate = delegate
 	}
 
 	suspend fun requestDeviceVerification() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationRequestCalls++
 		if (FakeMatrixSdkState.failVerificationRequest) {
 			throw IllegalStateException("forced verification request failure")
@@ -1323,15 +1367,18 @@ class SessionVerificationController(private val client: Client? = null) : AutoCl
 	}
 
 	suspend fun acknowledgeVerificationRequest(senderId: String, flowId: String) {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationAcknowledgeCalls++
 	}
 
 	suspend fun acceptVerificationRequest() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationAcceptCalls++
 		peer()?.controllerDelegate?.didAcceptVerificationRequest()
 	}
 
 	suspend fun startSasVerification() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationStartSasCalls++
 		val peer = peer()
 		controllerDelegate?.didStartSasVerification()
@@ -1345,6 +1392,7 @@ class SessionVerificationController(private val client: Client? = null) : AutoCl
 	}
 
 	suspend fun approveVerification() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationApproveCalls++
 		val peer = peer()
 		if (peer != null) {
@@ -1361,6 +1409,7 @@ class SessionVerificationController(private val client: Client? = null) : AutoCl
 	}
 
 	suspend fun declineVerification() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationDeclineCalls++
 		FakeMatrixSdkState.verified = false
 		val peer = peer()
@@ -1369,6 +1418,7 @@ class SessionVerificationController(private val client: Client? = null) : AutoCl
 	}
 
 	suspend fun cancelVerification() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationCancelCalls++
 		FakeMatrixSdkState.verified = false
 		val peer = peer()
@@ -1462,6 +1512,7 @@ class SyncSettingsV2(val timeoutMs: ULong? = null, val fullState: Boolean = fals
 class SyncResponseV2
 
 object FakeMatrixSdkState {
+	var decryptionRetryCount = 0
 	val builds = mutableListOf<Thread>()
 	fun awaitBuilds() {
 		builds.forEach {
@@ -1477,6 +1528,9 @@ object FakeMatrixSdkState {
 	var failureToThrow: ClientBuildException? = null
 	var failAsynchronously = false
 	var suspendAsynchronously = false
+
+	/** Mirrors SDK 26.08.05: build() never completes unless its context has a dispatcher (MX-071a). */
+	var buildRequiresDispatcher = false
 	var asyncDelayMs = 0L
 	var buildCallCount = 0
 	var clientCloseCount = 0
@@ -1654,11 +1708,12 @@ object FakeMatrixSdkState {
 	var failVerificationRequest = false
 
 	fun reset() {
+		decryptionRetryCount = 0
 		awaitBuilds()
 		failVerificationRequest = false
 		customVerificationRequestSenderId = null
 		defaultVerificationEmojis = initialDefaultVerificationEmojis
-		activeVerificationControllers.clear()
+		activeVerificationControllers.toList().forEach { it.close() }
 		peerVerificationController = null
 		approvedControllers.clear()
 		verified = false
@@ -1707,6 +1762,7 @@ object FakeMatrixSdkState {
 		failureToThrow = null
 		failAsynchronously = false
 		suspendAsynchronously = false
+		buildRequiresDispatcher = false
 		asyncDelayMs = 0L
 		buildCallCount = 0
 		clientCloseCount = 0

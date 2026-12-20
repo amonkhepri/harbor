@@ -62,7 +62,15 @@ class ReflectiveTelegramTdlibMessageClient(
 				var fromMessageId = 0L
 				var requestCount = 0
 				while (messages.size < safeLimit && requestCount < MAX_TDLIB_HISTORY_REQUESTS) {
-					if (accessGate.isStopped) return@withReadyClient if (messages.isEmpty()) LoadFailed else Success(messages)
+					if (accessGate.isStopped) {
+						return@withReadyClient if (messages.isEmpty()) {
+							LoadFailed
+						} else {
+							Success(
+								messages,
+							)
+						}
+					}
 					val historyPage = sendAndAwait(
 						client,
 						createGetChatHistoryRequest(chatId, fromMessageId, safeLimit),
@@ -229,10 +237,10 @@ class ReflectiveTelegramTdlibMessageClient(
 			"MessagePhoto" -> ConnectorMessageType.PHOTO
 			else -> return null
 		}
-		val formattedText = if (type == ConnectorMessageType.TEXT) {
-			getObjectField(content, "text")
-		} else {
-			null
+		val formattedText = when (type) {
+			ConnectorMessageType.TEXT -> getObjectField(content, "text")
+			ConnectorMessageType.PHOTO -> getObjectField(content, "caption")
+			else -> null
 		}
 		val chatId = getLongField(message, "chatId")
 		val messageId = getLongField(message, "id")

@@ -11,6 +11,7 @@ import java.io.IOException
 internal fun sendConnectorFile(
 	send: ConnectorFileSender.PreparedFileSend,
 	mimeType: String,
+	retain: (ByteArray, String, ConnectorFileSender.PreparedFileSend) -> Unit = { _, _, _ -> },
 	openStream: () -> InputStream?,
 ): Boolean {
 	if (!mimeType.matches(Regex("[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+"))) return false
@@ -26,6 +27,7 @@ internal fun sendConnectorFile(
 			}
 			output.toByteArray()
 		} ?: return false
+		if (bytes.isNotEmpty()) retain(bytes, mimeType, send)
 		// A neutral name avoids collecting provider display names or leaking path components.
 		bytes.isNotEmpty() && send.send(bytes, "document", mimeType)
 	} catch (e: IOException) {
@@ -40,8 +42,47 @@ internal class ConnectorFileUploadState : ViewModel() {
 	enum class Status { IDLE, PICKING, SENDING, SENT, FAILED }
 	val status = MutableLiveData(Status.IDLE)
 	private var prepared: ConnectorFileSender.PreparedFileSend? = null
+	internal data class Payload(
+		val bytes: ByteArray,
+		val mime: String,
+		val send: ConnectorFileSender.PreparedFileSend,
+	)
+
+	@Volatile private var payload: Payload? = null
+	private var cleared = false
+
+	@Synchronized
+	fun retain(bytes: ByteArray, mime: String, send: ConnectorFileSender.PreparedFileSend) {
+		if (!cleared) payload = Payload(bytes, mime, send)
+	}
+
+	fun retained(): Payload? = payload
+
+	@Synchronized fun discard(expected: Payload? = payload) {
+		if (payload === expected) {
+			payload = null
+			if (status.value == Status.FAILED) status.value = Status.IDLE
+		}
+	}
+
+	fun retry(): Payload? {
+		if (status.value != Status.FAILED) return null
+		val retry = payload ?: return null
+		status.value = Status.SENDING
+		return retry
+	}
+
+	public override fun onCleared() {
+		synchronized(this) {
+			cleared = true
+			payload = null
+			prepared = null
+		}
+		super.onCleared()
+	}
 
 	fun pick(send: ConnectorFileSender.PreparedFileSend) {
+		discard()
 		prepared = send
 		status.value = Status.PICKING
 	}
@@ -61,10 +102,11 @@ internal class ConnectorFileUploadState : ViewModel() {
 	}
 
 	fun complete(sent: Boolean) {
+		if (sent) discard()
 		status.value = if (sent) Status.SENT else Status.FAILED
 	}
 
 	fun acknowledge() {
-		status.value = Status.IDLE
+		if (status.value != Status.FAILED || payload == null) status.value = Status.IDLE
 	}
 }

@@ -1,6 +1,7 @@
 package org.briarproject.briar.android.connector
 
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorSources
 
 // MX-030: tracks matches by stable id, not list index, so a refresh/redaction can't select a stale row.
 internal data class ConnectorConversationSearchState(
@@ -53,10 +54,16 @@ internal data class ConnectorConversationSearchState(
 				.filter { it.text.contains(query, ignoreCase = true) }
 				.map { it.stableId }
 
-		private fun ConnectorConversationMessageItem.isSearchableText(): Boolean =
-			type == ConnectorMessageType.TEXT &&
-				localEchoStatus != ConnectorLocalEchoStatus.PENDING &&
-				localEchoStatus != ConnectorLocalEchoStatus.FAILED
+		private fun ConnectorConversationMessageItem.isSearchableText(): Boolean = (
+			type == ConnectorMessageType.TEXT ||
+				(
+					type == ConnectorMessageType.PHOTO &&
+						connectorSource == ConnectorSources.TELEGRAM &&
+						text.isNotBlank()
+					)
+			) &&
+			localEchoStatus != ConnectorLocalEchoStatus.PENDING &&
+			localEchoStatus != ConnectorLocalEchoStatus.FAILED
 	}
 }
 

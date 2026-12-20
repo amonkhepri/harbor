@@ -222,6 +222,34 @@ class ConnectorInboxThreadViewHolderTest {
 	}
 
 	@Test
+	fun photoPreviewsShowOnlyTelegramCaptionsAndRecyclingUpdatesText() {
+		val holder = createHolder()
+		val preview = holder.itemView.findViewById<TextView>(R.id.connectorThreadPreview)
+		val photo = FakeConnectorInboxThreadItem(
+			connectorSource = ConnectorSources.TELEGRAM,
+			previewType = ConnectorMessageType.PHOTO,
+			previewText = "A caption",
+		)
+		for (outgoing in listOf(false, true)) {
+			fun assertPreview(item: FakeConnectorInboxThreadItem, expected: String) {
+				holder.bind(item.copy(isLastMessageOutgoing = outgoing)) { _, _ -> }
+				val label = if (outgoing) {
+					holder.itemView.context.getString(R.string.connector_thread_preview_outgoing, expected)
+				} else {
+					expected
+				}
+				assertEquals(label, preview.text.toString())
+			}
+			assertPreview(photo, "Photo • A caption")
+			assertPreview(photo.copy(previewText = ""), "Photo")
+			assertPreview(photo.copy(previewText = "   "), "Photo")
+			assertPreview(photo.copy(connectorSource = ConnectorSources.MATRIX), "Photo")
+			assertPreview(photo.copy(previewType = ConnectorMessageType.TEXT), "A caption")
+			assertPreview(photo, "Photo • A caption")
+		}
+	}
+
+	@Test
 	fun audioPreviewAndRecycledRowsRenderTheirOwnLabels() {
 		val holder = createHolder()
 		val preview = holder.itemView.findViewById<TextView>(R.id.connectorThreadPreview)

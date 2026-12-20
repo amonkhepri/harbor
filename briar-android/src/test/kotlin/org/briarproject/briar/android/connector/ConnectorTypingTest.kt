@@ -7,6 +7,7 @@ import org.briarproject.briar.api.connector.ConnectorTypingSender
 import org.briarproject.briar.matrix.DisabledMatrixConnector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,6 +15,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -30,16 +32,34 @@ class ConnectorTypingTest {
 			if (!typing || wanted()) calls.add(typing)
 		}
 	}
-	private val controller = ConnectorTypingController(
-		{ session },
-		{ eligible },
-		{ time },
-		{ task, delay ->
-			scheduled = task
-			deadline = time + delay
-		},
-		{ scheduled = null },
-	)
+	private val controller = newController { session }
+
+	private fun newController(prepare: () -> ConnectorTypingSender.PreparedTyping?) =
+		ConnectorTypingController(
+			prepare,
+			{ eligible },
+			{ time },
+			{ task, delay ->
+				scheduled = task
+				deadline = time + delay
+			},
+			{ scheduled = null },
+		)
+
+	private fun activeSession(target: ConnectorTypingController): Any? =
+		ConnectorTypingController::class.java.getDeclaredField("session").run {
+			isAccessible = true
+			get(target)
+		}
+
+	private fun throwingSession(shouldThrow: (Boolean) -> Boolean) =
+		object : ConnectorTypingSender.PreparedTyping {
+			override fun isCurrent() = true
+			override fun send(typing: Boolean, wanted: () -> Boolean) {
+				calls.add(typing)
+				if (shouldThrow(typing)) throw RejectedExecutionException("executor shut down")
+			}
+		}
 	private fun advance(to: Long) {
 		while (scheduled != null && deadline <= to) {
 			time = deadline
@@ -112,5 +132,76 @@ class ConnectorTypingTest {
 		assertEquals("", v1.text.toString())
 		assertEquals("", v2.text.toString())
 		assertEquals("", v3.text.toString())
+	}
+
+	@Test fun sendTrueFailureOnInitialEditCancelsTicksAndAllowsFreshSession() {
+		var prepares = 0
+		val failing = throwingSession { it }
+		val testController = newController { if (++prepares == 1) failing else session }
+
+		testController.edited(true)
+		assertEquals(1, prepares)
+		assertEquals(listOf(true), calls)
+		assertNull(scheduled)
+		assertNull(activeSession(testController))
+
+		testController.stop()
+		assertEquals(listOf(true), calls)
+
+		testController.edited(true)
+		assertEquals(2, prepares)
+		assertEquals(listOf(true, true), calls)
+		assertNotNull(scheduled)
+	}
+
+	@Test fun sendTrueFailureOnRenewalTickCancelsTicksAndAllowsFreshSession() {
+		var prepares = 0
+		var starts = 0
+		val failing = throwingSession { it && ++starts == 2 }
+		val testController = newController { if (++prepares == 1) failing else session }
+
+		testController.edited(true)
+		assertEquals(1, prepares)
+		assertEquals(listOf(true), calls)
+		assertNotNull(scheduled)
+
+		advance(ConnectorTypingController.RENEW_MS)
+		assertEquals(listOf(true, true), calls)
+		assertNull(scheduled)
+		assertNull(activeSession(testController))
+
+		advance(ConnectorTypingController.IDLE_MS)
+		assertEquals(listOf(true, true), calls)
+
+		testController.edited(true)
+		assertEquals(2, prepares)
+		assertEquals(listOf(true, true, true), calls)
+		assertNotNull(scheduled)
+	}
+
+	@Test fun sendFalseFailureOnStopClearsSessionAndScheduledTick() {
+		var prepares = 0
+		var stopAttempts = 0
+		val failing = throwingSession { !it && ++stopAttempts > 0 }
+		val testController = newController { if (++prepares == 1) failing else session }
+
+		testController.edited(true)
+		assertEquals(1, prepares)
+		assertEquals(listOf(true), calls)
+		assertNotNull(scheduled)
+
+		testController.stop()
+		assertEquals(1, stopAttempts)
+		assertEquals(listOf(true, false), calls)
+		assertNull(scheduled)
+		assertNull(activeSession(testController))
+
+		testController.stop()
+		assertEquals(1, stopAttempts)
+
+		testController.edited(true)
+		assertEquals(2, prepares)
+		assertEquals(listOf(true, false, true), calls)
+		assertNotNull(scheduled)
 	}
 }

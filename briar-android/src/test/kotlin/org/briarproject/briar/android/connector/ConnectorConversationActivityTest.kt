@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -146,5 +147,40 @@ class ConnectorConversationActivityTest {
 			assertEquals("sentinel", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
 			assertNull(ShadowToast.getLatestToast())
 		}
+	}
+
+	private fun zipFile(name: String, vararg entries: String): java.io.File {
+		val f = java.io.File.createTempFile("test", name)
+		f.deleteOnExit()
+		java.util.zip.ZipOutputStream(f.outputStream()).use { z ->
+			for (e in entries) {
+				z.putNextEntry(java.util.zip.ZipEntry(e))
+				z.write(1)
+				z.closeEntry()
+			}
+		}
+		return f
+	}
+
+	@Test
+	fun corruptZipIsTreatedAsExecutable() {
+		val f = java.io.File.createTempFile("test", ".zip")
+		f.deleteOnExit()
+		f.writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4, 5, 6))
+		assertTrue(ConnectorConversationActivity.isExecutable(f, "application/zip", "zip"))
+	}
+
+	@Test
+	fun validPlainZipIsNotExecutableButApkLikeZipIs() {
+		assertFalse(
+			ConnectorConversationActivity.isExecutable(
+				zipFile(".zip", "a.txt"), "application/zip", "zip"
+			)
+		)
+		assertTrue(
+			ConnectorConversationActivity.isExecutable(
+				zipFile(".zip", "classes.dex"), "application/zip", "zip"
+			)
+		)
 	}
 }

@@ -73,6 +73,56 @@ class ContactListViewModelTest {
 	fun resetSdk() = FakeMatrixSdkState.reset()
 
 	@Test
+	fun `rejected invitation actions report failure and permit retry`() {
+		var rejecting = true
+		val io = Executor { task ->
+			if (rejecting) throw java.util.concurrent.RejectedExecutionException()
+			task.run()
+		}
+		val vm = createViewModel(ioExecutor = io, androidExecutor = immediateUi())
+		val accept = mock(
+			org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter.PreparedAccept::class.java,
+		)
+		val decline = mock(
+			org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner.PreparedDecline::class.java,
+		)
+		`when`(accept.isCurrent()).thenReturn(true)
+		`when`(accept.accept()).thenReturn(true)
+		`when`(decline.isCurrent()).thenReturn(true)
+		`when`(decline.decline()).thenReturn(true)
+		val results = mutableListOf<Boolean>()
+		vm.acceptInvitation(accept) { results.add(it) }
+		vm.declineInvitation(decline) { results.add(it) }
+		assertEquals(listOf(false, false), results)
+		rejecting = false
+		vm.acceptInvitation(accept) { results.add(it) }
+		vm.declineInvitation(decline) { results.add(it) }
+		assertEquals(listOf(false, false, true, true), results)
+	}
+
+	@Test
+	fun `rejected inbox load preserves threads and permits retry`() {
+		val connector = connector(ConnectorSources.TELEGRAM, connectorThread())
+		var rejecting = false
+		val io = Executor { task ->
+			if (rejecting) throw java.util.concurrent.RejectedExecutionException()
+			task.run()
+		}
+		val vm = createViewModel(connector, ioExecutor = io, androidExecutor = immediateUi())
+		vm.loadConnectorThreads()
+		val previous = vm.connectorThreadItems.value
+		rejecting = true
+		vm.loadConnectorThreads()
+		assertEquals(LOAD_FAILED, vm.connectorAvailabilityStates.value?.get(ConnectorSources.TELEGRAM))
+		assertEquals(previous, vm.connectorThreadItems.value)
+		`when`(connector.getRecentThreads(20)).thenReturn(listOf(connectorThread(threadId = "8")))
+		rejecting = false
+		vm.loadConnectorThreads()
+		assertEquals(NONE, vm.connectorAvailabilityStates.value?.get(ConnectorSources.TELEGRAM))
+		assertEquals("telegram:8", vm.connectorThreadItems.value?.single()?.stableId)
+	}
+
+	@Test
 	fun `acceptance during inbox load queues a fresh snapshot after that load`() {
 		val connector = connector(ConnectorSources.MATRIX, connectorThread(ConnectorSources.MATRIX))
 		val io = QueuedIoExecutor()

@@ -14,6 +14,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
+import androidx.core.os.ConfigurationCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.DiffUtil.ItemCallback
@@ -26,6 +27,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorSources
+import java.util.Locale
 
 internal class ConnectorConversationAdapter(
 	private val onDeleteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
@@ -41,6 +43,7 @@ internal class ConnectorConversationAdapter(
 	var onCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onForwardClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onSaveCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+	var onDecryptClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
 
 	override fun getItemViewType(position: Int): Int = when (getItem(position)) {
@@ -87,6 +90,24 @@ internal class ConnectorConversationAdapter(
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.bind(row.item)
+				val retry = holder.itemView.findViewById<View>(R.id.connectorDecryptRetry)
+				retry.visibility = if (row.item.type == ConnectorMessageType.UNDECRYPTABLE &&
+					!row.item.decryptionSessionId.isNullOrBlank() &&
+					onDecryptClicked != null
+				) {
+					View.VISIBLE
+				} else {
+					View.GONE
+				}
+				retry.setOnClickListener(
+					if (retry.visibility == View.VISIBLE) {
+						View.OnClickListener {
+							onDecryptClicked?.invoke(row.item)
+						}
+					} else {
+						null
+					},
+				)
 			}
 			is ConnectorConversationRow.DaySeparator ->
 				(holder as DaySeparatorViewHolder).bind(row.dayStartMillis)
@@ -96,7 +117,10 @@ internal class ConnectorConversationAdapter(
 	}
 
 	override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
-		(holder as? MessageViewHolder)?.recycle()
+		(holder as? MessageViewHolder)?.let {
+			it.itemView.findViewById<View>(R.id.connectorDecryptRetry).setOnClickListener(null)
+			it.recycle()
+		}
 		super.onViewRecycled(holder)
 	}
 
@@ -282,8 +306,17 @@ internal class ConnectorConversationAdapter(
 				""
 			}
 			val messageText = when (item.type) {
-				ConnectorMessageType.PHOTO -> text.resources.getString(R.string.connector_message_photo)
+				ConnectorMessageType.PHOTO -> {
+					val label = text.resources.getString(R.string.connector_message_photo)
+					if (item.connectorSource == ConnectorSources.TELEGRAM && item.text.isNotBlank()) {
+						text.resources.getString(R.string.connector_file_details, label, item.text)
+					} else {
+						label
+					}
+				}
 				ConnectorMessageType.FILE -> safeFileName
+				ConnectorMessageType.UNDECRYPTABLE ->
+					text.resources.getString(R.string.connector_message_undecryptable)
 				ConnectorMessageType.DELETED ->
 					text.resources.getString(R.string.connector_message_deleted)
 				else -> if (item.isEmote) {
@@ -388,9 +421,16 @@ internal class ConnectorConversationAdapter(
 					duration,
 					baseDetails.takeIf { it.isNotEmpty() },
 				)
-					.joinToString(" • ")
+					.reduceOrNull { acc, part ->
+						text.resources.getString(R.string.connector_file_details, acc, part)
+					}
+					.orEmpty()
 				val details = if (downloadStatus != null) {
-					if (mediaDetails.isNotEmpty()) "$mediaDetails • $downloadStatus" else downloadStatus
+					if (mediaDetails.isNotEmpty()) {
+						text.resources.getString(R.string.connector_file_details, mediaDetails, downloadStatus)
+					} else {
+						downloadStatus
+					}
 				} else {
 					mediaDetails
 				}
@@ -400,12 +440,18 @@ internal class ConnectorConversationAdapter(
 					ConnectorFileMetadataFormatter.formatFileAccessibility(
 						text.resources,
 						if (isVideo) {
-							"${text.resources.getString(R.string.connector_message_video)}: $decoratedText"
+							text.resources.getString(
+								R.string.connector_file_accessibility_named,
+								text.resources.getString(R.string.connector_message_video),
+								decoratedText,
+							)
 						} else {
 							decoratedText
 						},
 						mimeType,
-						listOfNotNull(formattedSize, duration).joinToString(", ").ifEmpty { null },
+						listOfNotNull(formattedSize, duration).reduceOrNull { acc, part ->
+							text.resources.getString(R.string.connector_file_accessibility, acc, part)
+						},
 						allReactions,
 						downloadStatus,
 					)
@@ -439,7 +485,7 @@ internal class ConnectorConversationAdapter(
 				fileDetails.text = ""
 				fileDetails.visibility = View.GONE
 				val photoText = if (item.type == ConnectorMessageType.PHOTO && downloadStatus != null) {
-					"$decoratedText • $downloadStatus"
+					text.resources.getString(R.string.connector_file_details, decoratedText, downloadStatus)
 				} else {
 					decoratedText
 				}
@@ -502,7 +548,8 @@ internal class ConnectorConversationAdapter(
 			date.text = if (item.dateMillis > 0) formatDate(date.context, item.dateMillis) else ""
 			if (item.connectorSource == ConnectorSources.MATRIX && item.dateMillis > 0) {
 				date.setOnClickListener {
-					val locale = date.resources.configuration.locale
+					val locale =
+						ConfigurationCompat.getLocales(date.resources.configuration)[0] ?: Locale.getDefault()
 					Toast.makeText(
 						date.context,
 						ConnectorTimestampFormatter.format(item.dateMillis, locale),
@@ -681,6 +728,7 @@ internal class ConnectorConversationAdapter(
 				i1.isOutgoing == i2.isOutgoing &&
 				i1.text == i2.text &&
 				i1.type == i2.type &&
+				i1.decryptionSessionId == i2.decryptionSessionId &&
 				i1.isEdited == i2.isEdited &&
 				i1.isReply == i2.isReply &&
 				i1.replyReference == i2.replyReference &&

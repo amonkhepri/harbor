@@ -193,6 +193,9 @@
 	<string name="connector_forward_target_title">Forward to…</string>
 	<string name="connector_forward_confirm_message">Forward this message to %1$s?</string>
 	<string name="connector_forward_no_targets">No other Matrix rooms available</string>
+	<string name="connector_forward_no_targets_may_have_more">No other Matrix rooms found among the rooms checked. More rooms may exist.</string>
+	<string name="connector_forward_limit_note">Only some rooms were checked, so more destinations may exist.</string>
+	<string name="connector_forward_load_failed">Could not load Matrix rooms. Try again.</string>
 	<string name="connector_conversation_react">React</string>
 	<string name="connector_conversation_reaction_failed">Reaction could not be added</string>
 	<string name="connector_conversation_reaction_remove_failed">Reaction could not be removed</string>
@@ -1057,6 +1060,7 @@
 
     <string name="connector_conversation_attach_file">Send file (up to 10 MiB)</string>
     <string name="connector_file_sent">File sent</string>
+    <string name="connector_file_retry">Retry</string>
     <string name="connector_file_failed">Could not send file. Choose a non-empty file up to 10 MiB and try again.</string>
 	<string name="connector_mark_unread">Mark unread and return to inbox</string>
 	<string name="connector_mark_unread_failed">Could not mark unread. Please try again.</string>
@@ -1067,6 +1071,7 @@
 	<string name="connector_leave_room_action">Leave</string>
 	<string name="connector_thread_marked_unread">Marked unread</string>
 	<string name="connector_file_details">%1$s • %2$s</string>
+	<string name="connector_file_accessibility_named">%1$s: %2$s</string>
 	<string name="connector_file_accessibility">%1$s, %2$s</string>
 	<string name="connector_file_accessibility_with_details">%1$s, %2$s, %3$s</string>
 	<string name="connector_file_downloading">Downloading…</string>
@@ -1090,4 +1095,8 @@
 	</plurals>
     <string name="matrix_rate_limited">Homeserver rate limit reached. Please wait before retrying.</string>
 	<string name="connector_share_room_link">Share room link</string>
+	<string name="connector_message_undecryptable">Unable to decrypt this message. Encryption keys are unavailable.</string>
+	<string name="connector_decrypt_retry">Retry decryption</string>
+	<string name="connector_decrypt_requested">Decryption retry requested. The message will update if keys are available.</string>
+	<string name="connector_decrypt_unavailable">Decryption retry is unavailable. Try reopening the conversation.</string>
 </resources>

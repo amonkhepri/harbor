@@ -151,6 +151,39 @@ class MatrixRoomConnectorObserverTest {
 	}
 
 	@Test
+	fun roomObservationRunsOneSyncServiceAndStopsItWhenBackgrounded() {
+		val client = ReflectiveMatrixHomeserverDiscoveryClient(discoveryTimeoutMs = 1_000L)
+		client.login("https://matrix.example.org", "alice", "swordfish")
+		FakeMatrixSdkState.roomsToReturn = listOf(
+			FakeRoomSpec("!room:example.org", membership = Membership.JOINED),
+		)
+
+		// Foreground: observing starts exactly one sync.
+		val first = client.observeRoom("!room:example.org") {}
+		assertNotNull(first)
+		assertEquals(1, FakeMatrixSdkState.syncServiceStartCalls)
+
+		// A second concurrent subscription shares the same sync service.
+		val second = client.observeRoom("!room:example.org") {}
+		assertNotNull(second)
+		assertEquals(1, FakeMatrixSdkState.syncServiceStartCalls)
+
+		// Background: sync stops only after the last subscription is cancelled, once.
+		first!!.cancel()
+		first.cancel()
+		assertEquals(0, FakeMatrixSdkState.syncServiceStopCalls)
+		second!!.cancel()
+		assertEquals(1, FakeMatrixSdkState.syncServiceStopCalls)
+
+		// Foreground return starts one new sync.
+		val resumed = client.observeRoom("!room:example.org") {}
+		assertNotNull(resumed)
+		assertEquals(2, FakeMatrixSdkState.syncServiceStartCalls)
+		resumed!!.cancel()
+		assertEquals(2, FakeMatrixSdkState.syncServiceStopCalls)
+	}
+
+	@Test
 	fun reflectiveClientStopsCallbacksOnLogout() {
 		val client = ReflectiveMatrixHomeserverDiscoveryClient(discoveryTimeoutMs = 1_000L)
 		client.login("https://matrix.example.org", "alice", "swordfish")

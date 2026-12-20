@@ -1,6 +1,7 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Application
+import android.content.ContentProvider
 import android.net.Uri
 import android.view.LayoutInflater
 import android.widget.Button
@@ -10,6 +11,7 @@ import android.widget.ImageButton
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.FAILED
@@ -31,7 +33,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito
 import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -59,12 +64,13 @@ class ConnectorLocalEchoTest {
 		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
 		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
 			ConnectorMessageReadResult.Success(emptyList())
+		var imageSendCount = 0
 		override fun sendImage(
 			threadId: String,
 			imageBytes: ByteArray,
 			fileName: String,
 			mimeType: String,
-		) = true
+		) = true.also { imageSendCount++ }
 		override fun prepareFileSend(threadId: String) =
 			ConnectorFileSender.PreparedFileSend { _, _, _ -> true }
 	}
@@ -359,6 +365,58 @@ class ConnectorLocalEchoTest {
 		assertNull(getField(activity, "pendingImageEchoId"))
 		val server = pending.copy(connectorMessageId = "server", localEchoStatus = null)
 		assertEquals(listOf(server), messageState(activity).reconcile(listOf(server)).messages)
+	}
+
+	@Test fun rejectedImageSendFailsPhotoEchoAndAllowsRetry() {
+		val connector = MediaConnector()
+		val work = mutableListOf<Runnable>()
+		val activity = buildActivityForMediaSend(connector, work)
+		val upload = ConnectorImageUploadState()
+		setField(activity, "imageSender", connector)
+		setField(activity, "imageUpload", upload)
+		val uri = Uri.parse("content://picker/image/3")
+		val provider = Mockito.mock(ContentProvider::class.java)
+		Mockito.`when`(provider.getType(uri)).thenReturn("image/png")
+		ShadowContentResolver.registerProviderInternal("picker", provider)
+		shadowOf(activity.contentResolver).registerInputStream(uri, byteArrayOf(1).inputStream())
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+
+		invokeUriMethod(activity, "onImageChosen", uri)
+
+		assertEquals(0, connector.imageSendCount)
+		assertEquals(ConnectorImageUploadState.Status.FAILED, upload.status.value)
+		assertEquals(uri.toString(), upload.pendingImage)
+
+		// The fixture skips onCreate. Deliver the retained result to its completion handlers.
+		val completed = activity.javaClass.getDeclaredMethod(
+			"onSendCompleted",
+			Boolean::class.javaPrimitiveType,
+			Boolean::class.javaPrimitiveType,
+		).apply { isAccessible = true }
+		upload.status.observeForever { status ->
+			val sent = when (status) {
+				ConnectorImageUploadState.Status.FAILED -> false
+				ConnectorImageUploadState.Status.SENT -> true
+				else -> return@observeForever
+			}
+			invokeCompleteEcho(activity, "completeImageEcho", sent)
+			completed.invoke(activity, sent, false)
+			upload.acknowledge()
+		}
+		assertEquals(false, getField(activity, "sendInFlight"))
+		assertTrue((getField(activity, "composeText") as EditText).isEnabled)
+		assertNull(getField(activity, "pendingImageEchoId"))
+		assertEquals(ConnectorMessageType.PHOTO, messageState(activity).messages.single().type)
+		assertEquals(FAILED, echoStatus(activity))
+
+		activity.ioExecutor = executor
+		invokeUriMethod(activity, "onImageChosen", Uri.parse(upload.pendingImage!!))
+		work.removeAt(0).run()
+
+		assertEquals(1, connector.imageSendCount)
+		assertNull(upload.pendingImage)
+		assertEquals(SENT, messageState(activity).messages.last().localEchoStatus)
 	}
 
 	@Test fun imageSendFailureMarksPendingRowFailedAndKeepsRecoverableSelection() {
@@ -665,6 +723,57 @@ class ConnectorLocalEchoTest {
 			.getDeclaredMethod("onReplyClicked", ConnectorConversationMessageItem::class.java)
 			.apply { isAccessible = true }
 			.invoke(activity, item)
+	}
+
+	@Test fun rejectedSendRestoresComposeAndPreservesReplyForNextSend() {
+		val work = mutableListOf<Runnable>()
+		val connector = FakeReplyConnector()
+		val (activity, _) = buildActivityForReply(connector, work)
+		selectReply(activity, server.copy(isOutgoing = false, connectorMessageId = "parent"))
+		val compose = getField(activity, "composeText") as EditText
+		compose.setText("answer")
+		val send = ConnectorConversationActivity::class.java.getDeclaredMethod("onSendClicked")
+		send.isAccessible = true
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+
+		send.invoke(activity)
+
+		assertTrue(connector.sentTexts.isEmpty())
+		assertTrue(connector.sentReplies.isEmpty())
+		assertEquals(FAILED, echoStatus(activity))
+		assertEquals(false, getField(activity, "sendInFlight"))
+		assertTrue(compose.isEnabled)
+		assertEquals("answer", compose.text.toString())
+
+		activity.ioExecutor = executor
+		send.invoke(activity)
+		work.removeAt(0).run()
+		assertEquals(listOf("parent" to "answer"), connector.sentReplies)
+		assertEquals(SENT, messageState(activity).messages.last().localEchoStatus)
+	}
+
+	@Test fun rejectedRetryReleasesEchoForAnotherAttempt() {
+		val work = mutableListOf<Runnable>()
+		val connector = FakeReplyConnector(sendResult = false)
+		val (activity, _) = buildActivityForReply(connector, work)
+		val failed = sendFailingText(activity, work)
+		connector.sendResult = true
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+
+		activity.onRetrySendClicked(failed)
+
+		assertEquals(listOf("retry"), connector.sentTexts)
+		assertTrue(connector.sentReplies.isEmpty())
+		assertEquals(FAILED, echoStatus(activity))
+		assertTrue((getField(activity, "inFlightRetryIds") as Set<*>).isEmpty())
+
+		activity.ioExecutor = executor
+		activity.onRetrySendClicked(failed)
+		work.removeAt(0).run()
+		assertEquals(listOf("retry", "retry"), connector.sentTexts)
+		assertEquals(SENT, echoStatus(activity))
 	}
 
 	@Test fun selectedReplySendsReplyRelationAndClearsAfterSuccess() {

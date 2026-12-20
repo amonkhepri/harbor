@@ -172,6 +172,8 @@ internal class ConnectorConversationRetryOwner {
 class ConnectorConversationActivity : BriarActivity() {
 
 	companion object {
+		internal val READ_MARKER_LOG: java.util.logging.Logger =
+			java.util.logging.Logger.getLogger(ConnectorConversationActivity::class.java.name)
 		const val SOURCE_ID = "connector.SOURCE_ID"
 		const val THREAD_ID = "connector.THREAD_ID"
 		const val THREAD_TITLE = "connector.THREAD_TITLE"
@@ -248,7 +250,8 @@ class ConnectorConversationActivity : BriarActivity() {
 					false
 				}
 			} catch (ignored: Exception) {
-				false
+				// An archive that cannot be inspected fails closed, like the oversized-entry case.
+				true
 			}
 		}
 
@@ -580,6 +583,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var typingObserverSubscription: ConnectorTypingObserver.TypingSubscription? = null
 	private var typingGeneration: Any? = null
 	private var automaticRefreshRunning = false
+	private var refreshOnForegroundReturn = false
 	private val automaticRefresh = Runnable {
 		if (!automaticRefreshRunning && !messageState.isLoading) loadMessages(showLoading = false)
 	}
@@ -617,6 +621,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
 		imageUpload.restore(state?.getString(STATE_PENDING_IMAGE))
 		connector = connectorRegistry.connectors.firstOrNull { it.source.id == sourceId }
+		configureDecryptionRetry()
 		textSender = connector as? ConnectorTextSender
 		replySender = (connector as? ConnectorReplySender)?.takeIf { textSender != null }
 		if (replySender != null) adapter.onReplyClicked = ::onReplyClicked
@@ -744,6 +749,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		fileButton = findViewById(R.id.connectorConversationFileButton)
 		fileButton.setOnClickListener {
 			if (!canSendFile() || sendInFlight) return@setOnClickListener
+			fileUpload.discard()
 			val prepared = fileSender?.prepareFileSend(threadId)
 			if (prepared == null) {
 				fileUpload.complete(false)
@@ -765,15 +771,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				status == ConnectorFileUploadState.Status.FAILED
 			) {
 				completeFileEcho(status == ConnectorFileUploadState.Status.SENT)
-				BriarSnackbarBuilder().make(
-					list,
-					if (status == ConnectorFileUploadState.Status.SENT) {
-						R.string.connector_file_sent
-					} else {
-						R.string.connector_file_failed
-					},
-					Snackbar.LENGTH_LONG,
-				).show()
+				showFileResult(status == ConnectorFileUploadState.Status.SENT)
 				if (status == ConnectorFileUploadState.Status.SENT) loadMessages(showLoading = false)
 				fileUpload.acknowledge()
 			}
@@ -802,12 +800,59 @@ class ConnectorConversationActivity : BriarActivity() {
 		loadMessages(isInitialOpen = true)
 	}
 
+	private var decryptionRetryGeneration = 0
+
+	private fun configureDecryptionRetry() {
+		val generation = ++decryptionRetryGeneration
+		val retry = connector as? org.briarproject.briar.api.connector.ConnectorDecryptionRetry
+		adapter.onDecryptClicked = if (retry == null) {
+			null
+		} else {
+			{ item ->
+				val sessionId = item.decryptionSessionId
+				val requestedThread = threadId
+				if (sessionId != null && item.connectorThreadId == requestedThread) {
+					fun showResult(accepted: Boolean) {
+						if (!isFinishing &&
+							!isDestroyed &&
+							threadId == requestedThread &&
+							generation == decryptionRetryGeneration &&
+							connector === retry
+						) {
+							Toast.makeText(
+								this,
+								if (accepted) {
+									R.string.connector_decrypt_requested
+								} else {
+									R.string.connector_decrypt_unavailable
+								},
+								Toast.LENGTH_SHORT,
+							).show()
+						}
+					}
+
+					try {
+						ioExecutor.execute {
+							val accepted = retry.retryDecryption(requestedThread, sessionId)
+							runOnUiThread { showResult(accepted) }
+						}
+					} catch (_: RuntimeException) {
+						showResult(false)
+					}
+				}
+			}
+		}
+	}
+
 	override fun onNewIntent(newIntent: Intent) {
 		super.onNewIntent(newIntent)
-		intent = newIntent
 		val newThreadId = newIntent.getStringExtra(THREAD_ID) ?: ""
 		val newSourceId = newIntent.getStringExtra(SOURCE_ID)
-		if (newSourceId != connector?.source?.id || newThreadId != threadId) {
+		val switching = newSourceId != connector?.source?.id || newThreadId != threadId
+		if (switching) saveDraft()
+		intent = newIntent
+		if (switching) {
+			fileUpload.discard()
 			setReplyTarget(null)
 			stopRoomObserver()
 			stopTypingObserver()
@@ -830,6 +875,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			threadId = newThreadId
 			roomAlias = null
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
+			restoreDraft(null)
+			configureDecryptionRetry()
 			textSender = connector as? ConnectorTextSender
 			replySender = (connector as? ConnectorReplySender)?.takeIf { textSender != null }
 			adapter.onReplyClicked = if (replySender != null) ::onReplyClicked else null
@@ -912,6 +959,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onStop() {
 		observersStarted = false
+		markBackgrounded()
 		stopRoomObserver()
 		stopTypingObserver()
 		list.stopPeriodicUpdate()
@@ -919,12 +967,26 @@ class ConnectorConversationActivity : BriarActivity() {
 		super.onStop()
 	}
 
+	internal fun markBackgrounded() {
+		refreshOnForegroundReturn = true
+	}
+
+	internal fun consumeForegroundReturn(): Boolean =
+		refreshOnForegroundReturn.also { refreshOnForegroundReturn = false }
+
 	override fun onResume() {
 		super.onResume()
 		composerResumed = true
+		reloadOnResume()
+	}
+
+	internal fun reloadOnResume() {
+		val returningFromBackground = consumeForegroundReturn()
 		if (connector?.isSessionExpired() == false &&
-			messageState.visibleStatusText != null
+			(returningFromBackground || messageState.visibleStatusText != null)
 		) {
+			// The room observer swallows its initial diff, so history that arrived while
+			// stopped is only picked up by an explicit reload on foreground return.
 			loadMessages(showLoading = false)
 		}
 	}
@@ -939,11 +1001,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun restoreDraft(state: Bundle?) {
 		if (state == null && ::composeText.isInitialized) {
 			val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
-			val draft = ConnectorDraftStore.getDraft(sourceId, threadId)
-			if (!draft.isNullOrEmpty()) {
-				composeText.setText(draft)
-				composeText.setSelection(composeText.length())
-			}
+			// Read before replacing the text, since the watcher saves even an empty edit.
+			val draft = ConnectorDraftStore.getDraft(sourceId, threadId).orEmpty()
+			composeText.setText(draft)
+			composeText.setSelection(composeText.length())
 		}
 	}
 
@@ -1092,23 +1153,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			retryButton?.visibility = View.GONE
 			retryButton?.isEnabled = false
 			dialog.setMessage(getString(R.string.connector_room_members_loading))
-			ioExecutor.execute {
-				if (cancelled.get() || activeMembersDialog !== dialog || requestId.get() != req) {
-					return@execute
-				}
-				if (!prepared.isCurrent()) {
-					runOnUiThread {
-						if (!cancelled.get() && !isFinishing && !isDestroyed && dialog.isShowing) {
-							dialog.dismiss()
-						}
-					}
-					return@execute
-				}
-				val page = try {
-					prepared.loadMembers(ROOM_MEMBERS_PAGE_SIZE)
-				} catch (_: RuntimeException) {
-					null
-				}
+			fun complete(page: ConnectorRoomMembers.MemberPage?) {
 				runOnUiThread {
 					if (cancelled.get() ||
 						isFinishing ||
@@ -1132,6 +1177,30 @@ class ConnectorConversationActivity : BriarActivity() {
 						retryButton?.isEnabled = false
 					}
 				}
+			}
+			val task = Runnable {
+				if (cancelled.get() || activeMembersDialog !== dialog || requestId.get() != req) {
+					return@Runnable
+				}
+				if (!prepared.isCurrent()) {
+					runOnUiThread {
+						if (!cancelled.get() && !isFinishing && !isDestroyed && dialog.isShowing) {
+							dialog.dismiss()
+						}
+					}
+					return@Runnable
+				}
+				val page = try {
+					prepared.loadMembers(ROOM_MEMBERS_PAGE_SIZE)
+				} catch (_: RuntimeException) {
+					null
+				}
+				complete(page)
+			}
+			try {
+				ioExecutor.execute(task)
+			} catch (_: RuntimeException) {
+				complete(null)
 			}
 		}
 		dialog.show()
@@ -1167,49 +1236,54 @@ class ConnectorConversationActivity : BriarActivity() {
 			connector === owner &&
 			threadId == room &&
 			prepared.isCurrent()
+		fun finish(result: Boolean?) {
+			if (!current()) return
+			if (result != null) confirmed = result
+			dialog.setMessage(
+				getString(
+					when (confirmed) {
+						true -> R.string.connector_room_muted
+						false -> R.string.connector_room_unmuted
+						null -> R.string.connector_room_notifications_failed
+					},
+				),
+			)
+			val button = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+			button.setText(
+				when (confirmed) {
+					true -> R.string.connector_room_unmute
+					false -> R.string.connector_room_mute
+					null -> R.string.connector_conversation_refresh
+				},
+			)
+			button.isEnabled = true
+			if (result == null) {
+				android.widget.Toast.makeText(
+					this,
+					R.string.connector_room_notifications_failed,
+					android.widget.Toast.LENGTH_LONG,
+				).show()
+			}
+		}
 		fun load(update: Boolean?) {
 			dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = false
-			ioExecutor.execute {
-				val result = try {
-					if (!prepared.isCurrent()) {
+			try {
+				ioExecutor.execute {
+					val result = try {
+						if (!prepared.isCurrent()) {
+							null
+						} else if (update == null) {
+							prepared.readMuted()
+						} else {
+							prepared.setMuted(update)
+						}
+					} catch (_: RuntimeException) {
 						null
-					} else if (update == null) {
-						prepared.readMuted()
-					} else {
-						prepared.setMuted(update)
 					}
-				} catch (_: RuntimeException) {
-					null
+					runOnUiThread { finish(result) }
 				}
-				runOnUiThread {
-					if (!current()) return@runOnUiThread
-					if (result != null) confirmed = result
-					dialog.setMessage(
-						getString(
-							when (confirmed) {
-								true -> R.string.connector_room_muted
-								false -> R.string.connector_room_unmuted
-								null -> R.string.connector_room_notifications_failed
-							},
-						),
-					)
-					val button = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
-					button.setText(
-						when (confirmed) {
-							true -> R.string.connector_room_unmute
-							false -> R.string.connector_room_mute
-							null -> R.string.connector_conversation_refresh
-						},
-					)
-					button.isEnabled = true
-					if (result == null) {
-						android.widget.Toast.makeText(
-							this,
-							R.string.connector_room_notifications_failed,
-							android.widget.Toast.LENGTH_LONG,
-						).show()
-					}
-				}
+			} catch (_: RuntimeException) {
+				finish(null)
 			}
 		}
 		dialog.show()
@@ -1286,17 +1360,17 @@ class ConnectorConversationActivity : BriarActivity() {
 				),
 			)
 		}
-		ioExecutor.execute {
+		val load = Runnable {
 			if (!loadOwner.owns(loadGeneration)) {
 				roomUpdateCoalescer?.onRefreshCompleted()
 				retryCoalescer.onRefreshCompleted()
-				return@execute
+				return@Runnable
 			}
 			try {
 				if (!activeConnector.isEnabled() || !activeConnector.isAuthorized()) {
 					if (isInitialOpen && isNotificationIntent(intent)) {
 						runOnUiThread { fallbackToInbox() }
-						return@execute
+						return@Runnable
 					}
 					val availability = if (!activeConnector.isEnabled()) {
 						DISABLED
@@ -1310,12 +1384,12 @@ class ConnectorConversationActivity : BriarActivity() {
 						ConnectorConversationMessageListState(),
 						availability,
 					)
-					return@execute
+					return@Runnable
 				}
 				if (!loadOwner.owns(loadGeneration)) {
 					roomUpdateCoalescer?.onRefreshCompleted()
 					retryCoalescer.onRefreshCompleted()
-					return@execute
+					return@Runnable
 				}
 				val result = activeConnector.getRecentMessageReadResult(
 					threadId,
@@ -1335,6 +1409,7 @@ class ConnectorConversationActivity : BriarActivity() {
 						val isEncrypted = try {
 							activeConnector.getThreadEncryption(threadId)
 						} catch (e: RuntimeException) {
+							READ_MARKER_LOG.warning("Loading a connector room encryption state failed")
 							null
 						}
 						val memberCount = try {
@@ -1355,7 +1430,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					ConnectorMessageReadResult.SessionExpired -> {
 						if (isInitialOpen && isNotificationIntent(intent)) {
 							runOnUiThread { fallbackToInbox() }
-							return@execute
+							return@Runnable
 						}
 						showMessages(
 							loadGeneration,
@@ -1366,7 +1441,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					ConnectorMessageReadResult.LoadFailed -> {
 						if (isInitialOpen && isNotificationIntent(intent)) {
 							runOnUiThread { fallbackToInbox() }
-							return@execute
+							return@Runnable
 						}
 						showMessages(
 							loadGeneration,
@@ -1378,13 +1453,22 @@ class ConnectorConversationActivity : BriarActivity() {
 			} catch (e: RuntimeException) {
 				if (isInitialOpen && isNotificationIntent(intent)) {
 					runOnUiThread { fallbackToInbox() }
-					return@execute
+					return@Runnable
 				}
 				showMessages(
 					loadGeneration,
 					ConnectorConversationMessageListState(),
 					LOAD_FAILED,
 				)
+			}
+		}
+		try {
+			ioExecutor.execute(load)
+		} catch (_: RuntimeException) {
+			if (isInitialOpen && isNotificationIntent(intent)) {
+				fallbackToInbox()
+			} else {
+				showMessages(loadGeneration, ConnectorConversationMessageListState(), LOAD_FAILED)
 			}
 		}
 	}
@@ -1419,10 +1503,14 @@ class ConnectorConversationActivity : BriarActivity() {
 		val marker = readMarker ?: return
 		synchronized(readStateLock) {
 			if (unreadPending || !loadOwner.owns(loadGeneration)) return
-			try {
+			// A failure leaves the room unread; the next open/refresh calls this again, so no
+			// retry loop is needed. The message is deliberately content-free.
+			val marked = try {
 				marker.markThreadRead(threadId)
 			} catch (e: RuntimeException) {
+				false
 			}
+			if (!marked) READ_MARKER_LOG.warning("Marking a connector conversation read failed")
 		}
 	}
 
@@ -1469,34 +1557,39 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (!leavePending && current()) {
 			leavePending = true
 			invalidateOptionsMenu()
-			ioExecutor.execute {
-				if (!current()) return@execute
-				val success = try {
-					prepared?.leave() == true
-				} catch (e: RuntimeException) {
-					false
+			fun complete(success: Boolean) {
+				if (!current()) return
+				leavePending = false
+				invalidateOptionsMenu()
+				if (success) {
+					ConnectorDraftStore.clearDraft(
+						intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id,
+						room,
+					)
+					// finish() triggers onPause(), whose saveDraft() would otherwise
+					// resurrect the just-cleared draft from the still-populated field.
+					if (::composeText.isInitialized) composeText.setText("")
+					// ContactListFragment.onStart reloads the unified inbox on return.
+					finish()
+				} else {
+					BriarSnackbarBuilder()
+						.setAction(R.string.connector_leave_room_retry) { confirmLeaveRoom() }
+						.make(list, R.string.connector_leave_room_failed, Snackbar.LENGTH_LONG)
+						.show()
 				}
-				runOnUiThread {
-					if (!current()) return@runOnUiThread
-					leavePending = false
-					invalidateOptionsMenu()
-					if (success) {
-						ConnectorDraftStore.clearDraft(
-							intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id,
-							room,
-						)
-						// finish() triggers onPause(), whose saveDraft() would otherwise
-						// resurrect the just-cleared draft from the still-populated field.
-						if (::composeText.isInitialized) composeText.setText("")
-						// ContactListFragment.onStart reloads the unified inbox on return.
-						finish()
-					} else {
-						BriarSnackbarBuilder()
-							.setAction(R.string.connector_leave_room_retry) { confirmLeaveRoom() }
-							.make(list, R.string.connector_leave_room_failed, Snackbar.LENGTH_LONG)
-							.show()
+			}
+			try {
+				ioExecutor.execute {
+					if (!current()) return@execute
+					val success = try {
+						prepared?.leave() == true
+					} catch (e: RuntimeException) {
+						false
 					}
+					runOnUiThread { complete(success) }
 				}
+			} catch (_: RuntimeException) {
+				complete(false)
 			}
 		}
 	}
@@ -1514,42 +1607,48 @@ class ConnectorConversationActivity : BriarActivity() {
 		val generation = unreadOwner.begin()
 		unreadPending = true
 		invalidateOptionsMenu()
-		ioExecutor.execute {
-			// Only background work takes this lock: finish an active read before setting unread.
-			val success = synchronized(readStateLock) {
-				if (!unreadOwner.owns(generation) ||
-					threadId != room ||
-					!activeConnector.isAuthorized()
-				) {
-					return@execute
-				}
-				try {
-					prepared?.markUnread() == true
-				} catch (e: RuntimeException) {
-					false
-				}
+		fun complete(success: Boolean) {
+			if (!unreadOwner.owns(generation) ||
+				threadId != room ||
+				isFinishing ||
+				isDestroyed ||
+				!activeConnector.isAuthorized() ||
+				prepared?.isCurrent() == false
+			) {
+				return
 			}
-			runOnUiThread {
-				if (!unreadOwner.owns(generation) ||
-					threadId != room ||
-					isFinishing ||
-					!activeConnector.isAuthorized() ||
-					prepared?.isCurrent() == false
-				) {
-					return@runOnUiThread
-				}
-				if (success) {
-					finish()
-				} else {
-					unreadPending = false
-					invalidateOptionsMenu()
-					BriarSnackbarBuilder().make(
-						list,
-						R.string.connector_mark_unread_failed,
-						Snackbar.LENGTH_LONG,
-					).show()
-				}
+			if (success) {
+				finish()
+			} else {
+				unreadPending = false
+				invalidateOptionsMenu()
+				BriarSnackbarBuilder().make(
+					list,
+					R.string.connector_mark_unread_failed,
+					Snackbar.LENGTH_LONG,
+				).show()
 			}
+		}
+		try {
+			ioExecutor.execute {
+				// Only background work takes this lock: finish an active read before setting unread.
+				val success = synchronized(readStateLock) {
+					if (!unreadOwner.owns(generation) ||
+						threadId != room ||
+						!activeConnector.isAuthorized()
+					) {
+						return@execute
+					}
+					try {
+						prepared?.markUnread() == true
+					} catch (e: RuntimeException) {
+						false
+					}
+				}
+				runOnUiThread { complete(success) }
+			}
+		} catch (_: RuntimeException) {
+			complete(false)
 		}
 	}
 
@@ -1672,15 +1771,24 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 		}
 		synchronized(this) { roomUpdateCoalescer = coalescer }
-		ioExecutor.execute {
-			val sub = observer.observeRoom(room) {
-				coalescer.onUpdate()
+		try {
+			ioExecutor.execute {
+				val sub = observer.observeRoom(room) {
+					coalescer.onUpdate()
+				}
+				synchronized(this) {
+					if (roomUpdateCoalescer === coalescer) {
+						roomObserverSubscription = sub
+					} else {
+						sub?.cancel()
+					}
+				}
 			}
+		} catch (_: RuntimeException) {
 			synchronized(this) {
 				if (roomUpdateCoalescer === coalescer) {
-					roomObserverSubscription = sub
-				} else {
-					sub?.cancel()
+					coalescer.cancel()
+					roomUpdateCoalescer = null
 				}
 			}
 		}
@@ -1706,19 +1814,27 @@ class ConnectorConversationActivity : BriarActivity() {
 		synchronized(this) {
 			typingGeneration = generation
 		}
-		ioExecutor.execute {
-			val sub = observer.observeTyping(room) { isTyping ->
-				runOnUiThread {
-					if (!isFinishing && !isDestroyed) {
-						updateTypingIndicator(generation, isTyping)
+		try {
+			ioExecutor.execute {
+				val sub = observer.observeTyping(room) { isTyping ->
+					runOnUiThread {
+						if (!isFinishing && !isDestroyed) {
+							updateTypingIndicator(generation, isTyping)
+						}
+					}
+				}
+				synchronized(this) {
+					if (typingGeneration === generation && threadId == room) {
+						typingObserverSubscription = sub
+					} else {
+						sub?.cancel()
 					}
 				}
 			}
+		} catch (_: RuntimeException) {
 			synchronized(this) {
-				if (typingGeneration === generation && threadId == room) {
-					typingObserverSubscription = sub
-				} else {
-					sub?.cancel()
+				if (typingGeneration === generation) {
+					typingGeneration = null
 				}
 			}
 		}
@@ -1838,7 +1954,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val generation = ++olderGeneration
 		val room = threadId
 		updateFindUi()
-		ioExecutor.execute {
+		val loadOlder = Runnable {
 			val result = try {
 				loader.loadOlderMessages(room, anchor.connectorMessageId, MESSAGE_LIMIT)
 			} catch (e: RuntimeException) {
@@ -1870,6 +1986,14 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 				updateFindUi()
 			}
+		}
+		try {
+			ioExecutor.execute(loadOlder)
+		} catch (_: RuntimeException) {
+			if (generation != olderGeneration || isFinishing || isDestroyed) return
+			olderLoading = false
+			showOlderFeedback(R.string.connector_search_older_failed)
+			updateFindUi()
 		}
 	}
 
@@ -1952,15 +2076,24 @@ class ConnectorConversationActivity : BriarActivity() {
 		)
 		val echoId = messageState.localEchoes.last().item.stableId
 		val activeThreadId = threadId
-		ioExecutor.execute {
-			val sent = sendTextOrReply(sender, activeThreadId, replyToId, text)
-			runOnUiThread {
-				if (isFinishing || isDestroyed) return@runOnUiThread
-				submitMessageState(messageState.completeSend(echoId, sent))
-				// A failed send keeps the composed text, so it also keeps the selected reply.
-				if (sent && replyTarget == target) setReplyTarget(null)
-				onSendCompleted(sent, clearComposeText = true)
+		try {
+			ioExecutor.execute {
+				val sent = sendTextOrReply(sender, activeThreadId, replyToId, text)
+				runOnUiThread {
+					if (isFinishing || isDestroyed) return@runOnUiThread
+					submitMessageState(messageState.completeSend(echoId, sent))
+					// A failed send keeps the composed text, so it also keeps the selected reply.
+					if (sent && replyTarget == target) setReplyTarget(null)
+					onSendCompleted(sent, clearComposeText = true)
+				}
 			}
+		} catch (_: RuntimeException) {
+			if (isFinishing || isDestroyed) {
+				sendInFlight = false
+				return
+			}
+			submitMessageState(messageState.completeSend(echoId, false))
+			onSendCompleted(false, clearComposeText = true)
 		}
 	}
 
@@ -2030,7 +2163,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			ioExecutor.execute {
 				val sent = try {
 					val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-					sendConnectorFile(prepared, mime) { contentResolver.openInputStream(uri) }
+					sendConnectorFile(prepared, mime, fileUpload::retain) { contentResolver.openInputStream(uri) }
 				} catch (e: RuntimeException) {
 					false
 				}
@@ -2068,15 +2201,19 @@ class ConnectorConversationActivity : BriarActivity() {
 		)
 		pendingImageEchoId = messageState.localEchoes.last().item.stableId
 		val activeThreadId = threadId
-		ioExecutor.execute {
-			val sent = try {
-				sendPickedImage(sender, activeThreadId, uri)
-			} catch (e: IOException) {
-				false
-			} catch (e: RuntimeException) {
-				false
+		try {
+			ioExecutor.execute {
+				val sent = try {
+					sendPickedImage(sender, activeThreadId, uri)
+				} catch (e: IOException) {
+					false
+				} catch (e: RuntimeException) {
+					false
+				}
+				runOnUiThread { imageUpload.complete(sent) }
 			}
-			runOnUiThread { imageUpload.complete(sent) }
+		} catch (_: RuntimeException) {
+			imageUpload.complete(false)
 		}
 	}
 
@@ -2099,6 +2236,84 @@ class ConnectorConversationActivity : BriarActivity() {
 		val id = pendingFileEchoId ?: return
 		pendingFileEchoId = null
 		submitMessageState(messageState.completeSend(id, sent))
+	}
+
+	internal fun showFileResult(sent: Boolean): Snackbar? {
+		if (isFinishing || isDestroyed) return null
+		if (sent) {
+			return BriarSnackbarBuilder()
+				.make(list, R.string.connector_file_sent, Snackbar.LENGTH_LONG)
+				.also { it.show() }
+		}
+		val expired = connector?.isSessionExpired() == true
+		val payload = if (::fileUpload.isInitialized) fileUpload.retained() else null
+		if (expired) {
+			if (::fileUpload.isInitialized) fileUpload.discard()
+			loadMessages(showLoading = false)
+		}
+		var retrySelected = false
+		val builder = BriarSnackbarBuilder()
+		if (expired) {
+			builder.setAction(R.string.connector_reconnect) { launchReconnect() }
+		} else if (payload != null) {
+			builder.setAction(R.string.connector_file_retry) {
+				retrySelected = true
+				retryFile()
+			}
+		}
+		return builder.make(
+			list,
+			if (expired) {
+				getString(R.string.connector_conversation_session_expired, sourceName)
+			} else {
+				getString(R.string.connector_file_failed)
+			},
+			Snackbar.LENGTH_LONG,
+		).also { snackbar ->
+			if (!expired && payload != null) {
+				snackbar.addCallback(object : Snackbar.Callback() {
+					override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
+						if (!retrySelected && event != DISMISS_EVENT_ACTION && !isChangingConfigurations) {
+							fileUpload.discard(payload)
+						}
+					}
+				})
+			}
+			snackbar.show()
+		}
+	}
+
+	private fun retryFile() {
+		if (sendInFlight) {
+			fileUpload.discard()
+			return
+		}
+		if (connector?.isSessionExpired() == true) {
+			fileUpload.discard()
+			fileUpload.complete(false)
+			return
+		}
+		if (!canSendFile()) {
+			fileUpload.discard()
+			return
+		}
+		val payload = fileUpload.retry() ?: return
+		submitMessageState(
+			messageState.beginMediaSend(connector!!.source, threadId, ConnectorMessageType.FILE),
+		)
+		pendingFileEchoId = messageState.localEchoes.last().item.stableId
+		try {
+			ioExecutor.execute {
+				val sent = try {
+					payload.send.send(payload.bytes, "document", payload.mime)
+				} catch (e: RuntimeException) {
+					false
+				}
+				runOnUiThread { fileUpload.complete(sent) }
+			}
+		} catch (e: RuntimeException) {
+			fileUpload.complete(false)
+		}
 	}
 
 	private fun onSendCompleted(sent: Boolean, clearComposeText: Boolean) {
@@ -2181,30 +2396,55 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (isFinishing || isDestroyed) return
 
 		val sourceRoomId = threadId
-		ioExecutor.execute {
+		fun showFailure() {
+			if (isFinishing || isDestroyed || !::list.isInitialized) return
+			BriarSnackbarBuilder()
+				.setAction(R.string.connector_conversation_retry_refresh) {
+					onForwardMessageClicked(item)
+				}
+				.make(
+					list,
+					R.string.connector_forward_load_failed,
+					Snackbar.LENGTH_LONG,
+				).show()
+		}
+
+		val lookup = Runnable {
 			val candidateThreads = try {
 				activeConnector.getRecentThreads(ConnectorForwardTargetPicker.ROOM_LIMIT)
 			} catch (e: RuntimeException) {
-				emptyList()
+				null
 			}
-			val targets = ConnectorForwardTargetPicker.filterTargets(
-				candidateThreads,
-				sourceRoomId,
-			)
+			val mayHaveMore = candidateThreads?.let {
+				ConnectorForwardTargetPicker.mayHaveMore(it)
+			} ?: false
+			val targets = candidateThreads?.let {
+				ConnectorForwardTargetPicker.filterTargets(it, sourceRoomId)
+			}
 			runOnUiThread {
 				if (isFinishing || isDestroyed || threadId != sourceRoomId) return@runOnUiThread
+				if (targets == null) return@runOnUiThread showFailure()
 				if (targets.isEmpty()) {
 					if (::list.isInitialized) {
 						BriarSnackbarBuilder().make(
 							list,
-							R.string.connector_forward_no_targets,
+							if (mayHaveMore) {
+								R.string.connector_forward_no_targets_may_have_more
+							} else {
+								R.string.connector_forward_no_targets
+							},
 							Snackbar.LENGTH_LONG,
 						).show()
 					}
 					return@runOnUiThread
 				}
-				showForwardTargetPicker(item, sender, targets)
+				showForwardTargetPicker(item, sender, targets, mayHaveMore)
 			}
+		}
+		try {
+			ioExecutor.execute(lookup)
+		} catch (_: RuntimeException) {
+			showFailure()
 		}
 	}
 
@@ -2212,6 +2452,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		item: ConnectorConversationMessageItem,
 		sender: ConnectorTextSender,
 		targets: List<ConnectorThread>,
+		mayHaveMore: Boolean = false,
 	) {
 		activeForwardDialog?.dismiss()
 		activeForwardDialog = ConnectorForwardTargetPicker.showTargetPickerDialog(
@@ -2220,6 +2461,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			onTargetSelected = { target ->
 				showForwardConfirm(item, sender, target)
 			},
+			mayHaveMore = mayHaveMore,
 		)
 	}
 
@@ -2243,22 +2485,27 @@ class ConnectorConversationActivity : BriarActivity() {
 		sender: ConnectorTextSender,
 		targetThreadId: String,
 	) {
-		ioExecutor.execute {
+		fun showFailure() {
+			if (isFinishing || isDestroyed || !::list.isInitialized) return
+			forwardFailedSnackbar = BriarSnackbarBuilder().make(
+				list,
+				R.string.connector_conversation_send_failed,
+				Snackbar.LENGTH_LONG,
+			).apply { show() }
+		}
+
+		val send = Runnable {
 			val sent = try {
 				sender.sendText(targetThreadId, text)
 			} catch (e: RuntimeException) {
 				false
 			}
-			runOnUiThread {
-				if (isFinishing || isDestroyed) return@runOnUiThread
-				if (!sent && ::list.isInitialized) {
-					forwardFailedSnackbar = BriarSnackbarBuilder().make(
-						list,
-						R.string.connector_conversation_send_failed,
-						Snackbar.LENGTH_LONG,
-					).apply { show() }
-				}
-			}
+			if (!sent) runOnUiThread { showFailure() }
+		}
+		try {
+			ioExecutor.execute(send)
+		} catch (_: RuntimeException) {
+			showFailure()
 		}
 	}
 
@@ -2304,31 +2551,32 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (!isRemove && sender == null) return
 		val flightKey = "$targetThreadId:$connectorMessageId:$reaction"
 		if (!inFlightReactions.add(flightKey)) return
-		ioExecutor.execute {
-			val success = try {
-				if (isRemove) {
-					remover?.removeReaction(targetThreadId, connectorMessageId, reaction) ?: false
-				} else {
-					sender?.sendReaction(targetThreadId, connectorMessageId, reaction) ?: false
-				}
-			} finally {
-				inFlightReactions.remove(flightKey)
+		fun showFailure() {
+			if (isFinishing || isDestroyed || !::list.isInitialized) return
+			val errorRes = if (isRemove) {
+				R.string.connector_conversation_reaction_remove_failed
+			} else {
+				R.string.connector_conversation_reaction_failed
 			}
-			runOnUiThread {
-				if (isFinishing || isDestroyed) return@runOnUiThread
-				if (!success) {
-					val errorRes = if (isRemove) {
-						R.string.connector_conversation_reaction_remove_failed
+			Snackbar.make(list, errorRes, Snackbar.LENGTH_LONG).show()
+		}
+
+		try {
+			ioExecutor.execute {
+				val success = try {
+					if (isRemove) {
+						remover?.removeReaction(targetThreadId, connectorMessageId, reaction) ?: false
 					} else {
-						R.string.connector_conversation_reaction_failed
+						sender?.sendReaction(targetThreadId, connectorMessageId, reaction) ?: false
 					}
-					Snackbar.make(
-						list,
-						errorRes,
-						Snackbar.LENGTH_LONG,
-					).show()
+				} finally {
+					inFlightReactions.remove(flightKey)
 				}
+				if (!success) runOnUiThread { showFailure() }
 			}
+		} catch (_: RuntimeException) {
+			inFlightReactions.remove(flightKey)
+			showFailure()
 		}
 	}
 
@@ -2343,21 +2591,27 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun confirmEditMessage(targetThreadId: String, connectorMessageId: String, text: String) {
 		val editor = connector as? ConnectorMessageEditor ?: return
 		if (text.isBlank()) return
-		ioExecutor.execute {
-			val success = editor.editTextMessage(targetThreadId, connectorMessageId, text)
-			runOnUiThread {
-				if (isFinishing || isDestroyed) return@runOnUiThread
-				if (!success) {
-					Snackbar.make(list, R.string.connector_conversation_edit_failed, Snackbar.LENGTH_LONG).show()
-					return@runOnUiThread
+		try {
+			ioExecutor.execute {
+				val success = editor.editTextMessage(targetThreadId, connectorMessageId, text)
+				runOnUiThread {
+					if (isFinishing || isDestroyed) return@runOnUiThread
+					if (!success) {
+						Snackbar.make(list, R.string.connector_conversation_edit_failed, Snackbar.LENGTH_LONG).show()
+						return@runOnUiThread
+					}
+					olderRows = markMessageEdited(
+						messageState.copy(messages = olderRows),
+						targetThreadId,
+						connectorMessageId,
+						text,
+					).messages
+					submitMessageState(markMessageEdited(messageState, targetThreadId, connectorMessageId, text))
 				}
-				olderRows = markMessageEdited(
-					messageState.copy(messages = olderRows),
-					targetThreadId,
-					connectorMessageId,
-					text,
-				).messages
-				submitMessageState(markMessageEdited(messageState, targetThreadId, connectorMessageId, text))
+			}
+		} catch (_: RuntimeException) {
+			if (!isFinishing && !isDestroyed && ::list.isInitialized) {
+				Snackbar.make(list, R.string.connector_conversation_edit_failed, Snackbar.LENGTH_LONG).show()
 			}
 		}
 	}
@@ -2373,20 +2627,30 @@ class ConnectorConversationActivity : BriarActivity() {
 		targetThreadId: String,
 		connectorMessageId: String,
 	) {
-		ioExecutor.execute {
-			val success = deleter.deleteMessage(targetThreadId, connectorMessageId)
-			runOnUiThread {
-				if (isFinishing || isDestroyed) return@runOnUiThread
-				if (!success) {
-					Snackbar.make(list, R.string.connector_conversation_delete_failed, Snackbar.LENGTH_LONG).show()
-					return@runOnUiThread
+		try {
+			ioExecutor.execute {
+				val success = deleter.deleteMessage(targetThreadId, connectorMessageId)
+				runOnUiThread {
+					if (isFinishing || isDestroyed) return@runOnUiThread
+					if (!success) {
+						Snackbar.make(
+							list,
+							R.string.connector_conversation_delete_failed,
+							Snackbar.LENGTH_LONG,
+						).show()
+						return@runOnUiThread
+					}
+					val item = messageState.messages.firstOrNull {
+						it.connectorThreadId == targetThreadId && it.connectorMessageId == connectorMessageId
+					} ?: return@runOnUiThread
+					clearMessageDownload(item.stableId)
+					olderRows = markMessageDeleted(messageState.copy(messages = olderRows), item).messages
+					submitMessageState(markMessageDeleted(messageState, item))
 				}
-				val item = messageState.messages.firstOrNull {
-					it.connectorThreadId == targetThreadId && it.connectorMessageId == connectorMessageId
-				} ?: return@runOnUiThread
-				clearMessageDownload(item.stableId)
-				olderRows = markMessageDeleted(messageState.copy(messages = olderRows), item).messages
-				submitMessageState(markMessageDeleted(messageState, item))
+			}
+		} catch (_: RuntimeException) {
+			if (!isFinishing && !isDestroyed && ::list.isInitialized) {
+				Snackbar.make(list, R.string.connector_conversation_delete_failed, Snackbar.LENGTH_LONG).show()
 			}
 		}
 	}
@@ -2418,29 +2682,33 @@ class ConnectorConversationActivity : BriarActivity() {
 			.firstOrNull { it.item.stableId == echoId }
 			?.replyToMessageId
 		submitMessageState(messageState.retrySend(echoId))
-		ioExecutor.execute {
-			val authorized = try {
-				activeConnector.isAuthorized()
-			} catch (e: RuntimeException) {
-				false
+
+		fun finishRetry(sent: Boolean) {
+			inFlightRetryIds.remove(echoId)
+			val ownsRetry = retryOwner.owns(echoId, generation)
+			retryOwner.clear(echoId)
+			if (!ownsRetry || isFinishing || isDestroyed) return
+			submitMessageState(messageState.completeSend(echoId, sent))
+			if (sent) {
+				loadMessages(showLoading = false)
+			} else if (::list.isInitialized) {
+				val res = R.string.connector_conversation_send_failed
+				BriarSnackbarBuilder().make(list, res, Snackbar.LENGTH_LONG).show()
 			}
-			val sent = authorized && sendTextOrReply(sender, activeThreadId, replyToId, item.text)
-			runOnUiThread {
-				inFlightRetryIds.remove(echoId)
-				val dead = !retryOwner.owns(echoId, generation) || isFinishing || isDestroyed
-				if (dead) {
-					retryOwner.clear(echoId)
-					return@runOnUiThread
+		}
+
+		try {
+			ioExecutor.execute {
+				val authorized = try {
+					activeConnector.isAuthorized()
+				} catch (e: RuntimeException) {
+					false
 				}
-				retryOwner.clear(echoId)
-				submitMessageState(messageState.completeSend(echoId, sent))
-				if (sent) {
-					loadMessages(showLoading = false)
-				} else {
-					val res = R.string.connector_conversation_send_failed
-					BriarSnackbarBuilder().make(list, res, Snackbar.LENGTH_LONG).show()
-				}
+				val sent = authorized && sendTextOrReply(sender, activeThreadId, replyToId, item.text)
+				runOnUiThread { finishRetry(sent) }
 			}
+		} catch (_: RuntimeException) {
+			finishRetry(false)
 		}
 	}
 
@@ -2510,7 +2778,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		downloadDirs[echoId] = downloadSubdir
 		activeProcessDownloadDirs.add(downloadSubdir)
 
-		ioExecutor.execute {
+		val download = Runnable {
 			val result = activeDownloader.downloadFile(
 				threadId = item.connectorThreadId,
 				messageId = item.connectorMessageId,
@@ -2526,7 +2794,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				downloadSubdir.deleteRecursively()
 				ownedDownloadDirs.remove(downloadSubdir)
 				activeProcessDownloadDirs.remove(downloadSubdir)
-				return@execute
+				return@Runnable
 			}
 			runOnUiThread {
 				if (isFinishing ||
@@ -2572,6 +2840,17 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 			}
 		}
+
+		try {
+			ioExecutor.execute(download)
+		} catch (_: RuntimeException) {
+			clearMessageDownload(echoId)
+			if (!isFinishing && !isDestroyed) {
+				submitMessageState(
+					messageState.updateDownloadState(echoId, ConnectorDownloadState.FAILED, null),
+				)
+			}
+		}
 	}
 
 	/** MX-056: images open in-app rather than through external viewers. */
@@ -2599,8 +2878,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			return
 		}
 
-		ioExecutor.execute {
-			if (!file.exists()) return@execute
+		val openFile = Runnable {
+			if (!file.exists()) return@Runnable
 			val executable = isExecutable(file, type, ext)
 			runOnUiThread {
 				if (isFinishing || isDestroyed || !file.exists()) return@runOnUiThread
@@ -2653,6 +2932,16 @@ class ConnectorConversationActivity : BriarActivity() {
 						.make(list, R.string.error_start_activity, Snackbar.LENGTH_SHORT)
 						.show()
 				}
+			}
+		}
+
+		try {
+			ioExecutor.execute(openFile)
+		} catch (_: RuntimeException) {
+			if (!isFinishing && !isDestroyed && ::list.isInitialized) {
+				BriarSnackbarBuilder()
+					.make(list, R.string.error_start_activity, Snackbar.LENGTH_SHORT)
+					.show()
 			}
 		}
 	}

@@ -86,10 +86,14 @@ internal class MatrixSetupViewModel(
 		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
 		val trimmed = identifier.trim()
 		if (trimmed.startsWith("@")) {
-			val directChat = session.prepareDirectChat(trimmed)
+			val directChat = try {
+				session.prepareDirectChat(trimmed)
+			} catch (_: RuntimeException) {
+				null
+			}
 			if (directChat == null) {
 				val previous = state.value ?: MatrixSetupState()
-				mutableState.value = previous.copy(actionFailed = true, directChatFailed = true)
+				mutableState.value = failureState(previous, directChatFailed = true)
 				return
 			}
 			var createdRoomId: String? = null
@@ -100,7 +104,12 @@ internal class MatrixSetupViewModel(
 			}
 			return
 		}
-		val join = session.prepareJoinRoom(identifier)
+		val join = try {
+			session.prepareJoinRoom(trimmed)
+		} catch (_: RuntimeException) {
+			mutableState.value = failureState(state.value ?: MatrixSetupState())
+			return
+		}
 		runAction(joiningRoom = true) { check(join?.invoke() == true) }
 	}
 
@@ -114,49 +123,79 @@ internal class MatrixSetupViewModel(
 	fun startVerification(timeoutMs: Long = 60_000L) {
 		if (!enabled || currentStep() != MatrixSetupStep.READY) return
 		val attempt = verificationAttempt.incrementAndGet()
-		executor.execute {
-			if (verificationAttempt.get() != attempt) return@execute
-			verificationHandle?.cancel()
-			verificationHandle = null
-			val trust = session.getDeviceTrustState()
-			mainExecutor.execute {
-				if (verificationAttempt.get() == attempt) {
-					val current = mutableState.value ?: MatrixSetupState()
-					mutableState.value = current.copy(
-						verificationState = MatrixVerificationState.Requesting,
-						deviceTrustState = trust,
-					)
+		try {
+			executor.execute {
+				try {
+					if (verificationAttempt.get() != attempt) return@execute
+					val previousHandle = verificationHandle
+					verificationHandle = null
+					try {
+						previousHandle?.cancel()
+					} catch (_: Exception) {
+						// Stale verification cleanup is best effort.
+					}
+					val trust = session.getDeviceTrustState()
+					mainExecutor.execute {
+						if (verificationAttempt.get() == attempt) {
+							val current = mutableState.value ?: MatrixSetupState()
+							mutableState.value = current.copy(
+								verificationState = MatrixVerificationState.Requesting,
+								deviceTrustState = trust,
+							)
+						}
+					}
+					val handle = session.startDeviceVerification({ vState ->
+						if (verificationAttempt.get() != attempt) return@startDeviceVerification
+						val t = try {
+							session.getDeviceTrustState()
+						} catch (_: Exception) {
+							postVerificationFailure(attempt)
+							return@startDeviceVerification
+						}
+						mainExecutor.execute {
+							if (verificationAttempt.get() == attempt) {
+								val cur = mutableState.value ?: MatrixSetupState()
+								mutableState.value = cur.copy(
+									verificationState = vState,
+									deviceTrustState = t,
+								)
+							}
+						}
+					}, timeoutMs)
+					if (verificationAttempt.get() != attempt) {
+						handle?.cancel()
+						return@execute
+					}
+					verificationHandle = handle
+					if (handle == null) {
+						val t = session.getDeviceTrustState()
+						mainExecutor.execute {
+							if (verificationAttempt.get() == attempt) {
+								val cur = mutableState.value ?: MatrixSetupState()
+								mutableState.value = cur.copy(
+									verificationState = MatrixVerificationState.Failed,
+									deviceTrustState = t,
+								)
+							}
+						}
+					}
+				} catch (_: Exception) {
+					postVerificationFailure(attempt)
 				}
 			}
-			val handle = session.startDeviceVerification({ vState ->
-				if (verificationAttempt.get() != attempt) return@startDeviceVerification
-				val t = session.getDeviceTrustState()
-				mainExecutor.execute {
-					if (verificationAttempt.get() == attempt) {
-						val cur = mutableState.value ?: MatrixSetupState()
-						mutableState.value = cur.copy(
-							verificationState = vState,
-							deviceTrustState = t,
-						)
-					}
-				}
-			}, timeoutMs)
-			if (verificationAttempt.get() != attempt) {
-				handle?.cancel()
-				return@execute
+		} catch (_: RuntimeException) {
+			if (verificationAttempt.get() == attempt) {
+				val current = mutableState.value ?: MatrixSetupState()
+				mutableState.value = current.copy(verificationState = MatrixVerificationState.Failed)
 			}
-			verificationHandle = handle
-			if (handle == null) {
-				val t = session.getDeviceTrustState()
-				mainExecutor.execute {
-					if (verificationAttempt.get() == attempt) {
-						val cur = mutableState.value ?: MatrixSetupState()
-						mutableState.value = cur.copy(
-							verificationState = MatrixVerificationState.Failed,
-							deviceTrustState = t,
-						)
-					}
-				}
+		}
+	}
+
+	private fun postVerificationFailure(attempt: Long) {
+		mainExecutor.execute {
+			if (verificationAttempt.get() == attempt) {
+				val current = mutableState.value ?: MatrixSetupState()
+				mutableState.value = current.copy(verificationState = MatrixVerificationState.Failed)
 			}
 		}
 	}
@@ -166,7 +205,14 @@ internal class MatrixSetupViewModel(
 		if (current !is MatrixVerificationState.Comparing || current.emojis.isEmpty()) {
 			return
 		}
-		verificationHandle?.confirm()
+		try {
+			verificationHandle?.confirm()
+		} catch (_: RuntimeException) {
+			verificationAttempt.incrementAndGet()
+			verificationHandle = null
+			val latest = mutableState.value ?: MatrixSetupState()
+			mutableState.value = latest.copy(verificationState = MatrixVerificationState.Failed)
+		}
 	}
 
 	fun declineVerification() {
@@ -177,17 +223,25 @@ internal class MatrixSetupViewModel(
 		mutableState.value = current.copy(
 			verificationState = MatrixVerificationState.Failed,
 		)
-		executor.execute {
-			handle?.decline()
-			val trust = session.getDeviceTrustState()
-			mainExecutor.execute {
-				if (verificationAttempt.get() == attempt) {
-					val cur = mutableState.value ?: MatrixSetupState()
-					mutableState.value = cur.copy(
-						deviceTrustState = trust,
-					)
+		try {
+			executor.execute {
+				try {
+					handle?.decline()
+					val trust = session.getDeviceTrustState()
+					mainExecutor.execute {
+						if (verificationAttempt.get() == attempt) {
+							val cur = mutableState.value ?: MatrixSetupState()
+							mutableState.value = cur.copy(
+								deviceTrustState = trust,
+							)
+						}
+					}
+				} catch (_: Exception) {
+					// The terminal state is already visible; cleanup is best effort.
 				}
 			}
+		} catch (_: RuntimeException) {
+			// The terminal state is already visible if the executor rejects cleanup.
 		}
 	}
 
@@ -199,17 +253,25 @@ internal class MatrixSetupViewModel(
 		mutableState.value = current.copy(
 			verificationState = MatrixVerificationState.Cancelled,
 		)
-		executor.execute {
-			handle?.cancel()
-			val trust = session.getDeviceTrustState()
-			mainExecutor.execute {
-				if (verificationAttempt.get() == attempt) {
-					val cur = mutableState.value ?: MatrixSetupState()
-					mutableState.value = cur.copy(
-						deviceTrustState = trust,
-					)
+		try {
+			executor.execute {
+				try {
+					handle?.cancel()
+					val trust = session.getDeviceTrustState()
+					mainExecutor.execute {
+						if (verificationAttempt.get() == attempt) {
+							val cur = mutableState.value ?: MatrixSetupState()
+							mutableState.value = cur.copy(
+								deviceTrustState = trust,
+							)
+						}
+					}
+				} catch (_: Exception) {
+					// The terminal state is already visible; cleanup is best effort.
 				}
 			}
+		} catch (_: RuntimeException) {
+			// The terminal state is already visible if the executor rejects cleanup.
 		}
 	}
 

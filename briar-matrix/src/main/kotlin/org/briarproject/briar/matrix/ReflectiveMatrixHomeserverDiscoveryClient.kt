@@ -367,6 +367,13 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	}
 	private val typingLanes = mutableMapOf<String, TypingLane>()
 	private val activeRoomSubscriptions = mutableSetOf<RoomSubscription>()
+
+	// MX-070: one SDK sync service shared by all live room subscriptions. It runs only while
+	// at least one subscription is open (screen in the foreground), so backgrounding stops it
+	// and returning to the foreground starts exactly one again. Not held under lifecycleLock.
+	private val roomSyncLock = Any()
+	private var roomSyncService: Any? = null
+	private var roomSyncHolders = 0
 	private val activeTypingSubscriptions = mutableSetOf<TypingSubscription>()
 	private val activeVerificationSessions = mutableSetOf<MatrixVerificationSessionHandle>()
 	private val inFlightReactions = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -383,7 +390,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
 			override fun send(typing: Boolean, wanted: () -> Boolean) {
 				if (typing && !pendingStart.compareAndSet(false, true)) return
-				typingExecutor.execute {
+				val submission = Runnable {
 					lane.queue.add operation@{
 						if (typing) pendingStart.set(false)
 						var room: Any? = null
@@ -391,9 +398,13 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 						fun complete() {
 							if (!completed.compareAndSet(false, true)) return
 							closeQuietly(room)
-							typingExecutor.execute {
-								lane.busy = false
-								drainTyping(lane)
+							try {
+								typingExecutor.execute {
+									lane.busy = false
+									drainTyping(lane)
+								}
+							} catch (_: RuntimeException) {
+								// The room is closed. Only the executor may advance the lane.
 							}
 						}
 						try {
@@ -441,6 +452,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 						}
 					}
 					drainTyping(lane)
+				}
+				try {
+					typingExecutor.execute(submission)
+				} catch (_: RuntimeException) {
+					if (typing) pendingStart.set(false)
 				}
 			}
 		}
@@ -1835,13 +1851,52 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			null
 		}
 
+		fun execute(onRejected: () -> Unit, task: Runnable) {
+			try {
+				typingExecutor.execute(task)
+			} catch (_: RuntimeException) {
+				onRejected()
+			}
+		}
+
+		fun closeResources() {
+			if (syncService != null) {
+				try {
+					invokeUnit(syncService, "stop", emptyArray(), emptyArray())
+				} catch (_: Exception) {}
+				closeQuietly(syncService)
+			}
+			closeQuietly(controller)
+		}
+
+		fun finishSession(terminalState: MatrixVerificationState, action: String? = null) {
+			if (!closed.compareAndSet(false, true)) return
+			scheduledFutureRef.getAndSet(null)?.cancel(false)
+			syncThreadRef.getAndSet(null)?.interrupt()
+			synchronized(lifecycleLock) {
+				activeVerificationSessions.remove(handleRef.get())
+			}
+			execute(::closeResources) {
+				if (action != null) {
+					try {
+						invokeUnit(controller, action, emptyArray(), emptyArray())
+					} catch (_: Exception) {}
+				}
+				closeResources()
+			}
+			if (isCurrent()) listener(terminalState)
+		}
+
+		fun failSession() = finishSession(MatrixVerificationState.Failed)
+
 		if (syncService != null) {
-			typingExecutor.execute {
+			execute(::failSession) {
 				if (closed.get() || !isCurrent()) return@execute
 				try {
 					invokeUnit(syncService, "start", emptyArray(), emptyArray())
 				} catch (_: Exception) {}
 			}
+			if (closed.get()) return null
 		} else {
 			val syncOnceMethod = client.javaClass.methods.firstOrNull { it.name == "syncOnceV2" }
 			if (syncOnceMethod != null) {
@@ -1892,60 +1947,6 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			}
 		}
 
-		fun stopTimer() {
-			scheduledFutureRef.getAndSet(null)?.cancel(false)
-		}
-
-		fun stopPollingThread() {
-			syncThreadRef.getAndSet(null)?.interrupt()
-		}
-
-		fun stopSyncService() {
-			if (syncService != null) {
-				try {
-					invokeUnit(syncService, "stop", emptyArray(), emptyArray())
-				} catch (_: Exception) {}
-				closeQuietly(syncService)
-			}
-		}
-
-		fun finishSession(terminalState: MatrixVerificationState) {
-			if (closed.compareAndSet(false, true)) {
-				stopTimer()
-				stopPollingThread()
-				synchronized(lifecycleLock) {
-					activeVerificationSessions.remove(handleRef.get())
-				}
-				typingExecutor.execute {
-					stopSyncService()
-					closeQuietly(controller)
-				}
-				if (isCurrent()) {
-					listener(terminalState)
-				}
-			}
-		}
-
-		fun cancelAndFail() {
-			if (closed.compareAndSet(false, true)) {
-				stopTimer()
-				stopPollingThread()
-				synchronized(lifecycleLock) {
-					activeVerificationSessions.remove(handleRef.get())
-				}
-				typingExecutor.execute {
-					try {
-						invokeUnit(controller, "cancelVerification", emptyArray(), emptyArray())
-					} catch (_: Exception) {}
-					stopSyncService()
-					closeQuietly(controller)
-				}
-				if (isCurrent()) {
-					listener(MatrixVerificationState.Failed)
-				}
-			}
-		}
-
 		val hasNonEmptyData = AtomicBoolean(false)
 
 		val delegateProxy = Proxy.newProxyInstance(
@@ -1982,7 +1983,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 							}
 						}
 					}
-					typingExecutor.execute {
+					execute(::failSession) {
 						if (closed.get() || !isCurrent()) return@execute
 						if (ownUserId.isNullOrBlank() ||
 							senderId.isNullOrBlank() ||
@@ -2008,7 +2009,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					null
 				}
 				"didAcceptVerificationRequest" -> {
-					typingExecutor.execute {
+					execute(::failSession) {
 						if (closed.get() || !isCurrent()) return@execute
 						try {
 							invokeUnit(controller, "startSasVerification", emptyArray(), emptyArray())
@@ -2025,7 +2026,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 						val data = args?.getOrNull(0)
 						val emojis = extractVerificationEmojis(data)
 						if (emojis.isEmpty()) {
-							cancelAndFail()
+							finishSession(MatrixVerificationState.Failed, "cancelVerification")
 						} else {
 							hasNonEmptyData.set(true)
 							listener(MatrixVerificationState.Comparing(emojis))
@@ -2055,7 +2056,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		try {
 			controller.javaClass.getMethod("setDelegate", delegateClass).invoke(controller, delegateProxy)
 			if (!closed.get() && isCurrent()) listener(MatrixVerificationState.Requesting)
-			typingExecutor.execute {
+			execute(::failSession) {
 				if (closed.get() || !isCurrent()) return@execute
 				try {
 					invokeUnit(controller, "requestDeviceVerification", emptyArray(), emptyArray())
@@ -2068,26 +2069,17 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			return null
 		}
 
-		val timeoutTask = verificationTimerExecutor.schedule({
-			if (closed.compareAndSet(false, true)) {
-				stopTimer()
-				stopPollingThread()
-				synchronized(lifecycleLock) {
-					activeVerificationSessions.remove(handleRef.get())
-				}
-				typingExecutor.execute {
-					try {
-						invokeUnit(controller, "cancelVerification", emptyArray(), emptyArray())
-					} catch (_: Exception) {}
-					stopSyncService()
-					closeQuietly(controller)
-				}
-				if (isCurrent()) {
-					listener(MatrixVerificationState.TimedOut)
-				}
-			}
-		}, timeoutMs, TimeUnit.MILLISECONDS)
+		if (closed.get()) return null
+		val timeoutTask = try {
+			verificationTimerExecutor.schedule({
+				finishSession(MatrixVerificationState.TimedOut, "cancelVerification")
+			}, timeoutMs, TimeUnit.MILLISECONDS)
+		} catch (_: RuntimeException) {
+			failSession()
+			return null
+		}
 		scheduledFutureRef.set(timeoutTask)
+		if (closed.get()) timeoutTask.cancel(false)
 
 		val confirmed = AtomicBoolean(false)
 
@@ -2095,7 +2087,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			override fun confirm() {
 				if (!hasNonEmptyData.get()) return
 				if (closed.get() || !isCurrent() || !confirmed.compareAndSet(false, true)) return
-				typingExecutor.execute {
+				execute(::failSession) {
 					if (closed.get() || !isCurrent()) return@execute
 					try {
 						invokeUnit(controller, "approveVerification", emptyArray(), emptyArray())
@@ -2106,43 +2098,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			}
 
 			override fun decline() {
-				if (closed.compareAndSet(false, true)) {
-					stopTimer()
-					stopPollingThread()
-					synchronized(lifecycleLock) {
-						activeVerificationSessions.remove(this)
-					}
-					typingExecutor.execute {
-						try {
-							invokeUnit(controller, "declineVerification", emptyArray(), emptyArray())
-						} catch (_: Exception) {}
-						stopSyncService()
-						closeQuietly(controller)
-					}
-					if (isCurrent()) {
-						listener(MatrixVerificationState.Failed)
-					}
-				}
+				finishSession(MatrixVerificationState.Failed, "declineVerification")
 			}
 
 			override fun cancel() {
-				if (closed.compareAndSet(false, true)) {
-					stopTimer()
-					stopPollingThread()
-					synchronized(lifecycleLock) {
-						activeVerificationSessions.remove(this)
-					}
-					typingExecutor.execute {
-						try {
-							invokeUnit(controller, "cancelVerification", emptyArray(), emptyArray())
-						} catch (_: Exception) {}
-						stopSyncService()
-						closeQuietly(controller)
-					}
-					if (isCurrent()) {
-						listener(MatrixVerificationState.Cancelled)
-					}
-				}
+				finishSession(MatrixVerificationState.Cancelled, "cancelVerification")
 			}
 		}
 		val current = synchronized(lifecycleLock) {
@@ -3047,6 +3007,18 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	override fun getMediaThumbnail(mediaUrl: String, width: Int, height: Int): ByteArray? =
 		getMediaThumbnail(ConnectorAttachmentMetadata(uri = mediaUrl), width, height)
 
+	private val decryptionRetries = mutableMapOf<Any, Pair<String, (String) -> Boolean>>()
+
+	override fun retryDecryption(roomId: String, sessionId: String): Boolean {
+		if (sessionId.isBlank()) return false
+		val retries = synchronized(lifecycleLock) {
+			decryptionRetries.values.filter { it.first == roomId }.map { it.second }
+		}
+		var accepted = false
+		retries.forEach { if (it(sessionId)) accepted = true }
+		return accepted
+	}
+
 	@Synchronized
 	override fun observeRoom(roomId: String, onUpdate: () -> Unit): RoomSubscription? {
 		if (roomId.isBlank()) return null
@@ -3102,16 +3074,42 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			val sub = object : RoomSubscription {
 				override fun cancel() {
 					if (!subscriptionCancelled.compareAndSet(false, true)) return
-					synchronized(lifecycleLock) { activeRoomSubscriptions.remove(this) }
+					synchronized(lifecycleLock) {
+						activeRoomSubscriptions.remove(this)
+						decryptionRetries.remove(this)
+					}
+					releaseRoomSync()
 					cancelAndCloseQuietly(createdTask)
-					closeQuietly(retainedTimeline)
+					synchronized(subscriptionCancelled) { closeQuietly(retainedTimeline) }
 					closeQuietly(retainedRoom)
 				}
 
 				override fun close() = cancel()
 			}
+			acquireRoomSync(client)
 			val current = synchronized(lifecycleLock) {
-				(activeGeneration === generation).also { if (it) activeRoomSubscriptions.add(sub) }
+				(activeGeneration === generation).also { current ->
+					if (current) {
+						activeRoomSubscriptions.add(sub)
+						decryptionRetries[sub] = roomId to { sessionId ->
+							synchronized(subscriptionCancelled) {
+								if (subscriptionCancelled.get()) {
+									false
+								} else {
+									try {
+										loadedTimeline.javaClass.getMethod("retryDecryption", List::class.java)
+											.invoke(loadedTimeline, listOf(sessionId))
+										true
+									} catch (_: Exception) {
+										false
+									} catch (_: LinkageError) {
+										false
+									}
+								}
+							}
+						}
+					}
+				}
 			}
 			if (!current) {
 				// Native teardown must run outside lifecycleLock (see saveSession).
@@ -3138,12 +3136,52 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
+	private fun acquireRoomSync(client: Any) {
+		synchronized(roomSyncLock) {
+			roomSyncHolders++
+			if (roomSyncService != null) return
+			var service: Any? = null
+			try {
+				val builderMethod = client.javaClass.methods.firstOrNull {
+					it.name == "syncService" && it.parameterTypes.isEmpty()
+				} ?: return
+				val builder = builderMethod.invoke(client)
+				service =
+					invokeCloseableValue(builder, "finish", emptyArray(), emptyArray(), ::closeQuietly)
+				invokeUnit(service, "start", emptyArray(), emptyArray())
+				roomSyncService = service
+			} catch (e: InterruptedException) {
+				Thread.currentThread().interrupt()
+				closeQuietly(service)
+			} catch (e: Exception) {
+				closeQuietly(service)
+			} catch (e: LinkageError) {
+				closeQuietly(service)
+			}
+		}
+	}
+
+	private fun releaseRoomSync() {
+		val service = synchronized(roomSyncLock) {
+			if (roomSyncHolders > 0) roomSyncHolders--
+			if (roomSyncHolders == 0) roomSyncService.also { roomSyncService = null } else null
+		} ?: return
+		try {
+			invokeUnit(service, "stop", emptyArray(), emptyArray())
+		} catch (e: Exception) {
+			// Closing below still releases the native handle.
+		} catch (e: LinkageError) {
+		}
+		closeQuietly(service)
+	}
+
 	// Caller holds lifecycleLock. Only detaches; the native teardown happens in
 	// cancelRoomSubscriptions after the lock is released, because a native cancel/close may
 	// wait for an in-flight listener callback that itself takes lifecycleLock.
 	private fun detachRoomSubscriptions(): List<RoomSubscription> {
 		val detached = activeRoomSubscriptions.toList()
 		activeRoomSubscriptions.clear()
+		decryptionRetries.clear()
 		return detached
 	}
 
@@ -3448,7 +3486,18 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				null
 			}
 			// sdk-android:26.08.05 exposes Redacted as a payload-free singleton.
-			if (kind.javaClass.simpleName == "Redacted") {
+			if (kind.javaClass.simpleName in setOf("Redacted", "UnableToDecrypt")) {
+				val unable = kind.javaClass.simpleName == "UnableToDecrypt"
+				val sessionId = if (unable) {
+					val encrypted = kind.javaClass.getMethod("getMsg").invoke(kind)
+					if (encrypted.javaClass.simpleName == "MegolmV1AesSha2") {
+						encrypted.javaClass.getMethod("getSessionId").invoke(encrypted) as? String
+					} else {
+						null
+					}
+				} else {
+					null
+				}
 				val timestamp = eventClass.getMethod(TIMESTAMP_GETTER_NAME).invoke(event) as Long
 				return MatrixMessageSnapshot(
 					eventId = identifier.javaClass.getMethod("getEventId").invoke(identifier) as String,
@@ -3456,7 +3505,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					bodyText = "",
 					originServerTimestampSeconds = (timestamp.toULong() / 1_000uL).toLong(),
 					isOutgoing = eventClass.getMethod("isOwn").invoke(event) as Boolean,
-					type = ConnectorMessageType.DELETED,
+					type = if (unable) ConnectorMessageType.UNDECRYPTABLE else ConnectorMessageType.DELETED,
+					decryptionSessionId = sessionId,
 					hasPeerReceipt = hasPeerReceipt,
 					senderDisplayName = senderDisplayName,
 					isEmote = false,
@@ -4138,8 +4188,12 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		val outcome = AtomicReference<Result<Any?>>()
 		val latch = CountDownLatch(1)
 		val claimed = AtomicBoolean(false)
+		// MX-071a: ClientBuilder.build() never completes under an EmptyCoroutineContext
+		// (nor a Job-only one) on SDK 26.08.05; with a dispatcher it finishes in well
+		// under a second, as it does for a structured caller.
+		val job = newCoroutineJob()
 		val continuation = object : Continuation<Any?> {
-			override val context: CoroutineContext = EmptyCoroutineContext
+			override val context: CoroutineContext = sdkCallContext(job)
 			override fun resumeWith(result: Result<Any?>) {
 				outcome.set(result)
 				latch.countDown()
@@ -4162,6 +4216,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		if (!completedInTime && claimed.compareAndSet(false, true)) {
 			// Won the race to claim abandonment before resumeWith could: no result
 			// is available yet, and any later delivery closes itself.
+			cancelCoroutineJob(job)
 			throw DiscoveryAdapterFailure()
 		}
 		// Either the latch reached zero before timing out, or resumeWith claimed
@@ -4169,6 +4224,40 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		// to consume the outcome now.
 		return (outcome.get() ?: throw DiscoveryAdapterFailure()).getOrThrow()
 			?: throw DiscoveryAdapterFailure()
+	}
+
+	/** Creates a `kotlinx.coroutines.Job` reflectively, or null if unavailable. */
+	private fun newCoroutineJob(): Any? = try {
+		val jobKt = Class.forName("kotlinx.coroutines.JobKt")
+		jobKt.getMethod("Job", Class.forName("kotlinx.coroutines.Job")).invoke(null, null)
+	} catch (e: Exception) {
+		null
+	}
+
+	/** [job] plus `Dispatchers.Default` when available; the SDK needs a dispatcher to complete. */
+	private fun sdkCallContext(job: Any?): CoroutineContext {
+		var context: CoroutineContext = job as? CoroutineContext ?: EmptyCoroutineContext
+		try {
+			val dispatchers = Class.forName("kotlinx.coroutines.Dispatchers")
+			val default = dispatchers.getMethod(
+				"getDefault",
+			).invoke(dispatchers.getField("INSTANCE").get(null))
+			if (default is CoroutineContext) context += default
+		} catch (e: Exception) {
+			// Fall back to the job alone.
+		}
+		return context
+	}
+
+	private fun cancelCoroutineJob(job: Any?) {
+		if (job == null) return
+		try {
+			job.javaClass.methods.firstOrNull {
+				it.name == "cancel" &&
+					it.parameterTypes.size == 1 &&
+					CancellationException::class.java.isAssignableFrom(it.parameterTypes[0])
+			}?.invoke(job, CancellationException("Matrix client build finished"))
+		} catch (ignored: Exception) {}
 	}
 
 	private fun mapThrowable(throwable: Throwable): RecoverableErrorDetail =
@@ -4229,8 +4318,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		)
 		val outcome = AtomicReference<Result<Any?>>()
 		val latch = CountDownLatch(1)
+		val job = newCoroutineJob()
 		val continuation = object : Continuation<Any?> {
-			override val context: CoroutineContext = EmptyCoroutineContext
+			override val context: CoroutineContext = sdkCallContext(job)
 			override fun resumeWith(result: Result<Any?>) {
 				outcome.set(result)
 				latch.countDown()
@@ -4238,7 +4328,10 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 		val invokeResult = method.invoke(target, *(arguments + continuation))
 		if (invokeResult !== COROUTINE_SUSPENDED) return invokeResult
-		if (!latch.await(discoveryTimeoutMs, TimeUnit.MILLISECONDS)) throw DiscoveryAdapterFailure()
+		if (!latch.await(discoveryTimeoutMs, TimeUnit.MILLISECONDS)) {
+			cancelCoroutineJob(job)
+			throw DiscoveryAdapterFailure()
+		}
 		return (outcome.get() ?: throw DiscoveryAdapterFailure()).getOrThrow()
 	}
 

@@ -17,6 +17,7 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorDecryptionRetry
 import org.briarproject.briar.api.connector.ConnectorMessageDeleter
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorMessage
@@ -42,10 +43,12 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -85,11 +88,21 @@ class ConnectorConversationRemoteRefreshTest {
 		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
 
 		val messages = mutableListOf<ConnectorMessage>()
+		var downloadCalls = 0
 		var downloadFailure: ConnectorFileDownloader.FailureCause? = null
 		var ignoreCancellation = false
+		var sessionExpired = false
+		var loadCount = 0
 
-		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
-			ConnectorMessageReadResult.Success(messages.toList())
+		override fun isSessionExpired() = sessionExpired
+
+		override fun getRecentMessageReadResult(
+			threadId: String,
+			limit: Int,
+		): ConnectorMessageReadResult {
+			loadCount++
+			return ConnectorMessageReadResult.Success(messages.toList())
+		}
 
 		override fun sendText(threadId: String, text: String) = true
 		override fun deleteMessage(threadId: String, messageId: String) = true
@@ -101,6 +114,7 @@ class ConnectorConversationRemoteRefreshTest {
 			destinationDir: File,
 			isCancelled: () -> Boolean,
 		): ConnectorFileDownloader.DownloadResult {
+			downloadCalls++
 			if (isCancelled() && !ignoreCancellation) {
 				return ConnectorFileDownloader.DownloadResult.Failure(
 					ConnectorFileDownloader.FailureCause.CANCELLED,
@@ -333,6 +347,74 @@ class ConnectorConversationRemoteRefreshTest {
 		assertEquals(2, messages2.size)
 		assertEquals("Hello from remote", messages2[0].text)
 		assertEquals("Second message", messages2[1].text)
+	}
+
+	@Test
+	fun resumeAfterBackgroundLoadsLatestHistoryExactlyOnce() {
+		val activity = createActivity()
+		start(activity)
+		drainWork()
+		val loadsBefore = fakeConnector.loadCount
+
+		// Backgrounded: observer cancelled, a remote message arrives unobserved.
+		activity.markBackgrounded()
+		activity.stopRoomObserver()
+		fakeConnector.messages.add(
+			ConnectorMessage(
+				source = ConnectorSources.MATRIX,
+				threadId = "!room1:matrix.org",
+				messageId = "\$background1",
+				dateSeconds = 2000,
+				isOutgoing = false,
+				text = "Sent while backgrounded",
+				sourceMessageOrder = 2000L,
+				type = ConnectorMessageType.TEXT,
+			),
+		)
+		// Foreground: onStart rebuilds the observer, onResume reloads.
+		start(activity)
+		activity.reloadOnResume()
+		drainWork()
+
+		assertEquals(loadsBefore + 1, fakeConnector.loadCount)
+		assertEquals(
+			listOf("Sent while backgrounded"),
+			messageState(activity).messages.map { it.text },
+		)
+
+		// A second resume without a background trip does not reload again.
+		activity.reloadOnResume()
+		drainWork()
+		assertEquals(loadsBefore + 1, fakeConnector.loadCount)
+	}
+
+	@Test
+	fun resumeAfterBackgroundDoesNotLoadWhenSessionExpired() {
+		val activity = createActivity()
+		start(activity)
+		drainWork()
+		val loadsBefore = fakeConnector.loadCount
+		fakeConnector.sessionExpired = true
+		activity.markBackgrounded()
+		activity.reloadOnResume()
+		drainWork()
+		assertEquals(loadsBefore, fakeConnector.loadCount)
+	}
+
+	@Test
+	fun restartedObserverReplacesCancelledOneWithoutDuplicates() {
+		val activity = createActivity()
+		start(activity)
+		drainWork()
+		val first = fakeConnector.activeSubscription!!
+		activity.markBackgrounded()
+		activity.stopRoomObserver()
+		assertTrue(first.cancelled)
+		start(activity)
+		drainWork()
+		val second = fakeConnector.activeSubscription!!
+		assertFalse(second === first)
+		assertFalse(second.cancelled)
 	}
 
 	@Test
@@ -1138,6 +1220,55 @@ class ConnectorConversationRemoteRefreshTest {
 	}
 
 	@Test
+	fun rejectedDecryptionRetryShowsUnavailableAndAllowsRetry() {
+		val activity = createActivity("room")
+		val calls = mutableListOf<Pair<String, String>>()
+		val retry = object : ReadOnlyConnector by fakeConnector, ConnectorDecryptionRetry {
+			override fun retryDecryption(threadId: String, sessionId: String): Boolean {
+				calls.add(threadId to sessionId)
+				return true
+			}
+		}
+		setField(activity, "connector", retry)
+		activity.javaClass.getDeclaredMethod("configureDecryptionRetry").apply {
+			isAccessible = true
+		}.invoke(activity)
+		val adapter = activity.javaClass.getDeclaredField("adapter").apply {
+			isAccessible = true
+		}.get(activity) as ConnectorConversationAdapter
+		val click = checkNotNull(adapter.onDecryptClicked)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"event",
+			1_000L,
+			false,
+			"",
+			ConnectorMessageType.UNDECRYPTABLE,
+			decryptionSessionId = "session",
+		)
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+		click(item)
+		drainWork()
+		assertTrue(calls.isEmpty())
+		assertEquals(
+			activity.getString(R.string.connector_decrypt_unavailable),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		activity.ioExecutor = executor
+		click(item)
+		drainWork()
+		assertEquals(listOf("room" to "session"), calls)
+		assertEquals(
+			activity.getString(R.string.connector_decrypt_requested),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		destroy(activity)
+	}
+
+	@Test
 	fun unknownFileWithoutExtensionFallsBackToOctetStreamNotWildcard() {
 		val activity = createActivity()
 		start(activity)
@@ -1164,6 +1295,13 @@ class ConnectorConversationRemoteRefreshTest {
 		}
 		shadowPackageManager.addResolveInfoForIntent(octetIntent, resolveInfo)
 
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+		activity.openDownloadedFile(safeFile, null)
+		drainWork()
+		assertNull(shadowOf(activity).nextStartedActivity)
+
+		activity.ioExecutor = executor
 		// Open with rawMime = null, should use application/octet-stream instead of */*
 		activity.openDownloadedFile(safeFile, null)
 		drainWork()
@@ -1237,6 +1375,55 @@ class ConnectorConversationRemoteRefreshTest {
 	}
 
 	@Test
+	fun rejectedAttachmentDownloadCleansUpAndAllowsRetry() {
+		val activity = createActivity()
+		start(activity)
+		drainWork()
+		addReceivedImage(activity, "rejected")
+		val item = messageState(activity).messages.single()
+		fun trackingField(name: String) =
+			ConnectorConversationActivity::class.java.getDeclaredField(name).apply {
+				isAccessible = true
+			}.get(activity)
+		val downloads = trackingField("activeDownloads") as Map<*, *>
+		val dirs = trackingField("downloadDirs") as Map<*, *>
+		val processDirs = trackingField("activeProcessDownloadDirs") as Set<*>
+		val executor = activity.ioExecutor
+		lateinit var dir: File
+		activity.ioExecutor = Executor {
+			dir = activity.ownedDownloadDirs.single()
+			assertTrue(dir.isDirectory)
+			assertTrue(processDirs.contains(dir))
+			assertEquals(dir, dirs[item.stableId])
+			assertTrue(downloads.containsKey(item.stableId))
+			throw RejectedExecutionException()
+		}
+
+		activity.onFileClicked(item)
+
+		assertEquals(0, fakeConnector.downloadCalls)
+		assertEquals(
+			ConnectorDownloadState.FAILED,
+			messageState(activity).messages.single().downloadState,
+		)
+		assertTrue(downloads.isEmpty())
+		assertTrue(dirs.isEmpty())
+		assertTrue(activity.ownedDownloadDirs.isEmpty())
+		assertFalse(processDirs.contains(dir))
+		assertFalse(dir.exists())
+
+		activity.ioExecutor = executor
+		activity.onFileClicked(item)
+		drainWork()
+		assertEquals(1, fakeConnector.downloadCalls)
+		val retried = messageState(activity).messages.single()
+		assertEquals(ConnectorDownloadState.DOWNLOADED, retried.downloadState)
+		assertTrue(retried.downloadedFile!!.isFile)
+		destroy(activity)
+		drainWork()
+	}
+
+	@Test
 	fun receivedImageTapDownloadsAndOpensInAppViewer() {
 		val activity = createActivity()
 		start(activity)
@@ -1286,6 +1473,19 @@ class ConnectorConversationRemoteRefreshTest {
 
 		destroy(activity)
 		drainWork()
+	}
+
+	@Test
+	fun unknownEncryptionNeverClaimsUnencrypted() {
+		assertNull(ConnectorConversationActivity.encryptionLabelRes(null))
+		assertEquals(
+			R.string.connector_conversation_encrypted,
+			ConnectorConversationActivity.encryptionLabelRes(true),
+		)
+		assertEquals(
+			R.string.connector_conversation_not_encrypted,
+			ConnectorConversationActivity.encryptionLabelRes(false),
+		)
 	}
 
 	private companion object {

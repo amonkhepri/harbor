@@ -85,6 +85,8 @@ class ConnectorReadMarkerTest {
 		}
 		override val source get() = ConnectorSources.MATRIX
 		var marks = 0
+		var readResult = true
+		var readThrows = false
 		var unreadMarks = 0
 		var unreadResult = true
 		var beforeRead: () -> Unit = {}
@@ -102,7 +104,8 @@ class ConnectorReadMarkerTest {
 			beforeRead()
 			assertEquals("room", threadId)
 			marks++
-			return true
+			if (readThrows) throw IllegalStateException("room event")
+			return readResult
 		}
 	}
 
@@ -240,6 +243,28 @@ class ConnectorReadMarkerTest {
 		assertEquals(true, activity.isFinishing)
 	}
 
+	@Test fun rejectedLeaveKeepsConversationOpenAndAllowsRetry() {
+		val connector = MarkingConnector()
+		val activity = activity(connector)
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw java.util.concurrent.RejectedExecutionException() }
+		activity.confirmLeaveRoom("room")
+		assertEquals(0, connector.leaves)
+		assertEquals(false, field(activity, "leavePending"))
+		assertEquals(false, activity.isFinishing)
+		org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+		val root = (field(activity, "list") as BriarRecyclerView).parent as FrameLayout
+		assertEquals(
+			activity.getString(R.string.connector_leave_room_failed),
+			root.findViewById<TextView>(com.google.android.material.R.id.snackbar_text).text,
+		)
+		activity.ioExecutor = executor
+		activity.confirmLeaveRoom("room")
+		work.removeAt(0).run()
+		assertEquals(1, connector.leaves)
+		assertEquals(true, activity.isFinishing)
+	}
+
 	@Test fun failedLeaveShowsRetryAndKeepsConversationOpen() {
 		val connector = MarkingConnector().apply { leaveResult = false }
 		val activity = activity(connector)
@@ -321,6 +346,28 @@ class ConnectorReadMarkerTest {
 		assertEquals(2, work.size)
 		work.removeAt(0).run()
 		assertEquals(0, connector.marks)
+		work.removeAt(0).run()
+		assertEquals(1, connector.unreadMarks)
+		assertEquals(true, activity.isFinishing)
+	}
+
+	@Test fun rejectedMarkUnreadKeepsConversationOpenAndAllowsRetry() {
+		val connector = MarkingConnector()
+		val activity = activity(connector)
+		val executor = activity.ioExecutor
+		activity.ioExecutor = Executor { throw java.util.concurrent.RejectedExecutionException() }
+		markUnread(activity)
+		assertEquals(0, connector.unreadMarks)
+		assertEquals(false, field(activity, "unreadPending"))
+		assertEquals(false, activity.isFinishing)
+		org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+		val root = (field(activity, "list") as BriarRecyclerView).parent as FrameLayout
+		assertEquals(
+			activity.getString(R.string.connector_mark_unread_failed),
+			root.findViewById<TextView>(com.google.android.material.R.id.snackbar_text).text,
+		)
+		activity.ioExecutor = executor
+		markUnread(activity)
 		work.removeAt(0).run()
 		assertEquals(1, connector.unreadMarks)
 		assertEquals(true, activity.isFinishing)
@@ -432,6 +479,45 @@ class ConnectorReadMarkerTest {
 		load(activity)
 		work.removeAt(0).run()
 		assertEquals(2, connector.marks)
+	}
+
+	@Test fun failedMarkReadLogsContentFreeAndRetriesOnNextRefreshOnly() {
+		val records = mutableListOf<java.util.logging.LogRecord>()
+		val handler = object : java.util.logging.Handler() {
+			override fun publish(record: java.util.logging.LogRecord) {
+				records.add(record)
+			}
+			override fun flush() {}
+			override fun close() {}
+		}
+		ConnectorConversationActivity.READ_MARKER_LOG.addHandler(handler)
+		try {
+			for (throws in listOf(false, true)) {
+				records.clear()
+				val connector = MarkingConnector().apply {
+					readResult = false
+					readThrows = throws
+				}
+				val activity = activity(connector)
+				load(activity, initial = true)
+				work.removeAt(0).run()
+				assertEquals(1, connector.marks)
+				assertEquals(1, records.size)
+				assertEquals(0, work.size)
+				val message = records[0].message
+				assertEquals(false, message.contains("room"))
+				assertEquals(false, message.contains("event"))
+				connector.readResult = true
+				connector.readThrows = false
+				load(activity)
+				work.removeAt(0).run()
+				assertEquals(2, connector.marks)
+				assertEquals(1, records.size)
+				assertEquals(0, work.size)
+			}
+		} finally {
+			ConnectorConversationActivity.READ_MARKER_LOG.removeHandler(handler)
+		}
 	}
 
 	@Test fun unauthorizedAndFailedLoadsNeverMark() {

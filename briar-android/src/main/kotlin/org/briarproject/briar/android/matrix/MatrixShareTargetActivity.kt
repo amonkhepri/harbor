@@ -2,7 +2,9 @@ package org.briarproject.briar.android.matrix
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
 import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.ListView
 import android.widget.TextView
 import dagger.Component
@@ -35,6 +37,9 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	private lateinit var status: TextView
 	private lateinit var rooms: ListView
+	private lateinit var retry: Button
+	private var loading = false
+	private var loadGeneration = 0
 
 	override fun injectActivity(component: ActivityComponent) {
 		DaggerMatrixShareComponent.builder()
@@ -57,21 +62,44 @@ class MatrixShareTargetActivity : BriarActivity() {
 		setContentView(R.layout.activity_matrix_share_target)
 		status = findViewById(R.id.matrixShareStatus)
 		rooms = findViewById(R.id.matrixShareRooms)
+		retry = findViewById(R.id.matrixShareRetry)
+		retry.setOnClickListener { loadRooms(text) }
+		loadRooms(text)
+	}
+
+	private fun loadRooms(text: String) {
+		if (loading || isFinishing || isDestroyed) return
+		loading = true
+		val generation = ++loadGeneration
 		status.setText(R.string.matrix_share_loading)
-		ioExecutor.execute {
-			// Null means signed out or unavailable; an exception means the rooms could not be read.
-			val result = runCatching {
-				connectorRegistry.connectors
-					.firstOrNull { it.source.id == ConnectorSources.MATRIX_ID }
-					?.takeIf { it.isEnabled() && it.isAuthorized() }
-					?.getRecentThreads(ROOM_LIMIT)
-					?.filterNot { it.isInvited }
+		retry.visibility = View.GONE
+		retry.isEnabled = false
+		try {
+			ioExecutor.execute {
+				// Null means signed out or unavailable; an exception means the rooms could not be read.
+				val result = runCatching {
+					connectorRegistry.connectors
+						.firstOrNull { it.source.id == ConnectorSources.MATRIX_ID }
+						?.takeIf { it.isEnabled() && it.isAuthorized() }
+						?.getRecentThreads(ROOM_LIMIT)
+						?.filterNot { it.isInvited }
+				}
+				runOnUiThread {
+					if (!isFinishing && !isDestroyed && generation == loadGeneration) {
+						loading = false
+						showRooms(result, text)
+					}
+				}
 			}
-			runOnUiThread { if (!isFinishing && !isDestroyed) showRooms(result, text) }
+		} catch (e: RuntimeException) {
+			loading = false
+			if (!isFinishing && !isDestroyed) showRooms(Result.failure(e), text)
 		}
 	}
 
 	private fun showRooms(result: Result<List<ConnectorThread>?>, text: String) {
+		retry.visibility = if (result.isFailure) View.VISIBLE else View.GONE
+		retry.isEnabled = result.isFailure
 		val threads = result.getOrNull().orEmpty()
 		status.setText(
 			when {
@@ -81,7 +109,13 @@ class MatrixShareTargetActivity : BriarActivity() {
 				else -> R.string.matrix_share_choose_room
 			},
 		)
-		rooms.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, threads.map { it.title })
+		val names = threads.map { it.title.takeUnless(::isBlankOrInvisible) ?: it.threadId }
+		val duplicates = names.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+		val labels = threads.mapIndexed { index, thread ->
+			val name = names[index]
+			if (name in duplicates) "$name (${thread.threadId})" else name
+		}
+		rooms.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
 		rooms.setOnItemClickListener { _, _, position, _ -> openRoom(threads[position], text) }
 	}
 
@@ -101,6 +135,24 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	internal companion object {
 		private const val ROOM_LIMIT = 100
+
+		private fun isBlankOrInvisible(title: String): Boolean {
+			var index = 0
+			while (index < title.length) {
+				val codePoint = title.codePointAt(index)
+				val type = Character.getType(codePoint).toByte()
+				if (!Character.isWhitespace(codePoint) &&
+					!Character.isSpaceChar(codePoint) &&
+					type != Character.CONTROL &&
+					type != Character.FORMAT &&
+					type != Character.SURROGATE
+				) {
+					return false
+				}
+				index += Character.charCount(codePoint)
+			}
+			return true
+		}
 
 		/** The shared plain text, or null when the intent is not a usable `text/plain` share. */
 		fun sharedText(intent: Intent?): String? {

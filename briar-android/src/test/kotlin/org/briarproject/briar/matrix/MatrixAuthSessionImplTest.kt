@@ -1,5 +1,6 @@
 package org.briarproject.briar.matrix
 
+import org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.HOMESERVER_DISCOVERY_FAILED
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.INVALID_CREDENTIALS
@@ -323,6 +324,63 @@ class MatrixAuthSessionImplTest {
 	}
 
 	@Test
+	fun `credentials immediately after expiry reconnect to retained homeserver`() {
+		val loginClient = FakeLoginClient(NONE)
+		val session = MatrixAuthSessionImpl(
+			FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org")),
+			loginClient,
+		)
+		session.start()
+		session.submitHomeserver("matrix.example.org")
+		session.submitCredentials("user", "pass")
+
+		loginClient.triggerSessionExpired()
+		session.submitCredentials("user", "pass")
+
+		assertEquals(2, loginClient.loginCount)
+		assertEquals("https://matrix.example.org", loginClient.lastHomeserverUrl)
+		assertEquals(MatrixAuthState.READY, session.getSnapshot().authState)
+		assertEquals(NONE, session.getSnapshot().errorDetail)
+	}
+
+	@Test
+	fun `homeserver submission immediately after expiry retains reconnect state`() {
+		val discovery = FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org"))
+		val loginClient = FakeLoginClient(NONE)
+		val session = MatrixAuthSessionImpl(discovery, loginClient)
+		session.start()
+		session.submitHomeserver("matrix.example.org")
+		session.submitCredentials("user", "pass")
+
+		loginClient.triggerSessionExpired()
+		session.submitHomeserver("other.example.org")
+
+		val snapshot = session.getSnapshot()
+		assertEquals(MatrixAuthState.RECOVERABLE_ERROR, snapshot.authState)
+		assertEquals(RecoverableErrorDetail.SESSION_EXPIRED, snapshot.errorDetail)
+		assertEquals("https://matrix.example.org", snapshot.homeserverUrl)
+		assertEquals(1, discovery.discoveryCount)
+	}
+
+	@Test
+	fun `credentials submitted while ready are ignored`() {
+		val loginClient = FakeLoginClient(NONE)
+		val session = MatrixAuthSessionImpl(
+			FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org")),
+			loginClient,
+		)
+		session.start()
+		session.submitHomeserver("matrix.example.org")
+		session.submitCredentials("user", "pass")
+
+		session.submitCredentials("other", "pass")
+
+		assertEquals(1, loginClient.loginCount)
+		assertEquals(MatrixAuthState.READY, session.getSnapshot().authState)
+		assertEquals("@user:matrix.example.org", session.getSnapshot().userId)
+	}
+
+	@Test
 	fun `user ID is kept out of the snapshot string form`() {
 		val loginClient = FakeLoginClient(NONE)
 		val session = MatrixAuthSessionImpl(
@@ -336,6 +394,56 @@ class MatrixAuthSessionImplTest {
 		val text = session.getSnapshot().toString()
 		assertEquals(false, text.contains("@user:matrix.example.org"))
 		assertEquals(false, text.contains("user"))
+	}
+
+	@Test
+	fun `prepared actions fail closed after session loss or rotation`() {
+		for (transition in listOf("expiry", "logout", "close", "relogin")) {
+			val client = FakeLoginClient(NONE)
+			val session = MatrixAuthSessionImpl(
+				FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org")),
+				client,
+			)
+			session.start()
+			session.submitHomeserver("matrix.example.org")
+			session.submitCredentials("user", "pass")
+			val join = requireNotNull(session.prepareJoinRoom("room"))
+			val direct = requireNotNull(session.prepareDirectChat("user"))
+			when (transition) {
+				"expiry" -> session.expireSession()
+				"logout" -> session.logout()
+				"close" -> session.close()
+				"relogin" -> {
+					session.logout()
+					session.submitHomeserver("matrix.example.org")
+					session.submitCredentials("user", "pass")
+				}
+			}
+			assertEquals(transition, false, join())
+			assertNull(transition, direct())
+			assertEquals(transition, 0, client.joinCount)
+			assertEquals(transition, 0, client.directCount)
+		}
+	}
+
+	@Test
+	fun `prepared actions delegate only while current`() {
+		val client = FakeLoginClient(NONE)
+		val session = MatrixAuthSessionImpl(
+			FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org")),
+			client,
+		)
+		session.start()
+		session.submitHomeserver("matrix.example.org")
+		session.submitCredentials("user", "pass")
+		val join = requireNotNull(session.prepareJoinRoom("room"))
+		val direct = requireNotNull(session.prepareDirectChat("user"))
+		assertEquals(true, join())
+		assertEquals("room", direct())
+		client.directCurrent = false
+		assertNull(direct())
+		assertEquals(1, client.joinCount)
+		assertEquals(1, client.directCount)
 	}
 
 	private fun fakeStoreConfiguration(): MatrixStoreConfiguration = MatrixStoreConfiguration(
@@ -360,11 +468,30 @@ class MatrixAuthSessionImplTest {
 
 	private class FakeDiscoveryClient(private val result: DiscoveryResult) :
 		MatrixHomeserverDiscoveryClient {
-		override fun discover(serverName: String): DiscoveryResult = result
+		var discoveryCount = 0
+		override fun discover(serverName: String): DiscoveryResult = result.also { discoveryCount++ }
 	}
 
-	private class FakeLoginClient(private val result: RecoverableErrorDetail) : MatrixLoginClient {
+	private class FakeLoginClient(private val result: RecoverableErrorDetail) :
+		MatrixLoginClient,
+		MatrixRoomSnapshotClient {
+		var joinCount = 0
+		var directCount = 0
+		var directCurrent = true
+		override fun getJoinedRooms(limit: Int) = emptyList<MatrixRoomSnapshot>()
+		override fun prepareJoinRoom(identifier: String): () -> Boolean = {
+			joinCount++
+			true
+		}
+		override fun prepareDirectChat(userId: String): PreparedDirectChat = object : PreparedDirectChat {
+			override fun isCurrent() = directCurrent
+			override fun start(): String {
+				directCount++
+				return "room"
+			}
+		}
 		var loginCount = 0
+		var lastHomeserverUrl: String? = null
 		var closeCount = 0
 		private var lastUsername: String? = null
 		private var sessionExpiredListener: (() -> Unit)? = null
@@ -384,6 +511,7 @@ class MatrixAuthSessionImplTest {
 			storeConfiguration: MatrixStoreConfiguration?,
 		) = result.also {
 			loginCount++
+			lastHomeserverUrl = homeserverUrl
 			lastUsername = username
 		}
 		override fun restore(storeConfiguration: MatrixStoreConfiguration) =

@@ -42,15 +42,26 @@ internal class ConnectorTypingController(
 		if (now() - lastStart >= RENEW_MS) {
 			lastStart = now()
 			val active = lease
-			session?.send(true) { active.get() && now() - lastEdit < IDLE_MS }
+			try {
+				session?.send(true) { active.get() && now() - lastEdit < IDLE_MS }
+			} catch (_: RuntimeException) {
+				lease.set(false)
+				session = null
+				return
+			}
 		}
 		schedule(tick, maxOf(0L, minOf(lastStart + RENEW_MS, lastEdit + IDLE_MS) - now()))
 	}
 
 	fun stop() {
 		cancel(tick)
-		if (lease.getAndSet(false)) session?.send(false) { true }
-		session = null
+		try {
+			if (lease.getAndSet(false)) session?.send(false) { true }
+		} catch (_: RuntimeException) {
+			// Best-effort typing stop; never crash UI exit/clear/send.
+		} finally {
+			session = null
+		}
 	}
 
 	companion object {

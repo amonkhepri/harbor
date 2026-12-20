@@ -41,6 +41,12 @@ class ConnectorMessageLinksTest {
 			"hTtPs://mixed.case.com/path" to listOf("https://mixed.case.com/path"),
 			"Check https://example.com." to listOf("https://example.com"),
 			"Visit (https://example.com/test) today!" to listOf("https://example.com/test"),
+			"See https://en.wikipedia.org/wiki/Foo_(bar) now" to
+				listOf("https://en.wikipedia.org/wiki/Foo_(bar)"),
+			"(https://en.wikipedia.org/wiki/Foo_(bar))." to
+				listOf("https://en.wikipedia.org/wiki/Foo_(bar)"),
+			"https://example.com/a) text" to listOf("https://example.com/a"),
+			"https://example.com/a(b" to listOf("https://example.com/a"),
 			"Two links: http://first.org and https://second.org/doc" to
 				listOf("http://first.org", "https://second.org/doc"),
 		)
@@ -182,6 +188,71 @@ class ConnectorMessageLinksTest {
 		parent.dispatchTouchEvent(upDrag)
 		shadowOf(Looper.getMainLooper()).idle()
 		assertNull("Link should not be clicked after drag", clickedUrl)
+	}
+
+	@Test
+	fun testMismatchedAndStrayReleasesDoNotClick() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val textView = TextView(activity)
+		activity.setContentView(textView)
+		val clicked = mutableListOf<String>()
+		textView.text = "https://a.org https://b.org"
+		ConnectorMessageLinks.linkify(textView) { clicked.add(it) }
+		textView.measure(
+			View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+			View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY),
+		)
+		textView.layout(0, 0, 1000, 100)
+		val buffer = textView.text as Spannable
+		val secondX = textView.layout.getPrimaryHorizontal(textView.text.indexOf("https://b")) + 2f
+		val movement = textView.movementMethod
+		fun touch(action: Int, x: Float) {
+			val event = MotionEvent.obtain(0, 0, action, x, 10f, 0)
+			movement.onTouchEvent(textView, buffer, event)
+			event.recycle()
+		}
+
+		touch(MotionEvent.ACTION_DOWN, 2f)
+		touch(MotionEvent.ACTION_UP, secondX)
+		touch(MotionEvent.ACTION_UP, secondX)
+		assertTrue("Mismatched and stray releases must not click", clicked.isEmpty())
+	}
+
+	@Test
+	fun testSecondDownCancelsFirstViewsLongPress() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val first = TextView(activity)
+		val second = TextView(activity)
+		parent.addView(first)
+		parent.addView(second)
+		activity.setContentView(parent)
+		var longClicks = 0
+		parent.setOnLongClickListener {
+			longClicks++
+			true
+		}
+		for (view in listOf(first, second)) {
+			view.text = "https://example.com"
+			ConnectorMessageLinks.linkify(view)
+			view.measure(
+				View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+				View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY),
+			)
+			view.layout(0, 0, 1000, 100)
+		}
+		fun touch(view: TextView, action: Int) {
+			val event = MotionEvent.obtain(0, 0, action, 10f, 10f, 0)
+			view.movementMethod.onTouchEvent(view, view.text as Spannable, event)
+			event.recycle()
+		}
+		touch(first, MotionEvent.ACTION_DOWN)
+		touch(second, MotionEvent.ACTION_DOWN)
+		touch(second, MotionEvent.ACTION_CANCEL)
+		shadowOf(Looper.getMainLooper()).idleFor(
+			Duration.ofMillis(ViewConfiguration.getLongPressTimeout().toLong() + 100),
+		)
+		assertEquals("First view must not retain a stale long press", 0, longClicks)
 	}
 
 	@Test

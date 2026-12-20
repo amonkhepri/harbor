@@ -2,6 +2,7 @@ package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.NONE
 import org.briarproject.briar.api.matrix.MatrixDeviceTrustState
+import org.briarproject.briar.api.matrix.MatrixVerificationSessionHandle
 import org.briarproject.briar.api.matrix.MatrixVerificationState
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -17,12 +18,16 @@ import java.util.ArrayList
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicReference
 
 class MatrixDeviceVerificationTest {
-	private val client1 = ReflectiveMatrixHomeserverDiscoveryClient()
-	private val client2 = ReflectiveMatrixHomeserverDiscoveryClient()
+	private val verificationExecutor = Executors.newSingleThreadExecutor()
+	private val client1 = ReflectiveMatrixHomeserverDiscoveryClient(typingExecutor = verificationExecutor)
+	private val client2 = ReflectiveMatrixHomeserverDiscoveryClient(typingExecutor = verificationExecutor)
 
 	@Before fun setUp() {
 		FakeMatrixSdkState.reset()
@@ -31,6 +36,8 @@ class MatrixDeviceVerificationTest {
 	@After fun reset() {
 		client1.close()
 		client2.close()
+		verificationExecutor.shutdown()
+		assertTrue("Verification cleanup did not finish", verificationExecutor.awaitTermination(5, SECONDS))
 		FakeMatrixSdkState.reset()
 	}
 
@@ -65,10 +72,10 @@ class MatrixDeviceVerificationTest {
 
 		assertNotNull(handle1)
 		assertNotNull(handle2)
-		assertTrue(FakeMatrixSdkState.syncServiceStartCalls >= 2)
 
 		assertTrue(latch1Comparing.await(5, SECONDS))
 		assertTrue(latch2Comparing.await(5, SECONDS))
+		assertTrue(FakeMatrixSdkState.syncServiceStartCalls >= 2)
 		assertTrue(FakeMatrixSdkState.verificationAcknowledgeCalls >= 1)
 
 		val comparing1 = state1.get() as MatrixVerificationState.Comparing
@@ -98,42 +105,37 @@ class MatrixDeviceVerificationTest {
 
 	@Test fun `empty verification data fails session and never marks device trusted`() {
 		FakeMatrixSdkState.defaultVerificationEmojis = emptyList()
-		loginBoth()
-		val state1 = AtomicReference<MatrixVerificationState>()
-		val state2 = AtomicReference<MatrixVerificationState>()
-		val latch1Terminal = CountDownLatch(1)
-		val latch2Terminal = CountDownLatch(1)
+		val executor = ControlledExecutor()
+		val first = ReflectiveMatrixHomeserverDiscoveryClient(typingExecutor = executor)
+		val second = ReflectiveMatrixHomeserverDiscoveryClient(typingExecutor = executor)
+		try {
+			assertEquals(NONE, first.login("https://matrix.example.org", "alice", "password"))
+			assertEquals(NONE, second.login("https://matrix.example.org", "alice", "password"))
+			var state1: MatrixVerificationState? = null
+			var state2: MatrixVerificationState? = null
+			val handle2 = second.startVerification({ state2 = it }, 10_000L)
+			val handle1 = first.startVerification({ state1 = it }, 10_000L)
 
-		val handle2 = client2.startVerification({ state ->
-			state2.set(state)
-			if (state is MatrixVerificationState.Failed || state is MatrixVerificationState.Cancelled) {
-				latch2Terminal.countDown()
-			}
-		}, 10_000L)
+			// Drain requests, delegate callbacks and cleanup before resetting the shared fake SDK.
+			while (executor.queue.isNotEmpty()) executor.runQueued()
 
-		val handle1 = client1.startVerification({ state ->
-			state1.set(state)
-			if (state is MatrixVerificationState.Failed || state is MatrixVerificationState.Cancelled) {
-				latch1Terminal.countDown()
-			}
-		}, 10_000L)
+			assertEquals(MatrixVerificationState.Failed, state1)
+			assertEquals(MatrixVerificationState.Failed, state2)
+			assertTrue(FakeMatrixSdkState.verificationCancelCalls >= 1)
+			assertEquals(2, FakeMatrixSdkState.syncServiceStopCalls)
+			assertEquals(MatrixDeviceTrustState.UNVERIFIED, first.getDeviceTrustState())
+			assertEquals(MatrixDeviceTrustState.UNVERIFIED, second.getDeviceTrustState())
 
-		assertNotNull(handle1)
-		assertNotNull(handle2)
-		assertTrue(latch1Terminal.await(5, SECONDS))
-		assertTrue(latch2Terminal.await(5, SECONDS))
-
-		assertEquals(MatrixVerificationState.Failed, state1.get())
-		assertEquals(MatrixVerificationState.Failed, state2.get())
-		assertEquals(MatrixDeviceTrustState.UNVERIFIED, client1.getDeviceTrustState())
-		assertEquals(MatrixDeviceTrustState.UNVERIFIED, client2.getDeviceTrustState())
-		assertTrue(FakeMatrixSdkState.verificationCancelCalls >= 1)
-
-		handle1!!.confirm()
-		handle2!!.confirm()
-		assertEquals(0, FakeMatrixSdkState.verificationApproveCalls)
-		assertEquals(MatrixDeviceTrustState.UNVERIFIED, client1.getDeviceTrustState())
-		assertEquals(MatrixDeviceTrustState.UNVERIFIED, client2.getDeviceTrustState())
+			handle1?.confirm()
+			handle2?.confirm()
+			executor.runQueued()
+			assertEquals(0, FakeMatrixSdkState.verificationApproveCalls)
+			assertEquals(MatrixDeviceTrustState.UNVERIFIED, first.getDeviceTrustState())
+			assertEquals(MatrixDeviceTrustState.UNVERIFIED, second.getDeviceTrustState())
+		} finally {
+			first.close()
+			second.close()
+		}
 	}
 
 	@Test fun `mismatch decline never marks device trusted`() {
@@ -429,6 +431,85 @@ class MatrixDeviceVerificationTest {
 			assertEquals(MatrixVerificationState.Failed, terminalState.get())
 		} finally {
 			testClient.close()
+		}
+	}
+
+	@Test fun `queued cancellation from before reset cannot cancel a new session`() {
+		val executor = ControlledExecutor().apply { allowExecution = true }
+		val client = ReflectiveMatrixHomeserverDiscoveryClient(typingExecutor = executor)
+		try {
+			assertEquals(NONE, client.login("https://matrix.example.org", "alice", "password"))
+			val old = client.startVerification({}, 10_000L)!!
+			executor.allowExecution = false
+			old.cancel()
+			assertTrue(executor.queue.isNotEmpty())
+
+			FakeMatrixSdkState.reset()
+			executor.allowExecution = true
+			assertEquals(NONE, client.login("https://matrix.example.org", "alice", "password"))
+			var state: MatrixVerificationState? = null
+			val current = client.startVerification({ state = it }, 10_000L)!!
+			assertTrue(state is MatrixVerificationState.Comparing)
+			executor.runQueued()
+			assertTrue(state is MatrixVerificationState.Comparing)
+			assertEquals(0, FakeMatrixSdkState.verificationCancelCalls)
+			current.cancel()
+		} finally {
+			client.close()
+		}
+	}
+
+	@Test fun `sync startup rejection fails verification`() = checkRejection(acceptTasks = 0)
+
+	@Test fun `request rejection fails verification`() = checkRejection(acceptTasks = 1)
+
+	@Test fun `timer rejection fails verification`() = checkRejection(rejectTimer = true)
+
+	@Test fun `approval rejection fails verification`() = checkRejection { confirm() }
+
+	@Test fun `decline rejection fails verification`() = checkRejection { decline() }
+
+	@Test fun `cancel rejection preserves cancellation`() =
+		checkRejection(expected = MatrixVerificationState.Cancelled) { cancel() }
+
+	private fun checkRejection(
+		acceptTasks: Int = Int.MAX_VALUE,
+		rejectTimer: Boolean = false,
+		expected: MatrixVerificationState = MatrixVerificationState.Failed,
+		action: (MatrixVerificationSessionHandle.() -> Unit)? = null,
+	) {
+		var remaining = acceptTasks
+		val executor = Executor {
+			if (remaining-- <= 0) throw RejectedExecutionException()
+			it.run()
+		}
+		val timer = ScheduledThreadPoolExecutor(1)
+		val client = ReflectiveMatrixHomeserverDiscoveryClient(
+			typingExecutor = executor,
+			verificationTimerExecutor = timer,
+		)
+		try {
+			assertEquals(NONE, client.login("https://matrix.example.org", "alice", "password"))
+			val stopsBefore = FakeMatrixSdkState.syncServiceStopCalls
+			if (rejectTimer) timer.shutdown()
+			val states = CopyOnWriteArrayList<MatrixVerificationState>()
+			val handle = client.startVerification({ states.add(it) }, 10_000L)
+			if (action == null) {
+				assertNull(handle)
+			} else {
+				assertTrue(states.last() is MatrixVerificationState.Comparing)
+				remaining = 0
+				handle!!.action()
+			}
+			assertEquals(expected, states.last())
+			assertEquals(1, states.count { it == expected })
+			assertEquals(0, FakeMatrixSdkState.verificationApproveCalls)
+			assertEquals(MatrixDeviceTrustState.UNVERIFIED, client.getDeviceTrustState())
+			assertTrue(FakeMatrixSdkState.syncServiceStopCalls > stopsBefore)
+			assertTrue(FakeMatrixSdkState.activeVerificationControllers.isEmpty())
+		} finally {
+			timer.shutdownNow()
+			client.close()
 		}
 	}
 

@@ -115,6 +115,75 @@ class MatrixRoomConnectorTest {
 		assertEquals("!created:example.org", prepared!!.start())
 	}
 
+	@Test fun preparedRoomActionsFailClosedAfterSessionLoss() {
+		for (expired in listOf(true, false)) {
+			val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
+			val calls = mutableListOf<String>()
+			val sender = object : MatrixMessageSendClient by FakeMessageSendClient(true) {
+				override fun prepareMarkUnread(roomId: String) =
+					object : org.briarproject.briar.api.connector.ConnectorUnreadMarker.PreparedMarkUnread {
+						override fun isCurrent() = true
+						override fun markUnread() = calls.add("unread")
+					}
+				override fun prepareLeave(roomId: String) =
+					object : org.briarproject.briar.api.connector.ConnectorRoomLeaver.PreparedLeave {
+						override fun isCurrent() = true
+						override fun leave() = calls.add("leave")
+					}
+			}
+			val rooms = object : MatrixRoomSnapshotClient by FakeRoomSnapshotClient(emptyList()) {
+				override fun prepareAcceptInvitation(roomId: String) =
+					object : org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter.PreparedAccept {
+						override fun isCurrent() = true
+						override fun accept() = calls.add("accept")
+					}
+				override fun prepareDeclineInvitation(roomId: String) =
+					object : org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner.PreparedDecline {
+						override fun isCurrent() = true
+						override fun decline() = calls.add("decline")
+					}
+				override fun prepareDirectChat(userId: String) = object : PreparedDirectChat {
+					override fun isCurrent() = true
+					override fun start(): String {
+						calls.add("direct")
+						return "room"
+					}
+				}
+			}
+			val connector =
+				connector(authSession = auth, messageSendClient = sender, roomSnapshotClient = rooms)
+			val unread = connector.prepareMarkUnread("room")!!
+			val accept = connector.prepareAcceptInvitation("room")!!
+			val decline = connector.prepareDeclineInvitation("room")!!
+			val direct = connector.prepareDirectChat("user")!!
+			val leave = connector.prepareLeave("room")!!
+			assertTrue(unread.isCurrent())
+			assertTrue(accept.isCurrent())
+			assertTrue(decline.isCurrent())
+			assertTrue(direct.isCurrent())
+			assertTrue(leave.isCurrent())
+			assertTrue(unread.markUnread())
+			assertTrue(accept.accept())
+			assertTrue(decline.decline())
+			assertEquals("room", direct.start())
+			assertTrue(leave.leave())
+			assertEquals(listOf("unread", "accept", "decline", "direct", "leave"), calls)
+			calls.clear()
+			if (expired) auth.expireSession() else auth.state = MatrixAuthState.CLOSED
+			assertFalse(unread.isCurrent())
+			assertFalse(accept.isCurrent())
+			assertFalse(decline.isCurrent())
+			assertFalse(direct.isCurrent())
+			assertFalse(leave.isCurrent())
+			assertFalse(unread.markUnread())
+			assertFalse(accept.accept())
+			assertFalse(decline.decline())
+			assertNull(direct.start())
+			assertFalse(leave.leave())
+			assertTrue(calls.isEmpty())
+		}
+	}
+
 	@Test
 	fun `enabled and reports authorized only when the auth session is ready`() {
 		val authSession = FakeMatrixAuthSession(MatrixAuthState.CREDENTIAL_ENTRY)

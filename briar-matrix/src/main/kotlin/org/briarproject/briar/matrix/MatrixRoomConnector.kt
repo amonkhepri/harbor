@@ -5,6 +5,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedN
 import org.briarproject.bramble.api.system.Clock
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
+import org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat
 import org.briarproject.briar.api.connector.ConnectorFileSender
 import java.io.File
 import org.briarproject.briar.api.connector.ConnectorImageSender
@@ -97,7 +98,11 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorTypingObserver,
 	ConnectorThumbnailLoader,
 	ConnectorOlderMessageLoader,
-	ConnectorReconnectAction {
+	ConnectorReconnectAction,
+	org.briarproject.briar.api.connector.ConnectorDecryptionRetry {
+	override fun retryDecryption(threadId: String, sessionId: String): Boolean =
+		isAuthorized() && messageSnapshotClient.retryDecryption(threadId, sessionId)
+
 	override val source: ConnectorSource = ConnectorSources.MATRIX
 
 	override fun isEnabled(): Boolean = true
@@ -288,6 +293,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			text = snapshot.bodyText,
 			sourceMessageOrder = snapshot.originServerTimestampSeconds,
 			type = snapshot.type,
+			decryptionSessionId = snapshot.decryptionSessionId,
 			isEdited = snapshot.isEdited,
 			isReply = snapshot.isReply,
 			replyReference = snapshot.replyReference,
@@ -348,26 +354,54 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		return messageSendClient.markRead(threadId)
 	}
 
-	override fun prepareMarkUnread(threadId: String): ConnectorUnreadMarker.PreparedMarkUnread? =
-		if (isAuthorized()) messageSendClient.prepareMarkUnread(threadId) else null
+	override fun prepareMarkUnread(threadId: String): ConnectorUnreadMarker.PreparedMarkUnread? {
+		if (!isAuthorized()) return null
+		val prepared = messageSendClient.prepareMarkUnread(threadId) ?: return null
+		return object : ConnectorUnreadMarker.PreparedMarkUnread {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun markUnread() = isCurrent() && prepared.markUnread()
+		}
+	}
 
 	override fun prepareAcceptInvitation(
 		threadId: String,
-	): ConnectorRoomInvitationAccepter.PreparedAccept? =
-		if (isAuthorized()) roomSnapshotClient.prepareAcceptInvitation(threadId) else null
+	): ConnectorRoomInvitationAccepter.PreparedAccept? {
+		if (!isAuthorized()) return null
+		val prepared = roomSnapshotClient.prepareAcceptInvitation(threadId) ?: return null
+		return object : ConnectorRoomInvitationAccepter.PreparedAccept {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun accept() = isCurrent() && prepared.accept()
+		}
+	}
 
 	override fun prepareDeclineInvitation(
 		threadId: String,
-	): ConnectorRoomInvitationDecliner.PreparedDecline? =
-		if (isAuthorized()) roomSnapshotClient.prepareDeclineInvitation(threadId) else null
+	): ConnectorRoomInvitationDecliner.PreparedDecline? {
+		if (!isAuthorized()) return null
+		val prepared = roomSnapshotClient.prepareDeclineInvitation(threadId) ?: return null
+		return object : ConnectorRoomInvitationDecliner.PreparedDecline {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun decline() = isCurrent() && prepared.decline()
+		}
+	}
 
-	override fun prepareDirectChat(
-		userId: String,
-	): org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat? =
-		if (isAuthorized()) roomSnapshotClient.prepareDirectChat(userId) else null
+	override fun prepareDirectChat(userId: String): PreparedDirectChat? {
+		if (!isAuthorized()) return null
+		val prepared = roomSnapshotClient.prepareDirectChat(userId) ?: return null
+		return object : PreparedDirectChat {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun start() = if (isCurrent()) prepared.start() else null
+		}
+	}
 
-	override fun prepareLeave(threadId: String): ConnectorRoomLeaver.PreparedLeave? =
-		if (isAuthorized()) messageSendClient.prepareLeave(threadId) else null
+	override fun prepareLeave(threadId: String): ConnectorRoomLeaver.PreparedLeave? {
+		if (!isAuthorized()) return null
+		val prepared = messageSendClient.prepareLeave(threadId) ?: return null
+		return object : ConnectorRoomLeaver.PreparedLeave {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun leave() = isCurrent() && prepared.leave()
+		}
+	}
 
 	override fun deleteMessage(threadId: String, messageId: String): Boolean {
 		if (!isAuthorized()) return false

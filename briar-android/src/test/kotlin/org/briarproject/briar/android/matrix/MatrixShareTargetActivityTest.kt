@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.view.View
+import android.widget.Button
 import android.widget.ListView
 import android.widget.TextView
 import org.briarproject.briar.BuildConfig
@@ -40,6 +42,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -82,14 +85,18 @@ class MatrixShareTargetActivityTest {
 		Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
 
 	/** Shows the target without `onCreate()`, which needs the real application's Dagger graph. */
-	private fun show(intent: Intent = share(), enabled: Boolean = true): MatrixShareTargetActivity {
+	private fun show(
+		intent: Intent = share(),
+		enabled: Boolean = true,
+		executor: Executor = Executor { it.run() },
+	): MatrixShareTargetActivity {
 		Localizer.initialize(application.getSharedPreferences("test", 0))
 		val activity = Robolectric.buildActivity(MatrixShareTargetActivity::class.java, intent).get()
 		activity.setTheme(R.style.BriarTheme)
 		activity.connectorRegistry = object : ConnectorRegistry {
 			override val connectors = listOf(connector)
 		}
-		activity.ioExecutor = Executor { it.run() }
+		activity.ioExecutor = executor
 		activity.showShareTarget(enabled)
 		shadowOf(activity.mainLooper).idle()
 		return activity
@@ -97,6 +104,9 @@ class MatrixShareTargetActivityTest {
 
 	private fun status(activity: MatrixShareTargetActivity) =
 		activity.findViewById<TextView>(R.id.matrixShareStatus).text.toString()
+
+	private fun retry(activity: MatrixShareTargetActivity) =
+		activity.findViewById<Button>(R.id.matrixShareRetry)
 
 	private fun rooms(activity: MatrixShareTargetActivity) =
 		activity.findViewById<ListView>(R.id.matrixShareRooms)
@@ -180,12 +190,73 @@ class MatrixShareTargetActivityTest {
 		assertFalse(activity.isFinishing)
 		assertEquals(application.getString(R.string.matrix_share_signed_out), status(activity))
 		assertEquals(0, rooms(activity).adapter.count)
+		assertEquals(View.GONE, retry(activity).visibility)
 	}
 
-	@Test fun emptyAndFailedRoomListsExplainThemselves() {
-		assertEquals(application.getString(R.string.matrix_share_no_rooms), status(show()))
+	@Test fun emptyRoomListHidesRetry() {
+		val activity = show()
+		assertEquals(application.getString(R.string.matrix_share_no_rooms), status(activity))
+		assertEquals(View.GONE, retry(activity).visibility)
+	}
+
+	@Test fun retryRecoversRoomsAndPreservesSharedDraftWithoutOverlappingLoads() {
+		val tasks = mutableListOf<Runnable>()
 		connector.failing = true
-		assertEquals(application.getString(R.string.matrix_share_failed), status(show()))
+		val activity = show(executor = Executor { tasks.add(it) })
+		assertEquals(application.getString(R.string.matrix_share_loading), status(activity))
+		tasks.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(application.getString(R.string.matrix_share_failed), status(activity))
+		assertEquals(View.VISIBLE, retry(activity).visibility)
+
+		connector.failing = false
+		connector.threads = listOf(room("!recovered:example.org", "Recovered"))
+		retry(activity).performClick()
+		assertEquals(application.getString(R.string.matrix_share_loading), status(activity))
+		assertEquals(View.GONE, retry(activity).visibility)
+		assertFalse(retry(activity).isEnabled)
+		retry(activity).performClick()
+		assertEquals(1, tasks.size)
+		tasks.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(application.getString(R.string.matrix_share_choose_room), status(activity))
+		assertEquals(View.GONE, retry(activity).visibility)
+		assertEquals("Recovered", rooms(activity).adapter.getItem(0))
+		shadowOf(rooms(activity)).performItemClick(0)
+		val started = shadowOf(application).nextStartedActivity
+		assertEquals(
+			"!recovered:example.org",
+			started.getStringExtra(ConnectorConversationActivity.THREAD_ID),
+		)
+		assertEquals(
+			"https://example.org",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!recovered:example.org"),
+		)
+	}
+
+	@Test fun rejectedLoadCanRetryAndPreservesSharedDraft() {
+		var rejecting = true
+		connector.threads = listOf(room("!recovered:example.org", "Recovered"))
+		val activity = show(
+			executor = Executor {
+				if (rejecting) throw RejectedExecutionException()
+				it.run()
+			},
+		)
+		assertEquals(application.getString(R.string.matrix_share_failed), status(activity))
+		assertEquals(View.VISIBLE, retry(activity).visibility)
+		assertTrue(retry(activity).isEnabled)
+
+		rejecting = false
+		retry(activity).performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(application.getString(R.string.matrix_share_choose_room), status(activity))
+		assertEquals("Recovered", rooms(activity).adapter.getItem(0))
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertEquals(
+			"https://example.org",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!recovered:example.org"),
+		)
 	}
 
 	@Test fun chosenRoomOpensWithTheSharedTextAsDraftAndInvitesAreNotOffered() {
@@ -222,6 +293,35 @@ class MatrixShareTargetActivityTest {
 		assertTrue(activity.isFinishing)
 	}
 
+	@Test fun roomLabelsDisambiguateDuplicatesAndBlankTitles() {
+		connector.threads = listOf(
+			room("!blank:example.org", "  "),
+			room("!a:example.org", "General"),
+			room("!b:example.org", "General"),
+			room("!unique:example.org", "Unique"),
+		)
+		val list = rooms(show())
+		assertEquals(
+			listOf(
+				"!blank:example.org",
+				"General (!a:example.org)",
+				"General (!b:example.org)",
+				"Unique",
+			),
+			(0 until list.adapter.count).map { list.adapter.getItem(it) },
+		)
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!b:example.org", "Existing")
+		shadowOf(list).performItemClick(2)
+		val started = shadowOf(application).nextStartedActivity
+		assertEquals("!b:example.org", started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
+		assertEquals("General", started.getStringExtra(ConnectorConversationActivity.THREAD_TITLE))
+		assertEquals(
+			"Existing\nhttps://example.org",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!b:example.org"),
+		)
+		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"))
+	}
+
 	@Test fun sharedTextIsAppendedToAnExistingDraft() {
 		connector.threads = listOf(room("!a:example.org", "Room A"))
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
@@ -230,5 +330,42 @@ class MatrixShareTargetActivityTest {
 			"See this:\nhttps://example.org",
 			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"),
 		)
+	}
+
+	@Test fun invisibleTitlesUseRoomIdsAndKeepTheSelectedRoomsDraft() {
+		connector.threads = listOf(
+			room("!invisible:example.org", "\u200B\u200D\uFEFF"),
+			room("!space:example.org", " \t\u00A0"),
+			room("!control:example.org", "\u0000\uD800"),
+			room("!emoji:example.org", "🏠"),
+			room("!visible:example.org", "\u200BRoom"),
+		)
+		val list = rooms(show())
+		assertEquals(
+			listOf(
+				"!invisible:example.org",
+				"!space:example.org",
+				"!control:example.org",
+				"🏠",
+				"\u200BRoom",
+			),
+			(0 until list.adapter.count).map { list.adapter.getItem(it) },
+		)
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!invisible:example.org", "Existing")
+		shadowOf(list).performItemClick(0)
+		val started = shadowOf(application).nextStartedActivity
+		assertEquals(
+			"!invisible:example.org",
+			started.getStringExtra(ConnectorConversationActivity.THREAD_ID),
+		)
+		assertEquals(
+			"\u200B\u200D\uFEFF",
+			started.getStringExtra(ConnectorConversationActivity.THREAD_TITLE),
+		)
+		assertEquals(
+			"Existing\nhttps://example.org",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!invisible:example.org"),
+		)
+		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!space:example.org"))
 	}
 }

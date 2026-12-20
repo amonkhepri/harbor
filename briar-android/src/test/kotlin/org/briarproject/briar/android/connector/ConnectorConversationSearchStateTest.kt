@@ -25,6 +25,28 @@ class ConnectorConversationSearchStateTest {
 	}
 
 	@Test
+	fun telegramPhotoCaptionsAreSearchableOnlyWhenConfirmedAndNonBlank() {
+		val photo = item("1", "Hello Caption").copy(
+			connectorSource = ConnectorSources.TELEGRAM,
+			type = ConnectorMessageType.PHOTO,
+		)
+		val messages = listOf(
+			photo,
+			photo.copy(connectorMessageId = "2", text = ""),
+			photo.copy(connectorMessageId = "3", text = "  "),
+			photo.copy(connectorMessageId = "4", localEchoStatus = ConnectorLocalEchoStatus.PENDING),
+			photo.copy(connectorMessageId = "5", localEchoStatus = ConnectorLocalEchoStatus.FAILED),
+			photo.copy(connectorMessageId = "6", type = ConnectorMessageType.FILE),
+			photo.copy(connectorMessageId = "7", type = ConnectorMessageType.UNDECRYPTABLE),
+		)
+		assertEquals(
+			listOf(photo.stableId),
+			ConnectorConversationSearchState.findMatches(messages, "hELLo"),
+		)
+		assertEquals(emptyList<String>(), ConnectorConversationSearchState.findMatches(messages, "  "))
+	}
+
+	@Test
 	fun blankQueryClearsSelectionAndUnmatchedQueryReportsNoMatches() {
 		val messages = listOf(item("1", "hello"))
 		val active = ConnectorConversationSearchState().withQuery("hello", messages)
@@ -48,7 +70,7 @@ class ConnectorConversationSearchStateTest {
 
 	@Test
 	fun refreshKeepsSelectionWhenStillMatchedAndFallsBackToFirstMatchOtherwise() {
-		val messages = listOf(item("1", "a"), item("2", "a"))
+		val messages = listOf(item("1", "a"), telegramPhoto("2", "a"))
 		val selected = ConnectorConversationSearchState().withQuery("a", messages).next()
 		assertEquals(messages[1].stableId, selected.selectedId)
 		assertEquals(messages[1].stableId, selected.withMessages(messages.reversed()).selectedId)
@@ -63,7 +85,7 @@ class ConnectorConversationSearchStateTest {
 		val messages = listOf(
 			item("1", "x").copy(dateMillis = day),
 			item("2", "hit").copy(dateMillis = day + 1_000L),
-			item("3", "hit").copy(dateMillis = 3 * day),
+			telegramPhoto("3", "hit").copy(dateMillis = 3 * day),
 		)
 		val rows = messages.toTimelineRows()
 		val state = ConnectorConversationSearchState().withQuery("hit", messages)
@@ -86,6 +108,11 @@ class ConnectorConversationSearchStateTest {
 		val selected = ConnectorConversationSearchState().withQuery("hit", current)
 		assertEquals(current[1].stableId, selected.withMessages(merged).selectedId)
 	}
+
+	private fun telegramPhoto(id: String, text: String) = item(id, text).copy(
+		connectorSource = ConnectorSources.TELEGRAM,
+		type = ConnectorMessageType.PHOTO,
+	)
 
 	private fun item(id: String, text: String) = ConnectorConversationMessageItem(
 		ConnectorSources.MATRIX,
