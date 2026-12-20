@@ -18,14 +18,16 @@ import java.util.ArrayList
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicReference
 
 class MatrixDeviceVerificationTest {
-	private val client1 = ReflectiveMatrixHomeserverDiscoveryClient()
-	private val client2 = ReflectiveMatrixHomeserverDiscoveryClient()
+	private val verificationExecutor = Executors.newSingleThreadExecutor()
+	private val client1 = ReflectiveMatrixHomeserverDiscoveryClient(typingExecutor = verificationExecutor)
+	private val client2 = ReflectiveMatrixHomeserverDiscoveryClient(typingExecutor = verificationExecutor)
 
 	@Before fun setUp() {
 		FakeMatrixSdkState.reset()
@@ -34,6 +36,8 @@ class MatrixDeviceVerificationTest {
 	@After fun reset() {
 		client1.close()
 		client2.close()
+		verificationExecutor.shutdown()
+		assertTrue("Verification cleanup did not finish", verificationExecutor.awaitTermination(5, SECONDS))
 		FakeMatrixSdkState.reset()
 	}
 
@@ -427,6 +431,31 @@ class MatrixDeviceVerificationTest {
 			assertEquals(MatrixVerificationState.Failed, terminalState.get())
 		} finally {
 			testClient.close()
+		}
+	}
+
+	@Test fun `queued cancellation from before reset cannot cancel a new session`() {
+		val executor = ControlledExecutor().apply { allowExecution = true }
+		val client = ReflectiveMatrixHomeserverDiscoveryClient(typingExecutor = executor)
+		try {
+			assertEquals(NONE, client.login("https://matrix.example.org", "alice", "password"))
+			val old = client.startVerification({}, 10_000L)!!
+			executor.allowExecution = false
+			old.cancel()
+			assertTrue(executor.queue.isNotEmpty())
+
+			FakeMatrixSdkState.reset()
+			executor.allowExecution = true
+			assertEquals(NONE, client.login("https://matrix.example.org", "alice", "password"))
+			var state: MatrixVerificationState? = null
+			val current = client.startVerification({ state = it }, 10_000L)!!
+			assertTrue(state is MatrixVerificationState.Comparing)
+			executor.runQueued()
+			assertTrue(state is MatrixVerificationState.Comparing)
+			assertEquals(0, FakeMatrixSdkState.verificationCancelCalls)
+			current.cancel()
+		} finally {
+			client.close()
 		}
 	}
 

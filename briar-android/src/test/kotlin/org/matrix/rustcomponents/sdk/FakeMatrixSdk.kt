@@ -1322,7 +1322,8 @@ class MalformedRoom(
 
 class SessionVerificationController(private val client: Client? = null) : AutoCloseable {
 	private var controllerDelegate: SessionVerificationControllerDelegate? = null
-	var isClosed = false
+	@Volatile var isClosed = false
+		private set
 
 	init {
 		FakeMatrixSdkState.activeVerificationControllers.add(this)
@@ -1332,10 +1333,12 @@ class SessionVerificationController(private val client: Client? = null) : AutoCl
 		FakeMatrixSdkState.activeVerificationControllers.firstOrNull { it !== this && !it.isClosed }
 
 	fun setDelegate(delegate: SessionVerificationControllerDelegate) {
+		if (isClosed) return
 		this.controllerDelegate = delegate
 	}
 
 	suspend fun requestDeviceVerification() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationRequestCalls++
 		if (FakeMatrixSdkState.failVerificationRequest) {
 			throw IllegalStateException("forced verification request failure")
@@ -1364,15 +1367,18 @@ class SessionVerificationController(private val client: Client? = null) : AutoCl
 	}
 
 	suspend fun acknowledgeVerificationRequest(senderId: String, flowId: String) {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationAcknowledgeCalls++
 	}
 
 	suspend fun acceptVerificationRequest() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationAcceptCalls++
 		peer()?.controllerDelegate?.didAcceptVerificationRequest()
 	}
 
 	suspend fun startSasVerification() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationStartSasCalls++
 		val peer = peer()
 		controllerDelegate?.didStartSasVerification()
@@ -1386,6 +1392,7 @@ class SessionVerificationController(private val client: Client? = null) : AutoCl
 	}
 
 	suspend fun approveVerification() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationApproveCalls++
 		val peer = peer()
 		if (peer != null) {
@@ -1402,6 +1409,7 @@ class SessionVerificationController(private val client: Client? = null) : AutoCl
 	}
 
 	suspend fun declineVerification() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationDeclineCalls++
 		FakeMatrixSdkState.verified = false
 		val peer = peer()
@@ -1410,6 +1418,7 @@ class SessionVerificationController(private val client: Client? = null) : AutoCl
 	}
 
 	suspend fun cancelVerification() {
+		if (isClosed) return
 		FakeMatrixSdkState.verificationCancelCalls++
 		FakeMatrixSdkState.verified = false
 		val peer = peer()
@@ -1704,7 +1713,7 @@ object FakeMatrixSdkState {
 		failVerificationRequest = false
 		customVerificationRequestSenderId = null
 		defaultVerificationEmojis = initialDefaultVerificationEmojis
-		activeVerificationControllers.clear()
+		activeVerificationControllers.toList().forEach { it.close() }
 		peerVerificationController = null
 		approvedControllers.clear()
 		verified = false
