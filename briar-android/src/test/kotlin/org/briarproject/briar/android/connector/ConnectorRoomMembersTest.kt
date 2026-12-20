@@ -131,6 +131,65 @@ class ConnectorRoomMembersTest {
 	}
 
 	@Test
+	fun rejectedMembersLoadRecoversOnRetry() {
+		val connector = FakeMembersConnector(
+			pages = ArrayDeque(
+				listOf(MemberPage(listOf(Member("@alice:example.org", "Alice", JOINED)))),
+			),
+		)
+		var reject = true
+		val activity = newActivity(
+			connector,
+			Executor {
+				if (reject) throw RejectedExecutionException()
+				it.run()
+			},
+		)
+		activity.showRoomMembers()
+		val dialog = activity.activeMembersDialog!!
+		val retry = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertTrue(dialog.isShowing)
+		assertEquals(0, connector.loadCalls)
+		assertEquals(activity.getString(R.string.connector_room_members_failed), messageText(dialog))
+		assertEquals(View.VISIBLE, retry.visibility)
+		assertTrue(retry.isEnabled)
+
+		reject = false
+		retry.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(1, connector.loadCalls)
+		assertEquals("Alice", messageText(dialog))
+		assertEquals(View.GONE, retry.visibility)
+	}
+
+	@Test
+	fun rejectedMembersLoadIgnoresCancellationAndDismissesInvalidSession() {
+		for (cancel in listOf(true, false)) {
+			val connector = FakeMembersConnector()
+			lateinit var dialog: androidx.appcompat.app.AlertDialog
+			val activity = newActivity(
+				connector,
+				Executor {
+					dialog = shownDialog()
+					if (cancel) dialog.cancel() else connector.current = false
+					throw RejectedExecutionException()
+				},
+			)
+			activity.showRoomMembers()
+			shadowOf(activity.mainLooper).idle()
+			assertFalse(dialog.isShowing)
+			assertEquals(0, connector.loadCalls)
+			assertEquals(
+				activity.getString(R.string.connector_room_members_loading),
+				messageText(dialog),
+			)
+			val retry = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+			assertEquals(View.GONE, retry.visibility)
+			assertFalse(retry.isEnabled)
+		}
+	}
+
+	@Test
 	fun cancelledDialogFenceSkipsExecutionAndIgnoresInFlightCompletion() {
 		val pending = ArrayList<Runnable>()
 		val connector = FakeMembersConnector(
@@ -217,7 +276,10 @@ class ConnectorRoomMembersTest {
 		assertEquals(0, connector.notifications.calls)
 		assertTrue(button.isEnabled)
 		assertEquals(activity.getString(R.string.connector_conversation_refresh), button.text.toString())
-		assertEquals(activity.getString(R.string.connector_room_notifications_failed), messageText(dialog))
+		assertEquals(
+			activity.getString(R.string.connector_room_notifications_failed),
+			messageText(dialog),
+		)
 
 		reject = false
 		button.performClick()
@@ -265,7 +327,10 @@ class ConnectorRoomMembersTest {
 		val activity = newActivity(
 			connector,
 			Executor {
-				onSubmit?.let { hook -> hook(); throw RejectedExecutionException() }
+				onSubmit?.let { hook ->
+					hook()
+					throw RejectedExecutionException()
+				}
 				it.run()
 			},
 		)
@@ -341,8 +406,9 @@ class ConnectorRoomMembersTest {
 				}
 			}
 
-		override fun prepareRoomNotifications(threadId: String): ConnectorRoomNotifications.PreparedNotifications =
-			notifications
+		override fun prepareRoomNotifications(
+			threadId: String,
+		): ConnectorRoomNotifications.PreparedNotifications = notifications
 	}
 
 	private class FakeNotifications : ConnectorRoomNotifications.PreparedNotifications {

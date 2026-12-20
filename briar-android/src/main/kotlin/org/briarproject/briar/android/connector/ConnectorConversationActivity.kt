@@ -1145,23 +1145,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			retryButton?.visibility = View.GONE
 			retryButton?.isEnabled = false
 			dialog.setMessage(getString(R.string.connector_room_members_loading))
-			ioExecutor.execute {
-				if (cancelled.get() || activeMembersDialog !== dialog || requestId.get() != req) {
-					return@execute
-				}
-				if (!prepared.isCurrent()) {
-					runOnUiThread {
-						if (!cancelled.get() && !isFinishing && !isDestroyed && dialog.isShowing) {
-							dialog.dismiss()
-						}
-					}
-					return@execute
-				}
-				val page = try {
-					prepared.loadMembers(ROOM_MEMBERS_PAGE_SIZE)
-				} catch (_: RuntimeException) {
-					null
-				}
+			fun complete(page: ConnectorRoomMembers.MemberPage?) {
 				runOnUiThread {
 					if (cancelled.get() ||
 						isFinishing ||
@@ -1185,6 +1169,30 @@ class ConnectorConversationActivity : BriarActivity() {
 						retryButton?.isEnabled = false
 					}
 				}
+			}
+			val task = Runnable {
+				if (cancelled.get() || activeMembersDialog !== dialog || requestId.get() != req) {
+					return@Runnable
+				}
+				if (!prepared.isCurrent()) {
+					runOnUiThread {
+						if (!cancelled.get() && !isFinishing && !isDestroyed && dialog.isShowing) {
+							dialog.dismiss()
+						}
+					}
+					return@Runnable
+				}
+				val page = try {
+					prepared.loadMembers(ROOM_MEMBERS_PAGE_SIZE)
+				} catch (_: RuntimeException) {
+					null
+				}
+				complete(page)
+			}
+			try {
+				ioExecutor.execute(task)
+			} catch (_: RuntimeException) {
+				complete(null)
 			}
 		}
 		dialog.show()
