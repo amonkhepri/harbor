@@ -4,8 +4,10 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.DialogInterface
 import android.view.View
 import android.widget.EditText
+import android.widget.TextView
 import androidx.appcompat.app.ActionBar
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
@@ -14,6 +16,8 @@ import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOINED
 import org.briarproject.briar.api.connector.ConnectorSources
+import org.briarproject.briar.api.connector.ConnectorTextSender
+import org.briarproject.briar.api.connector.ConnectorThread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -29,7 +33,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
+import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
+import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
@@ -38,6 +44,56 @@ class ConnectorConversationActivityTest {
 	@Before
 	fun setUp() {
 		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+	}
+
+	@Test
+	fun forwardPreviewCanBeCancelledAndRepeatedConfirmationSendsOriginalOnce() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		activity.ioExecutor = Executor { it.run() }
+		val sent = mutableListOf<Pair<String, String>>()
+		val sender = object : ConnectorTextSender {
+			override fun sendText(threadId: String, text: String): Boolean {
+				sent.add(threadId to text)
+				return true
+			}
+		}
+		val target = ConnectorThread(
+			ConnectorSources.MATRIX,
+			"!selected:example.org",
+			"Team",
+			1000,
+			"latest",
+			false,
+			ConnectorMessageType.TEXT,
+		)
+		val prefix = "<b>" + "x".repeat(156) + "🌊"
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!source:example.org",
+			"$1",
+			1000L,
+			false,
+			prefix + "hidden tail",
+			ConnectorMessageType.TEXT,
+		)
+
+		activity.showForwardConfirm(item, sender, target)
+		val dialog = activity.getActiveForwardDialog()!!
+		val message = dialog.findViewById<TextView>(android.R.id.message)!!.text.toString()
+		assertTrue(message.contains(target.threadId))
+		assertTrue(message.endsWith("$prefix…"))
+		assertTrue(sent.isEmpty())
+		dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		ShadowLooper.idleMainLooper()
+		assertTrue(sent.isEmpty())
+
+		activity.showForwardConfirm(item, sender, target)
+		val confirm = activity.getActiveForwardDialog()!!.getButton(DialogInterface.BUTTON_POSITIVE)
+		confirm.performClick()
+		confirm.performClick()
+		ShadowLooper.idleMainLooper()
+		assertEquals(listOf(target.threadId to item.text), sent)
 	}
 
 	@Test

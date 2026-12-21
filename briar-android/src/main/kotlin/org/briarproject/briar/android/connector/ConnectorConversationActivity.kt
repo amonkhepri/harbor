@@ -2555,6 +2555,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeForwardDialog = ConnectorForwardTargetPicker.showConfirmDialog(
 			this,
 			target,
+			messageText = item.text,
 			onConfirm = {
 				sendForwardedMessage(item.text, sender, target.threadId)
 			},
