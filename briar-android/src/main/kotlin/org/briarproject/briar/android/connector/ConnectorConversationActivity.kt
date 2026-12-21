@@ -488,7 +488,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			null -> null
 		}
 
-		internal fun topicSubtitle(topic: String?): String? {
+		private fun normalizeHeaderText(topic: String?): String? {
 			val text = StringBuilder()
 			var index = 0
 			while (topic != null && index < topic.length) {
@@ -503,8 +503,11 @@ class ConnectorConversationActivity : BriarActivity() {
 						text.appendCodePoint(point)
 				}
 			}
-			val normalized = text.toString().trim()
-			if (normalized.isEmpty()) return null
+			return text.toString().trim().takeIf { it.isNotEmpty() }
+		}
+
+		internal fun topicSubtitle(topic: String?): String? {
+			val normalized = normalizeHeaderText(topic) ?: return null
 			return if (normalized.codePointCount(0, normalized.length) > 120) {
 				normalized.substring(0, normalized.offsetByCodePoints(0, 119)).trimEnd() + "…"
 			} else {
@@ -1785,7 +1788,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	internal fun bindRoomDetails(topic: String?, canonicalAlias: String?) {
 		val header = findViewById<View>(androidx.appcompat.R.id.action_bar) ?: return
-		val alias = canonicalAlias?.trim()?.takeIf { it.isNotBlank() }
+		val alias = normalizeHeaderText(canonicalAlias)
 		val description = topic?.replace("\r\n", "\n")?.replace('\r', '\n')
 			?.replace(Regex("[\\p{Cc}\\p{Cf}\\p{Cs}&&[^\\n\\t]]"), "")
 			?.trim()?.takeIf { it.isNotEmpty() }
@@ -1802,6 +1805,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		roomDetailsDialog?.setMessage(message)
 		header.setOnClickListener {
+			if (isFinishing || isDestroyed) return@setOnClickListener
 			if (roomDetailsDialog?.isShowing == true) return@setOnClickListener
 			val dialog = AlertDialog.Builder(this)
 				.setTitle(R.string.connector_room_details)

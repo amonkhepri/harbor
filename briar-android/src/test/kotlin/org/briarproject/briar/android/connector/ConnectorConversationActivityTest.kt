@@ -423,6 +423,36 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun roomDetailsNormalizeAliasWithoutTruncatingIt() {
+		val activity = attachActivityForDialogs()
+		activity.supportActionBar
+		val header = activity.findViewById<View>(androidx.appcompat.R.id.action_bar)
+		activity.bindRoomDetails(null, "\u200b\u0000\ud800\n")
+		assertFalse(header.isClickable)
+
+		val name = "a".repeat(130)
+		activity.bindRoomDetails(null, "#$name\u202e\u0000\ud800\n\t room:example.org")
+		assertTrue(header.performClick())
+		val dialog = getField<AlertDialog>(activity, "roomDetailsDialog")
+		assertEquals(
+			"Canonical alias: #$name room:example.org",
+			dialog.findViewById<TextView>(android.R.id.message)!!.text,
+		)
+		dialog.dismiss()
+	}
+
+	@Test
+	fun finishingActivityIgnoresRoomHeaderClick() {
+		val activity = attachActivityForDialogs()
+		activity.supportActionBar
+		val header = activity.findViewById<View>(androidx.appcompat.R.id.action_bar)
+		activity.bindRoomDetails("Room topic", null)
+		activity.finish()
+		assertTrue(header.performClick())
+		assertNull(getField<AlertDialog?>(activity, "roomDetailsDialog"))
+	}
+
+	@Test
 	fun topicSubtitleNormalizesWhitespaceAndRemovesControls() {
 		assertEquals(
 			"Room purpose here",
