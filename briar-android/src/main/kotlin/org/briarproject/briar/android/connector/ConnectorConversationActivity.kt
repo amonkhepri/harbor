@@ -594,6 +594,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	)
 	private lateinit var sourceName: String
 	private var threadId = ""
+	private var roomDetailsDialog: AlertDialog? = null
 	private var roomAlias: String? = null
 	private lateinit var composeBar: View
 	private lateinit var composeText: EditText
@@ -935,6 +936,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			olderRows = emptyList()
 			threadId = newThreadId
 			roomAlias = null
+			supportActionBar?.subtitle = null
+			bindRoomDetails(null, null)
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
 			restoreDraft(null)
 			configureDecryptionRetry()
@@ -1424,6 +1427,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	override fun onDestroy() {
+		roomDetailsDialog?.dismiss()
 		olderGeneration++
 		stopRoomObserver()
 		stopTypingObserver()
@@ -1779,6 +1783,38 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	internal fun bindRoomDetails(topic: String?, canonicalAlias: String?) {
+		val header = findViewById<View>(androidx.appcompat.R.id.action_bar) ?: return
+		val alias = canonicalAlias?.trim()?.takeIf { it.isNotBlank() }
+		val description = topic?.replace("\r\n", "\n")?.replace('\r', '\n')
+			?.replace(Regex("[\\p{Cc}\\p{Cf}\\p{Cs}&&[^\\n\\t]]"), "")
+			?.trim()?.takeIf { it.isNotEmpty() }
+		val message = listOfNotNull(
+			alias?.let { getString(R.string.connector_room_alias, it) },
+			description,
+		).joinToString("\n\n")
+		if (message.isEmpty()) {
+			roomDetailsDialog?.dismiss()
+			roomDetailsDialog = null
+			header.setOnClickListener(null)
+			header.isClickable = false
+			return
+		}
+		roomDetailsDialog?.setMessage(message)
+		header.setOnClickListener {
+			if (roomDetailsDialog?.isShowing == true) return@setOnClickListener
+			val dialog = AlertDialog.Builder(this)
+				.setTitle(R.string.connector_room_details)
+				.setMessage(message)
+				.setPositiveButton(android.R.string.ok, null)
+				.show()
+			roomDetailsDialog = dialog
+			dialog.setOnDismissListener {
+				if (roomDetailsDialog === dialog) roomDetailsDialog = null
+			}
+		}
+	}
+
 	private fun showMessages(
 		loadGeneration: Long,
 		state: ConnectorConversationMessageListState,
@@ -1792,6 +1828,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			try {
 				if (!loadOwner.owns(loadGeneration)) return@runOnUiThread
 				if (availabilityState == EMPTY) roomAlias = canonicalAlias
+				if (connector?.source?.id == ConnectorSources.MATRIX_ID) {
+					bindRoomDetails(topic, canonicalAlias)
+				}
 				bindTopic(
 					supportActionBar,
 					topic,
