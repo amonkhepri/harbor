@@ -7,7 +7,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -2726,9 +2728,21 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	// The local row changes only after the provider accepted the edit; failures keep the original.
-	internal fun confirmEditMessage(targetThreadId: String, connectorMessageId: String, text: String) {
+	internal fun confirmEditMessage(
+		targetThreadId: String,
+		connectorMessageId: String,
+		text: String,
+		originalText: String? = null,
+	) {
 		val editor = connector as? ConnectorMessageEditor ?: return
 		if (text.isBlank()) return
+		val baseline = originalText ?: messageState.messages.firstOrNull {
+			it.connectorThreadId == targetThreadId &&
+				it.connectorMessageId == connectorMessageId &&
+				it.localEchoStatus == null &&
+				it.type == ConnectorMessageType.TEXT
+		}?.text
+		if (baseline != null && !canSubmitMessageEdit(baseline, text)) return
 		try {
 			ioExecutor.execute {
 				val success = editor.editTextMessage(targetThreadId, connectorMessageId, text)
@@ -3244,6 +3258,9 @@ internal fun markMessageDeleted(
 	return state.copy(messages = messages)
 }
 
+internal fun canSubmitMessageEdit(originalText: String, proposedText: String): Boolean =
+	proposedText.isNotBlank() && proposedText != originalText
+
 class ConnectorEditMessageDialogFragment : DialogFragment() {
 	companion object {
 		const val TAG = "ConnectorEditMessageDialogFragment"
@@ -3264,30 +3281,142 @@ class ConnectorEditMessageDialogFragment : DialogFragment() {
 		}
 	}
 
+	private var originalText = ""
+	private var proposedInput: EditText? = null
+	private var handled = false
+
 	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
 		val activity = requireActivity() as ConnectorConversationActivity
 		val args = requireArguments()
 		val threadId = args.getString(ARG_THREAD_ID)!!
 		val messageId = args.getString(ARG_MESSAGE_ID)!!
-		// A stable id lets the dialog restore in-progress text after rotation.
-		val input = EditText(activity).apply {
-			id = android.R.id.edit
-			setText(args.getString(ARG_TEXT))
-		}
+		originalText = args.getString(ARG_TEXT).orEmpty()
+		handled = false
 		val builder = AlertDialog.Builder(activity, R.style.BriarDialogTheme)
+		val dialogContext = builder.context
+		val density = dialogContext.resources.displayMetrics.density
+		val horizontalPadding = (24 * density).toInt()
+		val verticalSpacing = (12 * density).toInt()
+		val originalLabel = TextView(dialogContext).apply {
+			setText(R.string.connector_edit_original_label)
+			setTypeface(typeface, Typeface.BOLD)
+		}
+		val originalView = TextView(dialogContext).apply {
+			id = android.R.id.text1
+			text = originalText
+		}
+		val proposedLabel = TextView(dialogContext).apply {
+			setText(R.string.connector_edit_proposed_label)
+			setTypeface(typeface, Typeface.BOLD)
+			labelFor = android.R.id.edit
+		}
+		// A stable id lets the dialog restore in-progress text after rotation.
+		val input = EditText(dialogContext).apply {
+			id = android.R.id.edit
+			setText(originalText)
+			setSelection(originalText.length)
+		}
+		proposedInput = input
+		val content = LinearLayout(dialogContext).apply {
+			orientation = LinearLayout.VERTICAL
+			setPadding(horizontalPadding, verticalSpacing, horizontalPadding, 0)
+			addView(
+				originalLabel,
+				LinearLayout.LayoutParams(
+					LinearLayout.LayoutParams.MATCH_PARENT,
+					LinearLayout.LayoutParams.WRAP_CONTENT,
+				),
+			)
+			addView(
+				originalView,
+				LinearLayout.LayoutParams(
+					LinearLayout.LayoutParams.MATCH_PARENT,
+					LinearLayout.LayoutParams.WRAP_CONTENT,
+				).apply { topMargin = verticalSpacing / 3 },
+			)
+			addView(
+				proposedLabel,
+				LinearLayout.LayoutParams(
+					LinearLayout.LayoutParams.MATCH_PARENT,
+					LinearLayout.LayoutParams.WRAP_CONTENT,
+				).apply { topMargin = verticalSpacing },
+			)
+			addView(
+				input,
+				LinearLayout.LayoutParams(
+					LinearLayout.LayoutParams.MATCH_PARENT,
+					LinearLayout.LayoutParams.WRAP_CONTENT,
+				),
+			)
+		}
+		val scroll = ScrollView(dialogContext).apply { addView(content) }
+		builder
 			.setTitle(R.string.connector_conversation_edit)
-			.setView(input)
-			.setPositiveButton(R.string.connector_conversation_edit_save) { _, _ ->
-				activity.confirmEditMessage(threadId, messageId, input.text.toString())
-			}
+			.setView(scroll)
+			.setPositiveButton(R.string.connector_conversation_edit_save, null)
 			.setNegativeButton(R.string.cancel, null)
 		if (activity.canDeleteMessages()) {
 			builder.setNeutralButton(R.string.delete) { _, _ ->
-				activity.showDeleteConfirmation(threadId, messageId)
+				if (!handled) {
+					handled = true
+					activity.showDeleteConfirmation(threadId, messageId)
+				}
 			}
 		}
-		return builder
-			.create()
+		val dialog = builder.create()
+		input.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				updateSaveButton(dialog)
+			}
+		})
+		dialog.setOnShowListener { bindPositiveButton(dialog, activity, threadId, messageId) }
+		return dialog
+	}
+
+	override fun onStart() {
+		super.onStart()
+		val alert = dialog as? AlertDialog ?: return
+		val activity = activity as? ConnectorConversationActivity ?: return
+		val args = arguments ?: return
+		val threadId = args.getString(ARG_THREAD_ID) ?: return
+		val messageId = args.getString(ARG_MESSAGE_ID) ?: return
+		bindPositiveButton(alert, activity, threadId, messageId)
+	}
+
+	override fun onDestroyView() {
+		proposedInput = null
+		super.onDestroyView()
+	}
+
+	private fun bindPositiveButton(
+		dialog: AlertDialog,
+		activity: ConnectorConversationActivity,
+		threadId: String,
+		messageId: String,
+	) {
+		val saveButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE) ?: return
+		updateSaveButton(dialog)
+		saveButton.setOnClickListener {
+			val proposed = proposedInput?.text?.toString().orEmpty()
+			if (!handled &&
+				!activity.isFinishing &&
+				!activity.isDestroyed &&
+				canSubmitMessageEdit(originalText, proposed)
+			) {
+				handled = true
+				activity.confirmEditMessage(threadId, messageId, proposed, originalText)
+				dialog.dismiss()
+			}
+		}
+	}
+
+	private fun updateSaveButton(dialog: AlertDialog) {
+		val proposed = proposedInput?.text?.toString().orEmpty()
+		dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.isEnabled =
+			!handled &&
+			canSubmitMessageEdit(originalText, proposed)
 	}
 }
 

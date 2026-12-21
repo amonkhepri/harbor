@@ -9,8 +9,12 @@ import android.view.View
 import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.app.ActionBar
+import androidx.appcompat.app.AlertDialog
+import androidx.fragment.app.FragmentController
+import androidx.savedstate.SavedStateRegistryController
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.api.connector.ConnectorMessageEditor
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
@@ -18,6 +22,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOIN
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorTextSender
 import org.briarproject.briar.api.connector.ConnectorThread
+import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -28,6 +33,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
+import org.mockito.Mockito.withSettings
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -35,6 +42,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
+import org.robolectric.util.ReflectionHelpers.getField
+import org.robolectric.util.ReflectionHelpers.setField
 import java.util.Calendar
 import java.util.concurrent.Executor
 
@@ -45,6 +54,166 @@ class ConnectorConversationActivityTest {
 	@Before
 	fun setUp() {
 		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+	}
+
+	private fun attachActivityForDialogs(): ConnectorConversationActivity {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		getField<SavedStateRegistryController>(activity, "mSavedStateRegistryController")
+			.performRestore(null)
+		val fragments = getField<FragmentController>(activity, "mFragments")
+		fragments.attachHost(null)
+		fragments.dispatchCreate()
+		fragments.dispatchActivityCreated()
+		fragments.dispatchStart()
+		fragments.dispatchResume()
+		return activity
+	}
+
+	@Test
+	fun editDialogShowsOriginalAndBlocksSubmissionUntilTextDiffers() {
+		val activity = attachActivityForDialogs()
+		val edits = mutableListOf<Triple<String, String, String>>()
+		val connector = mock(
+			ReadOnlyConnector::class.java,
+			withSettings().extraInterfaces(ConnectorMessageEditor::class.java),
+		)
+		val editor = connector as ConnectorMessageEditor
+		`when`(
+			editor.editTextMessage(
+				org.mockito.ArgumentMatchers.anyString(),
+				org.mockito.ArgumentMatchers.anyString(),
+				org.mockito.ArgumentMatchers.anyString(),
+			),
+		).thenAnswer { invocation ->
+			edits.add(
+				Triple(
+					invocation.getArgument(0),
+					invocation.getArgument(1),
+					invocation.getArgument(2),
+				),
+			)
+			true
+		}
+		setField(activity, "connector", connector)
+		val original = "Original Matrix message"
+		val message = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$edit1",
+			1000L,
+			true,
+			original,
+			ConnectorMessageType.TEXT,
+		)
+		setField(
+			activity,
+			"messageState",
+			ConnectorConversationMessageListState(messages = listOf(message)),
+		)
+		val pending = mutableListOf<Runnable>()
+		activity.ioExecutor = Executor { pending.add(it) }
+
+		val fragment = ConnectorEditMessageDialogFragment.newInstance(
+			message.connectorThreadId,
+			message.connectorMessageId,
+			message.text,
+		)
+		fragment.showNow(activity.supportFragmentManager, ConnectorEditMessageDialogFragment.TAG)
+		ShadowLooper.idleMainLooper()
+
+		val dialog = fragment.requireDialog() as AlertDialog
+		val originalView = dialog.findViewById<TextView>(android.R.id.text1)!!
+		val input = dialog.findViewById<EditText>(android.R.id.edit)!!
+		val save = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+
+		assertEquals(original, originalView.text.toString())
+		assertEquals(original, input.text.toString())
+		assertFalse(save.isEnabled)
+		save.performClick()
+		ShadowLooper.idleMainLooper()
+		assertTrue(dialog.isShowing)
+		assertTrue(pending.isEmpty())
+
+		input.setText("Proposed Matrix edit")
+		assertEquals(original, originalView.text.toString())
+		assertTrue(save.isEnabled)
+
+		input.setText("   ")
+		assertFalse(save.isEnabled)
+		save.performClick()
+		assertTrue(dialog.isShowing)
+		assertTrue(pending.isEmpty())
+
+		input.setText(original)
+		assertFalse(save.isEnabled)
+		save.performClick()
+		ShadowLooper.idleMainLooper()
+		assertTrue(dialog.isShowing)
+		assertTrue(pending.isEmpty())
+
+		// Direct confirmation also rejects unchanged text.
+		activity.confirmEditMessage(message.connectorThreadId, message.connectorMessageId, original)
+		activity.confirmEditMessage(
+			message.connectorThreadId,
+			message.connectorMessageId,
+			original,
+			original,
+		)
+		assertTrue(pending.isEmpty())
+
+		input.setText("Updated Matrix message")
+		assertTrue(save.isEnabled)
+		save.performClick()
+		save.performClick()
+		ShadowLooper.idleMainLooper()
+		assertFalse(dialog.isShowing)
+		assertEquals(1, pending.size)
+
+		activity.finish()
+		pending.single().run()
+		assertEquals(
+			listOf(Triple("!room:example.org", "\$edit1", "Updated Matrix message")),
+			edits,
+		)
+	}
+
+	@Test
+	fun editDialogRestoresModifiedDraftAndReEnablesSave() {
+		val first = attachActivityForDialogs()
+		val original = "Original Matrix text"
+		val initial = ConnectorEditMessageDialogFragment.newInstance(
+			"!room:example.org",
+			"\$edit2",
+			original,
+		)
+		initial.showNow(first.supportFragmentManager, ConnectorEditMessageDialogFragment.TAG)
+		ShadowLooper.idleMainLooper()
+		val firstDialog = initial.requireDialog() as AlertDialog
+		firstDialog.findViewById<EditText>(android.R.id.edit)!!.setText("Restored draft")
+		val savedDialogState = firstDialog.onSaveInstanceState()
+
+		val recreated = attachActivityForDialogs()
+		val restored = ConnectorEditMessageDialogFragment.newInstance(
+			"!room:example.org",
+			"\$edit2",
+			original,
+		)
+		restored.showNow(recreated.supportFragmentManager, ConnectorEditMessageDialogFragment.TAG)
+		val restoredDialog = restored.requireDialog() as AlertDialog
+		restoredDialog.onRestoreInstanceState(savedDialogState)
+		restored.onStart()
+		ShadowLooper.idleMainLooper()
+
+		assertEquals(
+			original,
+			restoredDialog.findViewById<TextView>(android.R.id.text1)!!.text.toString(),
+		)
+		assertEquals(
+			"Restored draft",
+			restoredDialog.findViewById<EditText>(android.R.id.edit)!!.text.toString(),
+		)
+		assertTrue(restoredDialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled)
 	}
 
 	@Test
