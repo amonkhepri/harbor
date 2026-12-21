@@ -6,10 +6,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.os.Bundle
+import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
@@ -106,17 +108,27 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			return result
 		}
 
-		internal fun decodeImage(file: File, maxDimension: Int = MAX_IMAGE_DIMENSION): Bitmap? {
+		internal fun decodeImage(
+			file: File,
+			maxDimension: Int = MAX_IMAGE_DIMENSION,
+		): ImageState.Loaded? {
 			if (!file.isFile) return null
 			return try {
 				val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-				BitmapFactory.decodeFile(file.path, bounds)
+				file.inputStream().use { BitmapFactory.decodeStream(it, null, bounds) }
 				if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 				val options = BitmapFactory.Options().apply {
 					inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
 				}
 				val decoded = BitmapFactory.decodeFile(file.path, options) ?: return null
-				orient(decoded, readOrientation(file))
+				ImageState.Loaded(
+					orient(decoded, readOrientation(file)),
+					bounds.outWidth,
+					bounds.outHeight,
+					bounds.outMimeType,
+				)
+			} catch (e: IOException) {
+				null
 			} catch (e: OutOfMemoryError) {
 				null
 			} catch (e: RuntimeException) {
@@ -133,6 +145,14 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		component.inject(this)
 	}
 
+	private var loaded: ImageState.Loaded? = null
+
+	override fun onCreateOptionsMenu(menu: Menu): Boolean {
+		super.onCreateOptionsMenu(menu)
+		menu.addImageDetails(this, loaded)
+		return true
+	}
+
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
 		setContentView(R.layout.activity_connector_image_viewer)
@@ -145,7 +165,9 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		viewer.image.observe(this) { image ->
 			progress.visibility = if (image is ImageState.Loading) View.VISIBLE else View.GONE
 			error.visibility = if (image is ImageState.Failed) View.VISIBLE else View.GONE
-			photoView.showImage((image as? ImageState.Loaded)?.bitmap)
+			loaded = image as? ImageState.Loaded
+			photoView.showImage(loaded?.bitmap)
+			invalidateOptionsMenu()
 		}
 		val file = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
 		viewer.load(file, ioExecutor)
@@ -167,15 +189,32 @@ internal fun PhotoView.showImage(bitmap: Bitmap?) {
 	setImageBitmap(bitmap)
 }
 
+internal fun Menu.addImageDetails(context: Context, image: ImageState.Loaded?) {
+	if (image == null) return
+	add(R.string.matrix_image_details).setOnMenuItemClickListener {
+		val format = image.mimeType?.substringAfter('/')?.uppercase()
+			?: context.getString(R.string.matrix_image_unknown_format)
+		AlertDialog.Builder(context)
+			.setTitle(R.string.matrix_image_details)
+			.setMessage(context.getString(R.string.matrix_image_info, image.width, image.height, format))
+			.setPositiveButton(android.R.string.ok, null)
+			.show()
+		true
+	}
+}
+
 internal sealed class ImageState {
 	object Loading : ImageState()
 	object Failed : ImageState()
-	class Loaded(val bitmap: Bitmap) : ImageState()
+	class Loaded(val bitmap: Bitmap, val width: Int, val height: Int, val mimeType: String?) :
+		ImageState()
 }
 
 /** Retains the decoded image across rotation so it is decoded at most once per viewer. */
 internal class ConnectorImageViewerState(
-	private val decode: (File) -> Bitmap? = { ConnectorImageViewerActivity.decodeImage(it) },
+	private val decode: (
+		File,
+	) -> ImageState.Loaded? = { ConnectorImageViewerActivity.decodeImage(it) },
 ) : ViewModel() {
 	val image = MutableLiveData<ImageState>()
 
@@ -190,12 +229,12 @@ internal class ConnectorImageViewerState(
 		image.value = ImageState.Loading
 		try {
 			executor.execute {
-				val bitmap = decode(file)
+				val loaded = decode(file)
 				if (cleared) {
-					bitmap?.recycle()
+					loaded?.bitmap?.recycle()
 					return@execute
 				}
-				image.postValue(bitmap?.let { ImageState.Loaded(it) } ?: ImageState.Failed)
+				image.postValue(loaded ?: ImageState.Failed)
 			}
 		} catch (e: RuntimeException) {
 			image.value = ImageState.Failed
