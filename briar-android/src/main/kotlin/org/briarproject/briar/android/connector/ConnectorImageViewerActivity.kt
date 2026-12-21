@@ -18,11 +18,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.github.chrisbanes.photoview.PhotoView
 import org.briarproject.bramble.api.lifecycle.IoExecutor
+import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.Executor
 import javax.inject.Inject
 
@@ -149,7 +151,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		super.onCreateOptionsMenu(menu)
-		menu.addImageDetails(this, loaded)
+		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) menu.addImageDetails(this, loaded)
 		return true
 	}
 
@@ -192,7 +194,9 @@ internal fun PhotoView.showImage(bitmap: Bitmap?) {
 internal fun Menu.addImageDetails(context: Context, image: ImageState.Loaded?) {
 	if (image == null) return
 	add(R.string.matrix_image_details).setOnMenuItemClickListener {
-		val format = image.mimeType?.substringAfter('/')?.uppercase()
+		val format = image.mimeType?.substringAfter('/', "")
+			?.takeIf { it.isNotBlank() }
+			?.uppercase(Locale.ROOT)
 			?: context.getString(R.string.matrix_image_unknown_format)
 		AlertDialog.Builder(context)
 			.setTitle(R.string.matrix_image_details)

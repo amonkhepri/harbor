@@ -31,6 +31,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowBitmapFactory
 import org.robolectric.shadows.ShadowDialog
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
@@ -123,6 +124,29 @@ class ConnectorImageViewerActivityTest {
 			val dialog = ShadowDialog.getLatestDialog() as AlertDialog
 			val message = dialog.findViewById<android.widget.TextView>(android.R.id.message)
 			assertEquals("3200 × 128 px\n${format.name}", message!!.text.toString())
+			dialog.dismiss()
+		}
+	}
+
+	@Test
+	@Config(qualifiers = "tr-rTR")
+	fun detailsUseInvariantFormatAndFallbackForMissingSubtypes() {
+		assertEquals(Locale("tr", "TR"), Locale.getDefault())
+		val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		val context = toolbar.context
+		val unknown = context.getString(R.string.matrix_image_unknown_format)
+		for (mime in listOf("image/gif", "image/", "image/  ", "gif", "", null)) {
+			toolbar.menu.clear()
+			toolbar.menu.addImageDetails(context, ImageState.Loaded(bitmap, 1, 1, mime))
+			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
+			val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+			val message = dialog.findViewById<android.widget.TextView>(android.R.id.message)
+			val expected = if (mime == "image/gif") "GIF" else unknown
+			assertEquals(
+				context.getString(R.string.matrix_image_info, 1, 1, expected),
+				message!!.text.toString(),
+			)
 			dialog.dismiss()
 		}
 	}
