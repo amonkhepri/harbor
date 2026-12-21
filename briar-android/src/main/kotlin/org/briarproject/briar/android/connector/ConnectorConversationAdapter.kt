@@ -1,7 +1,12 @@
 package org.briarproject.briar.android.connector
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Typeface
+import android.os.Build
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
@@ -46,6 +51,7 @@ internal class ConnectorConversationAdapter(
 	var onForwardClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onSaveCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onDecryptClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+	var onLinkLongClicked: ((String) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
 
 	private val expandedEventKeys = LinkedHashSet<Pair<String, String>>()
@@ -101,6 +107,7 @@ internal class ConnectorConversationAdapter(
 			onSaveCopyClicked,
 		).apply {
 			onLinkClicked = this@ConnectorConversationAdapter.onLinkClicked
+			onLinkLongClicked = this@ConnectorConversationAdapter.onLinkLongClicked
 		}
 	}
 
@@ -112,6 +119,7 @@ internal class ConnectorConversationAdapter(
 				it.editsOwnText = editsOwnText
 				it.onReplyPreviewClicked = onReplyPreviewClicked
 				it.onLinkClicked = onLinkClicked
+				it.onLinkLongClicked = onLinkLongClicked
 				it.onCopyClicked = onCopyClicked
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
@@ -186,6 +194,7 @@ internal class ConnectorConversationAdapter(
 		var onReplyPreviewClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
+		var onLinkLongClicked: ((String) -> Unit)? = null
 		internal var onExpandToggleClicked: ((ConnectorConversationMessageItem) -> Boolean)? = null
 		private val sender: TextView =
 			itemView.findViewById(R.id.connectorMessageSender)
@@ -238,6 +247,7 @@ internal class ConnectorConversationAdapter(
 			boundThreadId = null
 			boundMessageId = null
 			onLinkClicked = null
+			onLinkLongClicked = null
 			thumbnail.setImageDrawable(null)
 			thumbnail.visibility = View.GONE
 			sender.text = ""
@@ -558,7 +568,11 @@ internal class ConnectorConversationAdapter(
 				defaultTypeface
 			}
 			if (item.type == ConnectorMessageType.TEXT) {
-				ConnectorMessageLinks.linkify(text, onLinkClicked)
+				ConnectorMessageLinks.linkify(
+					text,
+					onLinkClicked,
+					onLinkLongClicked ?: ::showLinkInspectionDialog,
+				)
 			} else {
 				text.movementMethod = null
 				text.isFocusable = false
@@ -694,6 +708,23 @@ internal class ConnectorConversationAdapter(
 			expandToggle.visibility = View.VISIBLE
 		}
 
+		private fun showLinkInspectionDialog(url: String) {
+			val activity = findActivity(itemView.context)
+			if (activity != null && (activity.isFinishing || activity.isDestroyed)) return
+			val dialog = AlertDialog.Builder(itemView.context, R.style.BriarDialogTheme)
+				.setTitle(R.string.connector_link_inspect_title)
+				.setMessage(url)
+				.setPositiveButton(R.string.connector_link_inspect_copy) { _, _ ->
+					copyLinkToClipboard(itemView.context, url)
+				}
+				.setNegativeButton(R.string.close, null)
+				.show()
+			dialog.findViewById<TextView>(android.R.id.message)?.apply {
+				typeface = Typeface.MONOSPACE
+				setTextIsSelectable(true)
+			}
+		}
+
 		private fun showReactionSenders(reaction: ConnectorReactionSummary) {
 			val senders = reaction.senderIds.take(ConnectorReactionSummary.MAX_SENDERS)
 			val entries = senders.toMutableList()
@@ -821,6 +852,32 @@ internal class ConnectorConversationAdapter(
 		private const val MAX_EXPANDED_EVENTS = 200
 		const val COLLAPSED_MAX_LINES = 8
 		const val COLLAPSE_CHAR_THRESHOLD = 480
+
+		private fun findActivity(context: Context): Activity? {
+			var ctx: Context? = context
+			while (ctx is ContextWrapper) {
+				if (ctx is Activity) return ctx
+				ctx = ctx.baseContext
+			}
+			return null
+		}
+
+		internal fun copyLinkToClipboard(
+			context: Context,
+			url: String,
+			sdkInt: Int = Build.VERSION.SDK_INT,
+		) {
+			val clipboard =
+				context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+			clipboard.setPrimaryClip(ClipData.newPlainText(null, url))
+			if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+				Toast.makeText(
+					context,
+					R.string.connector_link_copied_toast,
+					Toast.LENGTH_SHORT,
+				).show()
+			}
+		}
 
 		internal fun expandKey(item: ConnectorConversationMessageItem): Pair<String, String>? {
 			if (item.connectorSource != ConnectorSources.MATRIX ||

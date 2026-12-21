@@ -2,6 +2,10 @@ package org.briarproject.briar.android.connector
 
 import android.app.Activity
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.DialogInterface
 import android.graphics.Typeface
 import android.os.Looper
 import android.text.Spannable
@@ -44,6 +48,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
@@ -2225,5 +2230,198 @@ class ConnectorConversationAdapterTest {
 			assertEquals(View.GONE, toggle.visibility)
 			assertFalse(toggle.isClickable)
 		}
+	}
+
+	@Test
+	fun longPressSecondLinkShowsLiteralTargetAndCopiesWithoutLaunchingBrowser() {
+		ShadowDialog.reset()
+		ShadowToast.reset()
+		ShadowLog.clear()
+		val activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		activity.setContentView(parent)
+		val firstUrl = "https://first.example/overview"
+		val secondUrl =
+			"https://second.example:8443/path/to/doc?ref=1&next=https%3A%2F%2Fother.test#details"
+		val adapter = ConnectorConversationAdapter(
+			onReplyClicked = { },
+			onCopyClicked = { },
+		)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$links",
+			1_000L,
+			false,
+			"Compare $firstUrl and $secondUrl",
+			ConnectorMessageType.TEXT,
+		)
+		adapter.submitList(listOf(ConnectorConversationRow.Message(item)))
+		val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
+			as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holder.itemView)
+		adapter.onBindViewHolder(holder, 0)
+
+		activity.window.decorView.measure(
+			View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+			View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
+		)
+		activity.window.decorView.layout(0, 0, 1000, 500)
+
+		val text = holder.itemView.findViewById<TextView>(R.id.connectorMessageText)
+		val secondStart = text.text.indexOf(secondUrl)
+		assertTrue(secondStart > 0)
+		val secondLine = text.layout.getLineForOffset(secondStart)
+		val x = text.left + text.totalPaddingLeft +
+			text.layout.getPrimaryHorizontal(secondStart) + 2f
+		val y = text.top + text.totalPaddingTop +
+			(text.layout.getLineTop(secondLine) + text.layout.getLineBottom(secondLine)) / 2f
+
+		fun longPressAt(baseTime: Long, targetX: Float, targetY: Float) {
+			val down = MotionEvent.obtain(baseTime, baseTime, MotionEvent.ACTION_DOWN, targetX, targetY, 0)
+			holder.itemView.dispatchTouchEvent(down)
+			down.recycle()
+			shadowOf(Looper.getMainLooper()).idleFor(
+				Duration.ofMillis(ViewConfiguration.getLongPressTimeout().toLong() + 100),
+			)
+			val up = MotionEvent.obtain(
+				baseTime,
+				baseTime + 700,
+				MotionEvent.ACTION_UP,
+				targetX,
+				targetY,
+				0,
+			)
+			holder.itemView.dispatchTouchEvent(up)
+			up.recycle()
+			shadowOf(Looper.getMainLooper()).idle()
+		}
+
+		longPressAt(100L, x, y)
+		activity.supportFragmentManager.executePendingTransactions()
+
+		val dialog = ShadowDialog.getLatestDialog() as? AlertDialog
+		assertNotNull("Expected URL inspection dialog", dialog)
+		assertTrue(dialog!!.isShowing)
+		val messageView = dialog.findViewById<TextView>(android.R.id.message)
+		assertNotNull(messageView)
+		assertEquals(secondUrl, messageView!!.text.toString())
+		assertEquals(Typeface.MONOSPACE, messageView.typeface)
+		assertTrue(messageView.isTextSelectable)
+		assertTrue(activity.supportFragmentManager.fragments.isEmpty())
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertNull(holder.latestPopupMenu)
+
+		val copyButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertEquals(
+			activity.getString(R.string.connector_link_inspect_copy),
+			copyButton.text.toString(),
+		)
+		copyButton.performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		assertEquals(secondUrl, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+		assertEquals(
+			activity.getString(R.string.connector_link_copied_toast),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertFalse(
+			ShadowLog.getLogs().any { it.msg.contains(secondUrl) || it.tag.contains(secondUrl) },
+		)
+
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "keep-me"))
+		ShadowToast.reset()
+		longPressAt(2_000L, x, y)
+		val secondDialog = ShadowDialog.getLatestDialog() as AlertDialog
+		assertTrue(secondDialog.isShowing)
+		secondDialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals("keep-me", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+		assertNull(shadowOf(activity).nextStartedActivity)
+
+		ShadowToast.reset()
+		ConnectorConversationAdapter.copyLinkToClipboard(activity, secondUrl, sdkInt = 33)
+		assertEquals(secondUrl, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+		assertNull(ShadowToast.getTextOfLatestToast())
+	}
+
+	@Test
+	fun longPressOutsideLinksOpensMessageActionsAndRebindCancelsPendingInspect() {
+		ShadowDialog.reset()
+		val activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		activity.setContentView(parent)
+		val firstUrl = "https://first.example/one"
+		val secondUrl = "https://second.example/two"
+		val thirdUrl = "https://third.example/three"
+		val adapter = ConnectorConversationAdapter(
+			onReplyClicked = { },
+			onCopyClicked = { },
+		)
+		val firstItem = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$first",
+			1_000L,
+			false,
+			"Compare $firstUrl and $secondUrl",
+			ConnectorMessageType.TEXT,
+		)
+		val nextItem = firstItem.copy(
+			connectorMessageId = "\$second",
+			dateMillis = 2_000L,
+			text = "Now see $thirdUrl",
+		)
+		adapter.submitList(
+			listOf(
+				ConnectorConversationRow.Message(firstItem),
+				ConnectorConversationRow.Message(nextItem),
+			),
+		)
+		val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
+			as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holder.itemView)
+		adapter.onBindViewHolder(holder, 0)
+
+		activity.window.decorView.measure(
+			View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+			View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
+		)
+		activity.window.decorView.layout(0, 0, 1000, 500)
+
+		val text = holder.itemView.findViewById<TextView>(R.id.connectorMessageText)
+		val plainX = text.left + text.totalPaddingLeft + 2f
+		val plainY = text.top + text.totalPaddingTop + 10f
+		val plainDown = MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, plainX, plainY, 0)
+		holder.itemView.dispatchTouchEvent(plainDown)
+		plainDown.recycle()
+		shadowOf(Looper.getMainLooper()).idleFor(
+			Duration.ofMillis(ViewConfiguration.getLongPressTimeout().toLong() + 100),
+		)
+		val plainUp = MotionEvent.obtain(10L, 700L, MotionEvent.ACTION_UP, plainX, plainY, 0)
+		holder.itemView.dispatchTouchEvent(plainUp)
+		plainUp.recycle()
+		shadowOf(Looper.getMainLooper()).idle()
+
+		assertNotNull("Expected row message action menu outside links", holder.latestPopupMenu)
+		assertNull(ShadowDialog.getLatestDialog())
+
+		val secondStart = text.text.indexOf(secondUrl)
+		val secondLine = text.layout.getLineForOffset(secondStart)
+		val linkX = text.left + text.totalPaddingLeft +
+			text.layout.getPrimaryHorizontal(secondStart) + 2f
+		val linkY = text.top + text.totalPaddingTop +
+			(text.layout.getLineTop(secondLine) + text.layout.getLineBottom(secondLine)) / 2f
+		val staleDown = MotionEvent.obtain(1_000L, 1_000L, MotionEvent.ACTION_DOWN, linkX, linkY, 0)
+		holder.itemView.dispatchTouchEvent(staleDown)
+		staleDown.recycle()
+
+		adapter.onBindViewHolder(holder, 1)
+		shadowOf(Looper.getMainLooper()).idleFor(
+			Duration.ofMillis(ViewConfiguration.getLongPressTimeout().toLong() + 100),
+		)
+		assertNull("Rebind must cancel stale pending link inspection", ShadowDialog.getLatestDialog())
 	}
 }
