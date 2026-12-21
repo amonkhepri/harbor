@@ -394,6 +394,65 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun roomHeaderShowsFullPlainTopicAndClearsDetailsBetweenRooms() {
+		val activity = attachActivityForDialogs()
+		activity.supportActionBar
+		val header = activity.findViewById<View>(androidx.appcompat.R.id.action_bar)
+		val topic = "Room guidelines\n".repeat(40) + "<b>Final line</b>"
+		val alias = "#first:example.org"
+		activity.bindRoomDetails(topic, alias)
+		assertTrue(header.performClick())
+		val dialog = getField<AlertDialog>(activity, "roomDetailsDialog")
+		val text = dialog.findViewById<TextView>(android.R.id.message)!!
+		assertEquals("Canonical alias: $alias\n\n$topic", text.text.toString())
+		assertTrue(text.maxLines == -1 || text.maxLines == Int.MAX_VALUE)
+
+		activity.bindRoomDetails(null, null)
+		assertFalse(dialog.isShowing)
+		assertFalse(header.performClick())
+		activity.bindRoomDetails("Second room", null)
+		assertTrue(header.performClick())
+		val second = getField<AlertDialog>(activity, "roomDetailsDialog")
+		assertEquals("Second room", second.findViewById<TextView>(android.R.id.message)!!.text)
+		activity.bindRoomDetails(null, "#second:example.org")
+		assertEquals(
+			"Canonical alias: #second:example.org",
+			second.findViewById<TextView>(android.R.id.message)!!.text,
+		)
+		second.dismiss()
+	}
+
+	@Test
+	fun roomDetailsNormalizeAliasWithoutTruncatingIt() {
+		val activity = attachActivityForDialogs()
+		activity.supportActionBar
+		val header = activity.findViewById<View>(androidx.appcompat.R.id.action_bar)
+		activity.bindRoomDetails(null, "\u200b\u0000\ud800\n")
+		assertFalse(header.isClickable)
+
+		val name = "a".repeat(130)
+		activity.bindRoomDetails(null, "#$name\u202e\u0000\ud800\n\t room:example.org")
+		assertTrue(header.performClick())
+		val dialog = getField<AlertDialog>(activity, "roomDetailsDialog")
+		assertEquals(
+			"Canonical alias: #$name room:example.org",
+			dialog.findViewById<TextView>(android.R.id.message)!!.text,
+		)
+		dialog.dismiss()
+	}
+
+	@Test
+	fun finishingActivityIgnoresRoomHeaderClick() {
+		val activity = attachActivityForDialogs()
+		activity.supportActionBar
+		val header = activity.findViewById<View>(androidx.appcompat.R.id.action_bar)
+		activity.bindRoomDetails("Room topic", null)
+		activity.finish()
+		assertTrue(header.performClick())
+		assertNull(getField<AlertDialog?>(activity, "roomDetailsDialog"))
+	}
+
+	@Test
 	fun topicSubtitleNormalizesWhitespaceAndRemovesControls() {
 		assertEquals(
 			"Room purpose here",

@@ -8,4 +8,6 @@
 	<string name="connector_no_loaded_messages_on_day">No messages loaded for this date.</string>
 	<string name="connector_edit_original_label">Original message</string>
 	<string name="connector_edit_proposed_label">Edited message</string>
+	<string name="connector_room_details">Room details</string>
+	<string name="connector_room_alias">Canonical alias: %1$s</string>
 </resources>
