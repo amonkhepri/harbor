@@ -45,3 +45,36 @@ flow (02). The unchanged suite passed all four flows in 6m 45s in run
 (02), messaging (03) and the conversation list (04). This verifies app
 behavior after recovery. The unattended gate remains susceptible to a
 System UI hang. No Harbor code or gate configuration changed.
+
+## Recurrence after t_be23ef9b on f0920abb8
+
+For card `t_a6bffbd8`, gate `e2e-20261221T220946Z` corresponds to Maestro
+run `2026-12-21_231512`. All four device logs recorded Android displaying
+`SetupActivity`. Each step 004 hierarchy contained the same “System UI
+isn't responding” alert. All four flows stopped at the welcome assertion.
+
+On a fresh read-only Pixel_7 cold boot, the following checks reproduced
+the obstruction **before installing the APK**. Use the test emulator's
+serial for both commands.
+
+```sh
+adb -s "$EMU_SERIAL" shell getprop sys.boot_completed
+adb -s "$EMU_SERIAL" shell dumpsys window | grep mCurrentFocus
+```
+
+The first command returned `1` while the second identified
+`Application Not Responding: com.android.systemui`. A screenshot confirmed
+the alert over the launcher. Check focus again after installation and
+before starting Maestro. Only select **Wait** after verifying the dialog
+belongs to System UI. Preserve any app failure for investigation.
+
+After installation I selected **Wait** once. In run `2026-12-21_232714`,
+all flows cleared the welcome check, but flow 01 failed at Contacts.
+ActivityManager recorded `installPackageLI` stopping Harbor during setup
+at 23:33:50. Discard that run as proof of the pinned build.
+
+I reinstalled the official debug APK built from `f0920abb8` and compared
+its SHA-256 with the installed base APK before and after the suite. Both
+matched. Run `2026-12-21_233557` passed all four unchanged flows in 4m 22s.
+This verifies recovery. The unattended gate remains vulnerable to the
+System UI alert and concurrent installs on the same emulator.
