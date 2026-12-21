@@ -4,4 +4,6 @@
 	<string name="connector_room_members_matches">Loaded members only\n%1$s</string>
 	<string name="connector_room_members_no_matches">No matching loaded members.</string>
 	<string name="connector_room_member_with_id">%1$s (%2$s)</string>
+	<string name="connector_jump_to_day">Jump to date</string>
+	<string name="connector_no_loaded_messages_on_day">No messages loaded for this date.</string>
 </resources>

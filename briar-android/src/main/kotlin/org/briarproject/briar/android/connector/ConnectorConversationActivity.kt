@@ -1,5 +1,6 @@
 package org.briarproject.briar.android.connector
 
+import android.app.DatePickerDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -61,6 +62,7 @@ import org.briarproject.briar.api.connector.ConnectorThumbnailLoader
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.util.Calendar
 import java.util.Collections
 import java.util.Locale
 import java.util.UUID
@@ -118,6 +120,46 @@ internal fun replyTargetRowIndex(
 		target.connectorMessageId == eventId &&
 		target.localEchoStatus == null &&
 		target.type != ConnectorMessageType.DELETED
+}
+
+internal fun loadedDayPicker(
+	context: android.content.Context,
+	rows: () -> List<ConnectorConversationRow>,
+	scrollTo: (Int) -> Unit,
+): DatePickerDialog? {
+	val days = rows().filterIsInstance<ConnectorConversationRow.DaySeparator>()
+	if (days.isEmpty()) return null
+	val earliest = days.minOf { it.dayStartMillis }
+	val latest = days.maxOf { it.dayStartMillis }
+	val date = Calendar.getInstance().apply { timeInMillis = latest }
+	return DatePickerDialog(
+		context,
+		{ _, year, month, day ->
+			date.clear()
+			date.set(year, month, day)
+			// History may have been prepended while the picker was open.
+			val current = rows()
+			val divider = current.indexOf(ConnectorConversationRow.DaySeparator(date.timeInMillis))
+			val position = if (divider < 0) {
+				null
+			} else {
+				(divider + 1 until current.size).firstOrNull {
+					current[it] is ConnectorConversationRow.Message
+				}
+			}
+			if (position == null) {
+				Toast.makeText(context, R.string.connector_no_loaded_messages_on_day, Toast.LENGTH_SHORT).show()
+			} else {
+				scrollTo(position)
+			}
+		},
+		date.get(Calendar.YEAR),
+		date.get(Calendar.MONTH),
+		date.get(Calendar.DAY_OF_MONTH),
+	).apply {
+		datePicker.minDate = earliest
+		datePicker.maxDate = latest
+	}
 }
 
 internal fun shouldShowJumpToLatest(lastVisibleItemPosition: Int, itemCount: Int): Boolean {
@@ -873,6 +915,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			setReplyTarget(null)
 			stopRoomObserver()
 			stopTypingObserver()
+			dayPicker?.dismiss()
+			dayPicker = null
 			activeMembersDialog?.dismiss()
 			activeMembersDialog = null
 			activeForwardDialog?.dismiss()
@@ -927,8 +971,16 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private var jumpToDayItem: MenuItem? = null
+	private var dayPicker: DatePickerDialog? = null
+
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		menuInflater.inflate(R.menu.connector_conversation_actions, menu)
+		jumpToDayItem = menu.add(R.string.connector_jump_to_day).setOnMenuItemClickListener {
+			dayPicker = loadedDayPicker(this, { adapter.currentList }) { list.scrollToPosition(it) }
+			dayPicker?.show()
+			true
+		}
 		return super.onCreateOptionsMenu(menu)
 	}
 
@@ -1059,6 +1111,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 		menu.findItem(R.id.action_find_connector_conversation)?.isVisible =
 			shouldShowFindAction(connector?.source?.id)
+		jumpToDayItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			messageState.messages.any { it.dateMillis > 0 }
 		return super.onPrepareOptionsMenu(menu)
 	}
 
@@ -1374,6 +1428,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		retryCoalescer.cancel()
 		resetActiveDownloads()
 		clearOwnedDownloads()
+		dayPicker?.dismiss()
+		dayPicker = null
 		activeMembersDialog?.dismiss()
 		activeMembersDialog = null
 		activeForwardDialog?.dismiss()

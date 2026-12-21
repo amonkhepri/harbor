@@ -35,6 +35,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
+import java.util.Calendar
 import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
@@ -44,6 +45,58 @@ class ConnectorConversationActivityTest {
 	@Before
 	fun setUp() {
 		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+	}
+
+	@Test
+	fun loadedDayPickerUsesLocalMidnightAndCurrentMessagePositions() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		fun midnight(day: Int) = Calendar.getInstance().apply {
+			clear()
+			set(2025, Calendar.MARCH, day)
+		}.timeInMillis
+		fun message(id: String, time: Long) = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			id,
+			time,
+			false,
+			"text",
+			ConnectorMessageType.TEXT,
+		)
+		val first = message("first", midnight(10))
+		val messages = listOf(
+			message("before", midnight(10) - 1),
+			first,
+			message("second", midnight(10) + 1),
+			message("last", midnight(12)),
+		)
+		var rows = listOf(message("unknown", 0)).toTimelineRows()
+		val jumps = mutableListOf<Int>()
+		fun picker() = loadedDayPicker(activity, { rows }) { jumps.add(it) }
+		assertNull(picker())
+		rows = messages.toTimelineRows()
+		val dialog = picker()!!
+		assertEquals(midnight(9), dialog.datePicker.minDate)
+		assertEquals(midnight(12), dialog.datePicker.maxDate)
+		rows = (listOf(message("older", midnight(8))) + messages)
+			.toTimelineRows(unreadAnchorId = first.stableId)
+		dialog.show()
+		dialog.updateDate(2025, Calendar.MARCH, 10)
+		dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+		ShadowLooper.idleMainLooper()
+		assertEquals(ConnectorConversationRow.Message(first), rows[jumps.single()])
+
+		val gap = picker()!!
+		gap.show()
+		gap.updateDate(2025, Calendar.MARCH, 11)
+		gap.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+		ShadowLooper.idleMainLooper()
+		assertEquals(1, jumps.size)
+		assertEquals(
+			activity.getString(R.string.connector_no_loaded_messages_on_day),
+			ShadowToast.getTextOfLatestToast(),
+		)
 	}
 
 	@Test
