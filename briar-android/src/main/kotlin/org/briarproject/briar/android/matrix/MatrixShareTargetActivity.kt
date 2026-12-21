@@ -10,6 +10,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import dagger.Component
 import java.util.concurrent.Executor
 import javax.inject.Inject
@@ -29,8 +30,8 @@ import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 
 /**
- * Share target for plain text (MX-089): the user picks a Matrix room, the shared text becomes that
- * room's draft and the room opens. Nothing is ever sent from here.
+ * Share target for plain text (MX-089, MX-205): the user picks and confirms a Matrix room, the
+ * shared text becomes that room's draft and the room opens. Nothing is ever sent from here.
  */
 class MatrixShareTargetActivity : BriarActivity() {
 	@Inject lateinit var connectorRegistry: ConnectorRegistry
@@ -41,8 +42,11 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private lateinit var status: TextView
 	private lateinit var rooms: ListView
 	private lateinit var retry: Button
+	private var activeConfirmDialog: AlertDialog? = null
 	private var loading = false
 	private var loadGeneration = 0
+
+	internal fun getActiveConfirmDialog(): AlertDialog? = activeConfirmDialog
 
 	override fun injectActivity(component: ActivityComponent) {
 		DaggerMatrixShareComponent.builder()
@@ -54,6 +58,12 @@ class MatrixShareTargetActivity : BriarActivity() {
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
 		showShareTarget(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+	}
+
+	override fun onDestroy() {
+		activeConfirmDialog?.dismiss()
+		activeConfirmDialog = null
+		super.onDestroy()
 	}
 
 	internal fun showShareTarget(enabled: Boolean) {
@@ -101,6 +111,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 	}
 
 	private fun showRooms(result: Result<List<ConnectorThread>?>, text: String) {
+		activeConfirmDialog?.dismiss()
+		activeConfirmDialog = null
 		retry.visibility = if (result.isFailure) View.VISIBLE else View.GONE
 		retry.isEnabled = result.isFailure
 		val threads = result.getOrNull().orEmpty()
@@ -144,7 +156,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 			adapter.addAll(matches.map { labels[it] })
 			adapter.notifyDataSetChanged()
 			rooms.setOnItemClickListener { _, _, position, _ ->
-				openRoom(threads[matches[position]], text)
+				confirmRoom(threads[matches[position]], text)
 			}
 		}
 		clear.setOnClickListener { filter.text.clear() }
@@ -154,6 +166,41 @@ class MatrixShareTargetActivity : BriarActivity() {
 			override fun afterTextChanged(s: Editable?) = updateRooms(s.toString())
 		})
 		updateRooms(filter.text.toString())
+	}
+
+	private fun confirmRoom(thread: ConnectorThread, text: String) {
+		if (isFinishing || isDestroyed) return
+		activeConfirmDialog?.dismiss()
+		activeConfirmDialog = null
+		var handled = false
+		val question = getString(R.string.matrix_share_confirm_message, confirmDestination(thread))
+		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.matrix_share_confirm_title)
+			.setMessage("$question\n\n${preview(text)}")
+			.setPositiveButton(R.string.matrix_share_confirm_action) { _, _ ->
+				if (!handled && !isFinishing && !isDestroyed) {
+					handled = true
+					activeConfirmDialog = null
+					openRoom(thread, text)
+				}
+			}
+			.setNegativeButton(R.string.cancel) { _, _ ->
+				if (!handled) {
+					handled = true
+					activeConfirmDialog = null
+				}
+			}
+			.setOnCancelListener {
+				if (!handled) {
+					handled = true
+					activeConfirmDialog = null
+				}
+			}
+			.setOnDismissListener {
+				if (activeConfirmDialog === it) activeConfirmDialog = null
+			}
+			.show()
+		activeConfirmDialog = dialog
 	}
 
 	private fun openRoom(thread: ConnectorThread, text: String) {
@@ -172,6 +219,22 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	internal companion object {
 		private const val ROOM_LIMIT = 100
+		private const val PREVIEW_LIMIT = 160
+
+		private fun confirmDestination(thread: ConnectorThread): String {
+			val title = thread.title.takeUnless(::isBlankOrInvisible)
+			return if (title == null || title == thread.threadId) {
+				thread.threadId
+			} else {
+				"$title (${thread.threadId})"
+			}
+		}
+
+		private fun preview(text: String): String {
+			if (text.length <= PREVIEW_LIMIT) return text
+			if (text.codePointCount(0, text.length) <= PREVIEW_LIMIT) return text
+			return text.substring(0, text.offsetByCodePoints(0, PREVIEW_LIMIT)) + "…"
+		}
 
 		private fun isBlankOrInvisible(title: String): Boolean {
 			var index = 0
