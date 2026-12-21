@@ -55,7 +55,8 @@ internal data class ConnectorConversationSearchState(
 			query: String,
 			sender: String = "",
 		): List<String> = messages
-			.filter { it.isSearchableText() }
+			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.PENDING }
+			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.FAILED }
 			.filter {
 				sender.isEmpty() ||
 					(
@@ -63,19 +64,18 @@ internal data class ConnectorConversationSearchState(
 							it.sender?.contains(sender, ignoreCase = true) == true
 						)
 			}
-			.filter { it.text.contains(query, ignoreCase = true) }
+			.filter { it.searchableText()?.contains(query, ignoreCase = true) == true }
 			.map { it.stableId }
 
-		private fun ConnectorConversationMessageItem.isSearchableText(): Boolean = (
-			type == ConnectorMessageType.TEXT ||
-				(
-					type == ConnectorMessageType.PHOTO &&
-						connectorSource == ConnectorSources.TELEGRAM &&
-						text.isNotBlank()
-					)
-			) &&
-			localEchoStatus != ConnectorLocalEchoStatus.PENDING &&
-			localEchoStatus != ConnectorLocalEchoStatus.FAILED
+		private fun ConnectorConversationMessageItem.searchableText(): String? = when {
+			type == ConnectorMessageType.TEXT -> text
+			type == ConnectorMessageType.PHOTO && connectorSource == ConnectorSources.TELEGRAM ->
+				text.takeIf { it.isNotBlank() }
+			type == ConnectorMessageType.FILE && connectorSource == ConnectorSources.MATRIX ->
+				ConnectorFileMetadataFormatter.sanitizeFileName(attachment?.fileName, "")
+					.takeIf { it.isNotEmpty() }
+			else -> null
+		}
 	}
 }
 

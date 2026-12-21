@@ -1,5 +1,6 @@
 package org.briarproject.briar.android.connector
 
+import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.junit.Assert.assertEquals
@@ -7,6 +8,31 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ConnectorConversationSearchStateTest {
+
+	@Test
+	fun matrixFileMatchesVisibleNameOnceAndDropsOutAfterDeletion() {
+		val file = item("1", "hidden body").copy(
+			type = ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(
+				fileName = "private/Report.PDF",
+				mimeType = "application/pdf",
+				size = 10L,
+				uri = "mxc://example.org/file",
+			),
+		)
+		val deleted = file.copy(type = ConnectorMessageType.DELETED)
+		val messages = listOf(
+			file,
+			deleted.copy(connectorMessageId = "2"),
+			file.copy(connectorMessageId = "3", text = "Report.PDF", attachment = null),
+			file.copy(connectorMessageId = "4", localEchoStatus = ConnectorLocalEchoStatus.PENDING),
+		)
+		val state = ConnectorConversationSearchState().withQuery(".pdf", messages)
+		assertEquals(listOf(file.stableId), state.matchIds)
+		assertEquals(0, state.withQuery("private", messages).matchCount)
+		assertEquals(0, state.withQuery("hidden", messages).matchCount)
+		assertNull(state.withMessages(listOf(deleted)).selectedId)
+	}
 
 	@Test
 	fun senderFilterNarrowsIdenticalMessagesAndSurvivesRefresh() {
