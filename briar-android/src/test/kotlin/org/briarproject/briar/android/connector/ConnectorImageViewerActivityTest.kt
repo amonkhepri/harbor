@@ -7,6 +7,7 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.Toolbar
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
@@ -28,7 +29,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowBitmapFactory
+import org.robolectric.shadows.ShadowDialog
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
@@ -97,6 +100,55 @@ class ConnectorImageViewerActivityTest {
 		val viewer = ConnectorImageViewerState()
 		viewer.load(file) { it.run() }
 		assertSame(ImageState.Failed, viewer.image.value)
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		toolbar.menu.addImageDetails(toolbar.context, viewer.image.value as? ImageState.Loaded)
+		assertEquals(0, toolbar.menu.size())
+	}
+
+	@Test
+	fun detailsShowOriginalBoundsAndDetectedFormatOnRequest() {
+		val dir = File(cacheDir, "matrix_attachments/details").apply { mkdirs() }
+		for (format in listOf(Bitmap.CompressFormat.JPEG, Bitmap.CompressFormat.PNG)) {
+			val file = File(dir, "attachment.bin")
+			val source = Bitmap.createBitmap(3200, 128, Bitmap.Config.ARGB_8888)
+			file.outputStream().use { assertTrue(source.compress(format, 95, it)) }
+			val viewer = ConnectorImageViewerState()
+			viewer.load(file) { it.run() }
+			val loaded = viewer.image.value as ImageState.Loaded
+			assertEquals(1600, loaded.bitmap.width)
+			assertEquals(64, loaded.bitmap.height)
+			val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+			toolbar.menu.addImageDetails(toolbar.context, loaded)
+			assertTrue(ShadowDialog.getLatestDialog()?.isShowing != true)
+			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
+			val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+			val message = dialog.findViewById<android.widget.TextView>(android.R.id.message)
+			assertEquals("3200 × 128 px\n${format.name}", message!!.text.toString())
+			dialog.dismiss()
+		}
+	}
+
+	@Test
+	@Config(qualifiers = "tr-rTR")
+	fun detailsUseInvariantFormatAndFallbackForMissingSubtypes() {
+		assertEquals(Locale("tr", "TR"), Locale.getDefault())
+		val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		val context = toolbar.context
+		val unknown = context.getString(R.string.matrix_image_unknown_format)
+		for (mime in listOf("image/gif", "image/", "image/  ", "gif", "", null)) {
+			toolbar.menu.clear()
+			toolbar.menu.addImageDetails(context, ImageState.Loaded(bitmap, 1, 1, mime))
+			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
+			val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+			val message = dialog.findViewById<android.widget.TextView>(android.R.id.message)
+			val expected = if (mime == "image/gif") "GIF" else unknown
+			assertEquals(
+				context.getString(R.string.matrix_image_info, 1, 1, expected),
+				message!!.text.toString(),
+			)
+			dialog.dismiss()
+		}
 	}
 
 	@Test
@@ -120,9 +172,10 @@ class ConnectorImageViewerActivityTest {
 			object : ViewModelProvider.Factory {
 				@Suppress("UNCHECKED_CAST")
 				override fun <T : ViewModel> create(modelClass: Class<T>): T = ConnectorImageViewerState {
-					decoded = ConnectorImageViewerActivity.decodeImage(it)
+					val loaded = ConnectorImageViewerActivity.decodeImage(it)
+					decoded = loaded?.bitmap
 					store.clear()
-					decoded
+					loaded
 				} as T
 			},
 		)[ConnectorImageViewerState::class.java]
