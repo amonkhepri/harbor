@@ -22,6 +22,8 @@ import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -456,6 +458,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			findBar: View,
 			findQuery: EditText,
 			findSender: EditText?,
+			findWholeWord: CompoundButton? = null,
 			onChanged: () -> Unit,
 		) {
 			val findWatcher = object : TextWatcher {
@@ -467,6 +470,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			findQuery.addTextChangedListener(findWatcher)
 			findSender?.addTextChangedListener(findWatcher)
+			findWholeWord?.setOnCheckedChangeListener { _, _ ->
+				if (findBar.visibility == View.VISIBLE) onChanged()
+			}
 		}
 
 		internal fun bindTopic(
@@ -610,6 +616,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var findBar: View
 	private lateinit var findQuery: EditText
 	private var findSender: EditText? = null
+	private var findWholeWord: CheckBox? = null
 	private lateinit var findCount: TextView
 	private lateinit var findPrevious: ImageButton
 	private lateinit var findNext: ImageButton
@@ -748,12 +755,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		findBar = findViewById(R.id.connectorConversationFindBar)
 		findQuery = findViewById(R.id.connectorConversationFindQuery)
 		findSender = findViewById(R.id.connectorConversationFindSender)
+		findWholeWord = findViewById(R.id.connectorConversationFindWholeWord)
 		findCount = findViewById(R.id.connectorConversationFindCount)
 		findPrevious = findViewById(R.id.connectorConversationFindPrevious)
 		findNext = findViewById(R.id.connectorConversationFindNext)
 		findOlder = findViewById(R.id.connectorConversationFindOlder)
 		findOlder.setOnClickListener { searchOlder() }
-		bindFindInputs(findBar, findQuery, findSender, ::onFindQueryChanged)
+		bindFindInputs(findBar, findQuery, findSender, findWholeWord, ::onFindQueryChanged)
 		findPrevious.setOnClickListener { navigateFind(forward = false) }
 		findNext.setOnClickListener { navigateFind(forward = true) }
 		// EditText restores its own typed text across recreation by default; restore the find
@@ -2089,10 +2097,12 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun onFindQueryChanged() {
+		val isMatrix = connector?.source?.id == ConnectorSources.MATRIX_ID
 		searchState = searchState.withQuery(
 			findQuery.text.toString(),
 			messageState.messages,
-			findSender?.text?.toString().orEmpty().trim(),
+			if (isMatrix) findSender?.text?.toString().orEmpty().trim() else "",
+			isMatrix && findWholeWord?.isChecked == true,
 		)
 		updateFindUi()
 		scrollToSelectedMatch()
@@ -2105,11 +2115,12 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun closeFind() {
-		// Hide first so neither text change searches with a partially cleared filter.
+		// Hide first so none of the input resets search with a partially cleared filter.
 		findBar.visibility = View.GONE
 		searchState = ConnectorConversationSearchState()
 		findQuery.setText("")
 		findSender?.setText("")
+		findWholeWord?.isChecked = false
 		updateFindUi()
 	}
 
@@ -2118,6 +2129,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			closeFind()
 		} else {
 			findBar.visibility = View.VISIBLE
+			updateFindUi()
 			findQuery.requestFocus()
 		}
 	}
@@ -2182,8 +2194,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun updateFindUi() {
-		findSender?.visibility =
-			if (connector?.source?.id == ConnectorSources.MATRIX_ID) View.VISIBLE else View.GONE
+		val isMatrix = connector?.source?.id == ConnectorSources.MATRIX_ID
+		findSender?.visibility = if (isMatrix) View.VISIBLE else View.GONE
+		findWholeWord?.visibility = if (isMatrix) View.VISIBLE else View.GONE
 		findCount.text = when {
 			!searchState.isActive -> ""
 			searchState.matchCount == 0 -> getString(R.string.connector_conversation_find_no_matches)

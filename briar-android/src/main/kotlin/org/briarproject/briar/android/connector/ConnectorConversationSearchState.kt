@@ -9,6 +9,7 @@ internal data class ConnectorConversationSearchState(
 	val matchIds: List<String> = emptyList(),
 	val selectedId: String? = null,
 	val sender: String = "",
+	val wholeWord: Boolean = false,
 ) {
 	val isActive: Boolean get() = query.isNotEmpty() || sender.isNotEmpty()
 	val matchCount: Int get() = matchIds.size
@@ -18,17 +19,26 @@ internal data class ConnectorConversationSearchState(
 		query: String,
 		messages: List<ConnectorConversationMessageItem>,
 		sender: String = "",
+		wholeWord: Boolean = false,
 	): ConnectorConversationSearchState {
-		if (query.isEmpty() && sender.isEmpty()) return ConnectorConversationSearchState()
-		val matches = findMatches(messages, query, sender)
-		return ConnectorConversationSearchState(query, matches, matches.firstOrNull(), sender)
+		if (query.isEmpty() && sender.isEmpty()) {
+			return ConnectorConversationSearchState(wholeWord = wholeWord)
+		}
+		val matches = findMatches(messages, query, sender, wholeWord)
+		return ConnectorConversationSearchState(
+			query = query,
+			matchIds = matches,
+			selectedId = matches.firstOrNull(),
+			sender = sender,
+			wholeWord = wholeWord,
+		)
 	}
 
 	fun withMessages(
 		messages: List<ConnectorConversationMessageItem>,
 	): ConnectorConversationSearchState {
 		if (!isActive) return this
-		val matches = findMatches(messages, query, sender)
+		val matches = findMatches(messages, query, sender, wholeWord)
 		val selected = selectedId?.takeIf { it in matches } ?: matches.firstOrNull()
 		return copy(matchIds = matches, selectedId = selected)
 	}
@@ -54,6 +64,7 @@ internal data class ConnectorConversationSearchState(
 			messages: List<ConnectorConversationMessageItem>,
 			query: String,
 			sender: String = "",
+			wholeWord: Boolean = false,
 		): List<String> = messages
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.PENDING }
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.FAILED }
@@ -64,8 +75,42 @@ internal data class ConnectorConversationSearchState(
 							it.sender?.contains(sender, ignoreCase = true) == true
 						)
 			}
-			.filter { it.searchableText()?.contains(query, ignoreCase = true) == true }
+			.filter { it.searchableText()?.matchesQuery(query, wholeWord) == true }
 			.map { it.stableId }
+
+		private fun String.matchesQuery(query: String, wholeWord: Boolean): Boolean {
+			if (query.isEmpty()) return true
+			if (!wholeWord) return contains(query, ignoreCase = true)
+			val requireLeadingBoundary = isWordCodePoint(query.codePointAt(0))
+			val requireTrailingBoundary = isWordCodePoint(query.codePointBefore(query.length))
+			var fromIndex = 0
+			while (fromIndex <= length - query.length) {
+				val index = indexOf(query, fromIndex, ignoreCase = true)
+				if (index < 0) return false
+				val end = index + query.length
+				val leadingOk = !requireLeadingBoundary ||
+					index == 0 ||
+					!isWordCodePoint(codePointBefore(index))
+				val trailingOk = !requireTrailingBoundary ||
+					end == length ||
+					!isWordCodePoint(codePointAt(end))
+				if (leadingOk && trailingOk) return true
+				fromIndex = index + 1
+			}
+			return false
+		}
+
+		private fun isWordCodePoint(codePoint: Int): Boolean {
+			if (Character.isAlphabetic(codePoint) || Character.isDigit(codePoint)) return true
+			return when (Character.getType(codePoint).toByte()) {
+				Character.NON_SPACING_MARK,
+				Character.COMBINING_SPACING_MARK,
+				Character.ENCLOSING_MARK,
+				Character.CONNECTOR_PUNCTUATION,
+				-> true
+				else -> codePoint == 0x200C || codePoint == 0x200D
+			}
+		}
 
 		private fun ConnectorConversationMessageItem.searchableText(): String? = when {
 			type == ConnectorMessageType.TEXT -> text
