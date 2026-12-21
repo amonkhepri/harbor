@@ -5,6 +5,7 @@ import android.app.Application
 import android.graphics.Typeface
 import android.os.Looper
 import android.text.Spannable
+import android.text.TextUtils
 import android.text.style.URLSpan
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -2101,5 +2102,128 @@ class ConnectorConversationAdapterTest {
 		assertTrue(view.performLongClick())
 		assertNotNull(holder.latestPopupMenu?.menu?.findItem(actionId))
 		assertFalse(view.findViewById<View>(R.id.connectorFileLayout).isLongClickable)
+	}
+
+	@Test
+	fun longMatrixBodyExpandsInPlaceStaysKeyedAcrossRecycleAndCopiesFullText() {
+		val context = RuntimeEnvironment.getApplication()
+		val parent = FrameLayout(context)
+		val copied = mutableListOf<ConnectorConversationMessageItem>()
+		val adapter = ConnectorConversationAdapter(onCopyClicked = { copied.add(it) })
+		val longFirstText = "a".repeat(ConnectorConversationAdapter.COLLAPSE_CHAR_THRESHOLD + 40)
+		val longSecondText = (1..ConnectorConversationAdapter.COLLAPSED_MAX_LINES + 2)
+			.joinToString("\n") { "line $it" }
+		val first = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!roomA:example.org",
+			"\$first",
+			1_000L,
+			false,
+			longFirstText,
+			ConnectorMessageType.TEXT,
+		)
+		val second = first.copy(
+			connectorMessageId = "\$second",
+			dateMillis = 2_000L,
+			text = longSecondText,
+		)
+		val sameEventOtherRoom = first.copy(connectorThreadId = "!roomB:example.org")
+		adapter.submitList(
+			listOf(
+				ConnectorConversationRow.Message(first),
+				ConnectorConversationRow.Message(second),
+				ConnectorConversationRow.Message(sameEventOtherRoom),
+			),
+		)
+
+		val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
+			as ConnectorConversationAdapter.MessageViewHolder
+		val textView = holder.itemView.findViewById<TextView>(R.id.connectorMessageText)
+		val toggle = holder.itemView.findViewById<TextView>(R.id.connectorMessageExpandToggle)
+
+		adapter.onBindViewHolder(holder, 0)
+		assertEquals(ConnectorConversationAdapter.COLLAPSED_MAX_LINES, textView.maxLines)
+		assertEquals(TextUtils.TruncateAt.END, textView.ellipsize)
+		assertEquals(View.VISIBLE, toggle.visibility)
+		assertEquals(context.getString(R.string.connector_message_show_more), toggle.text.toString())
+		assertTrue(holder.itemView.performLongClick())
+		assertEquals(longFirstText, copied.last().text)
+
+		assertTrue(toggle.performClick())
+		assertEquals(Int.MAX_VALUE, textView.maxLines)
+		assertNull(textView.ellipsize)
+		assertEquals(View.VISIBLE, toggle.visibility)
+		assertEquals(context.getString(R.string.connector_message_show_less), toggle.text.toString())
+
+		adapter.onViewRecycled(holder)
+		assertEquals(Int.MAX_VALUE, textView.maxLines)
+		assertNull(textView.ellipsize)
+		assertEquals(View.GONE, toggle.visibility)
+		assertFalse(toggle.isClickable)
+
+		adapter.onBindViewHolder(holder, 1)
+		assertEquals(ConnectorConversationAdapter.COLLAPSED_MAX_LINES, textView.maxLines)
+		assertEquals(TextUtils.TruncateAt.END, textView.ellipsize)
+		assertEquals(View.VISIBLE, toggle.visibility)
+		assertEquals(context.getString(R.string.connector_message_show_more), toggle.text.toString())
+		assertTrue(holder.itemView.performLongClick())
+		assertEquals(longSecondText, copied.last().text)
+
+		adapter.onBindViewHolder(holder, 2)
+		assertEquals(ConnectorConversationAdapter.COLLAPSED_MAX_LINES, textView.maxLines)
+		assertEquals(TextUtils.TruncateAt.END, textView.ellipsize)
+		assertEquals(context.getString(R.string.connector_message_show_more), toggle.text.toString())
+
+		adapter.onBindViewHolder(holder, 0)
+		assertEquals(Int.MAX_VALUE, textView.maxLines)
+		assertNull(textView.ellipsize)
+		assertEquals(context.getString(R.string.connector_message_show_less), toggle.text.toString())
+
+		assertTrue(toggle.performClick())
+		assertEquals(ConnectorConversationAdapter.COLLAPSED_MAX_LINES, textView.maxLines)
+		assertEquals(TextUtils.TruncateAt.END, textView.ellipsize)
+		assertEquals(context.getString(R.string.connector_message_show_more), toggle.text.toString())
+	}
+
+	@Test
+	fun shortNonMatrixAndNonTextBodiesStayUncollapsedWithoutToggle() {
+		val context = RuntimeEnvironment.getApplication()
+		val view = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val textView = view.findViewById<TextView>(R.id.connectorMessageText)
+		val toggle = view.findViewById<TextView>(R.id.connectorMessageExpandToggle)
+
+		val longBody = "b".repeat(ConnectorConversationAdapter.COLLAPSE_CHAR_THRESHOLD + 20)
+		val longMatrix = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$long",
+			1_000L,
+			false,
+			longBody,
+			ConnectorMessageType.TEXT,
+		)
+		val exactCharLimit = "x".repeat(ConnectorConversationAdapter.COLLAPSE_CHAR_THRESHOLD)
+		val exactLineLimit = (1..ConnectorConversationAdapter.COLLAPSED_MAX_LINES)
+			.joinToString("\n") { "line $it" }
+		val ineligible = listOf(
+			longMatrix.copy(connectorMessageId = "\$shortChars", text = exactCharLimit),
+			longMatrix.copy(connectorMessageId = "\$shortLines", text = exactLineLimit),
+			longMatrix.copy(connectorSource = ConnectorSources.TELEGRAM, connectorMessageId = "42"),
+			longMatrix.copy(connectorMessageId = "\$file", type = ConnectorMessageType.FILE),
+			longMatrix.copy(connectorMessageId = "\$photo", type = ConnectorMessageType.PHOTO),
+			longMatrix.copy(connectorMessageId = "\$deleted", type = ConnectorMessageType.DELETED),
+			longMatrix.copy(connectorMessageId = "   "),
+		)
+
+		for (item in ineligible) {
+			holder.bind(longMatrix)
+			assertEquals(View.VISIBLE, toggle.visibility)
+			holder.bind(item)
+			assertEquals(Int.MAX_VALUE, textView.maxLines)
+			assertNull(textView.ellipsize)
+			assertEquals(View.GONE, toggle.visibility)
+			assertFalse(toggle.isClickable)
+		}
 	}
 }

@@ -79,6 +79,19 @@
 		android:textSize="@dimen/text_size_medium" />
 
 	<Button
+		android:id="@+id/connectorMessageExpandToggle"
+		style="?android:attr/borderlessButtonStyle"
+		android:layout_width="wrap_content"
+		android:layout_height="wrap_content"
+		android:minHeight="48dp"
+		android:minWidth="48dp"
+		android:paddingStart="0dp"
+		android:paddingEnd="@dimen/margin_small"
+		android:textAllCaps="false"
+		android:textColor="@color/briar_accent"
+		android:visibility="gone" />
+
+	<Button
 		android:id="@+id/connectorDecryptRetry"
 		android:layout_width="wrap_content"
 		android:layout_height="wrap_content"

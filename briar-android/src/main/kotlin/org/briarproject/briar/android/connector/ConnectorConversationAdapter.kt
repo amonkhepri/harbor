@@ -2,12 +2,14 @@ package org.briarproject.briar.android.connector
 
 import android.content.Context
 import android.graphics.Typeface
+import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
@@ -45,6 +47,30 @@ internal class ConnectorConversationAdapter(
 	var onSaveCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onDecryptClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
+
+	private val expandedEventKeys = LinkedHashSet<Pair<String, String>>()
+
+	private fun isExpanded(item: ConnectorConversationMessageItem): Boolean {
+		val key = expandKey(item) ?: return false
+		return key in expandedEventKeys
+	}
+
+	private fun toggleExpanded(item: ConnectorConversationMessageItem): Boolean {
+		val key = expandKey(item) ?: return false
+		return if (expandedEventKeys.remove(key)) {
+			false
+		} else {
+			if (expandedEventKeys.size >= MAX_EXPANDED_EVENTS) {
+				val oldest = expandedEventKeys.iterator()
+				if (oldest.hasNext()) {
+					oldest.next()
+					oldest.remove()
+				}
+			}
+			expandedEventKeys.add(key)
+			true
+		}
+	}
 
 	override fun getItemViewType(position: Int): Int = when (getItem(position)) {
 		is ConnectorConversationRow.Message -> VIEW_TYPE_MESSAGE
@@ -89,7 +115,8 @@ internal class ConnectorConversationAdapter(
 				it.onCopyClicked = onCopyClicked
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
-				it.bind(row.item)
+				it.onExpandToggleClicked = ::toggleExpanded
+				it.bind(row.item, isExpanded(row.item))
 				val retry = holder.itemView.findViewById<View>(R.id.connectorDecryptRetry)
 				retry.visibility = if (row.item.type == ConnectorMessageType.UNDECRYPTABLE &&
 					!row.item.decryptionSessionId.isNullOrBlank() &&
@@ -159,11 +186,15 @@ internal class ConnectorConversationAdapter(
 		var onReplyPreviewClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
+		internal var onExpandToggleClicked: ((ConnectorConversationMessageItem) -> Boolean)? = null
 		private val sender: TextView =
 			itemView.findViewById(R.id.connectorMessageSender)
 		private val replyPreview: TextView = itemView.findViewById(R.id.connectorReplyPreview)
 		private val text: TextView =
 			itemView.findViewById(R.id.connectorMessageText)
+		private val expandToggle: Button =
+			itemView.findViewById(R.id.connectorMessageExpandToggle)
+		private var isMessageExpanded: Boolean = false
 		private val defaultTypeface: Typeface? = text.typeface
 		private val defaultTextColors = text.textColors
 		private val secondaryTextColors = itemView.context.obtainStyledAttributes(
@@ -223,9 +254,17 @@ internal class ConnectorConversationAdapter(
 			fileLayout.isLongClickable = false
 			text.typeface = defaultTypeface
 			text.setTextColor(defaultTextColors)
+			onExpandToggleClicked = null
+			isMessageExpanded = false
+			text.maxLines = Int.MAX_VALUE
+			text.ellipsize = null
+			expandToggle.setOnClickListener(null)
+			expandToggle.isClickable = false
+			expandToggle.text = ""
+			expandToggle.visibility = View.GONE
 		}
 
-		fun bind(item: ConnectorConversationMessageItem) {
+		fun bind(item: ConnectorConversationMessageItem, isExpanded: Boolean = false) {
 			val reply = item.replyReference
 			replyPreview.text = reply?.preview ?: itemView.context.getString(
 				R.string.connector_reply_original_unavailable,
@@ -527,6 +566,19 @@ internal class ConnectorConversationAdapter(
 				text.isLongClickable = false
 				text.setOnLongClickListener(null)
 			}
+			val collapsible = isCollapsibleBody(item)
+			isMessageExpanded = collapsible && isExpanded
+			applyBodyExpansion(collapsible, isMessageExpanded)
+			if (collapsible) {
+				expandToggle.setOnClickListener {
+					val expanded = onExpandToggleClicked?.invoke(item) ?: !isMessageExpanded
+					isMessageExpanded = expanded
+					applyBodyExpansion(collapsible = true, expanded = expanded)
+				}
+			} else {
+				expandToggle.setOnClickListener(null)
+				expandToggle.isClickable = false
+			}
 			direction.setText(
 				when (item.localEchoStatus) {
 					ConnectorLocalEchoStatus.PENDING -> R.string.connector_message_sending
@@ -620,6 +672,26 @@ internal class ConnectorConversationAdapter(
 				}
 				actionCount > 0
 			}
+		}
+
+		private fun applyBodyExpansion(collapsible: Boolean, expanded: Boolean) {
+			if (!collapsible) {
+				text.maxLines = Int.MAX_VALUE
+				text.ellipsize = null
+				expandToggle.text = ""
+				expandToggle.visibility = View.GONE
+				return
+			}
+			if (expanded) {
+				text.maxLines = Int.MAX_VALUE
+				text.ellipsize = null
+				expandToggle.setText(R.string.connector_message_show_less)
+			} else {
+				text.maxLines = COLLAPSED_MAX_LINES
+				text.ellipsize = TextUtils.TruncateAt.END
+				expandToggle.setText(R.string.connector_message_show_more)
+			}
+			expandToggle.visibility = View.VISIBLE
 		}
 
 		private fun showReactionSenders(reaction: ConnectorReactionSummary) {
@@ -743,9 +815,40 @@ internal class ConnectorConversationAdapter(
 		}
 	}
 
-	private companion object {
-		const val VIEW_TYPE_MESSAGE = 0
-		const val VIEW_TYPE_DAY_SEPARATOR = 1
+	internal companion object {
+		private const val VIEW_TYPE_MESSAGE = 0
+		private const val VIEW_TYPE_DAY_SEPARATOR = 1
+		private const val MAX_EXPANDED_EVENTS = 200
+		const val COLLAPSED_MAX_LINES = 8
+		const val COLLAPSE_CHAR_THRESHOLD = 480
+
+		internal fun expandKey(item: ConnectorConversationMessageItem): Pair<String, String>? {
+			if (item.connectorSource != ConnectorSources.MATRIX ||
+				item.type != ConnectorMessageType.TEXT ||
+				item.connectorMessageId.isBlank()
+			) {
+				return null
+			}
+			return item.connectorThreadId to item.connectorMessageId
+		}
+
+		internal fun isCollapsibleBody(item: ConnectorConversationMessageItem): Boolean {
+			if (expandKey(item) == null) return false
+			return isLongBody(item.text)
+		}
+
+		internal fun isLongBody(text: CharSequence): Boolean {
+			if (text.length > COLLAPSE_CHAR_THRESHOLD) return true
+			var lines = 1
+			for (i in 0 until text.length) {
+				val c = text[i]
+				if (c == '\n' || (c == '\r' && (i + 1 >= text.length || text[i + 1] != '\n'))) {
+					lines++
+					if (lines > COLLAPSED_MAX_LINES) return true
+				}
+			}
+			return false
+		}
 	}
 }
 
