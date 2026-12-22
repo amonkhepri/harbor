@@ -167,6 +167,38 @@ internal fun loadedDayPicker(
 	}
 }
 
+internal fun isLoadedMention(item: ConnectorConversationMessageItem): Boolean =
+	item.isHighlighted &&
+		!item.isOutgoing &&
+		item.type != ConnectorMessageType.DELETED &&
+		item.localEchoStatus == null
+
+internal data class LoadedMentionTarget(
+	val stableId: String,
+	val rowIndex: Int,
+	val wrapped: Boolean,
+)
+
+internal fun nextLoadedMention(
+	rows: List<ConnectorConversationRow>,
+	currentMentionId: String?,
+): LoadedMentionTarget? {
+	val mentions = rows.mapIndexedNotNull { index, row ->
+		val item = (row as? ConnectorConversationRow.Message)?.item
+		if (item != null && isLoadedMention(item)) item.stableId to index else null
+	}
+	if (mentions.isEmpty()) return null
+	val currentIndex = if (currentMentionId == null) {
+		-1
+	} else {
+		mentions.indexOfFirst { (id, _) -> id == currentMentionId }
+	}
+	val wrapped = currentIndex >= 0 && currentIndex + 1 >= mentions.size
+	val nextIndex = if (currentIndex < 0 || wrapped) 0 else currentIndex + 1
+	val (stableId, rowIndex) = mentions[nextIndex]
+	return LoadedMentionTarget(stableId, rowIndex, wrapped)
+}
+
 internal fun shouldShowJumpToLatest(lastVisibleItemPosition: Int, itemCount: Int): Boolean {
 	if (itemCount <= 0 || lastVisibleItemPosition < 0) return false
 	return lastVisibleItemPosition < itemCount - 1
@@ -395,6 +427,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_UNREAD_ANCHOR = "unreadAnchor"
 		private const val STATE_REPLY_TO_ID = "replyToId"
 		private const val STATE_REPLY_PREVIEW = "replyPreview"
+		private const val STATE_LAST_MENTION_ID = "lastMentionId"
 
 		private fun emptyTextForState(state: ConnectorConversationAvailabilityState): Int = when (state) {
 			LOADING ->
@@ -698,6 +731,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		threadId = intent.getStringExtra(THREAD_ID) ?: ""
 		unreadCaptured = state?.getBoolean(STATE_UNREAD_CAPTURED) == true
 		unreadAnchorId = state?.getString(STATE_UNREAD_ANCHOR)
+		lastMentionId = state?.getString(STATE_LAST_MENTION_ID)
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
 		imageUpload.restore(state?.getString(STATE_PENDING_IMAGE))
 		connector = connectorRegistry.connectors.firstOrNull { it.source.id == sourceId }
@@ -936,6 +970,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			stopTypingObserver()
 			dayPicker?.dismiss()
 			dayPicker = null
+			lastMentionId = null
 			activeMembersDialog?.dismiss()
 			activeMembersDialog = null
 			activeForwardDialog?.dismiss()
@@ -995,7 +1030,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private var jumpToDayItem: MenuItem? = null
+	private var jumpToMentionItem: MenuItem? = null
 	private var dayPicker: DatePickerDialog? = null
+	private var lastMentionId: String? = null
 
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		menuInflater.inflate(R.menu.connector_conversation_actions, menu)
@@ -1004,7 +1041,33 @@ class ConnectorConversationActivity : BriarActivity() {
 			dayPicker?.show()
 			true
 		}
+		jumpToMentionItem = menu.add(R.string.connector_jump_to_mention).setOnMenuItemClickListener {
+			jumpToNextMention()
+			true
+		}
 		return super.onCreateOptionsMenu(menu)
+	}
+
+	internal fun jumpToNextMention(
+		rows: List<ConnectorConversationRow> = adapter.currentList,
+		scrollTo: (Int) -> Unit = { if (::list.isInitialized) list.scrollToPosition(it) },
+	): LoadedMentionTarget? {
+		if (isFinishing || isDestroyed || connector?.source?.id != ConnectorSources.MATRIX_ID) {
+			return null
+		}
+		val target = nextLoadedMention(rows, lastMentionId)
+		if (target == null) {
+			lastMentionId = null
+			Toast.makeText(this, R.string.connector_no_loaded_mentions, Toast.LENGTH_SHORT).show()
+			return null
+		}
+		lastMentionId = target.stableId
+		scrollTo(target.rowIndex)
+		if (target.wrapped) {
+			Toast.makeText(this, R.string.connector_jump_to_mention_wrapped, Toast.LENGTH_SHORT)
+				.show()
+		}
+		return target
 	}
 
 	override fun onSaveInstanceState(outState: Bundle) {
@@ -1016,6 +1079,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		outState.putBoolean(STATE_FIND_VISIBLE, findBar.visibility == View.VISIBLE)
 		outState.putBoolean(STATE_UNREAD_CAPTURED, unreadCaptured)
 		outState.putString(STATE_UNREAD_ANCHOR, unreadAnchorId)
+		outState.putString(STATE_LAST_MENTION_ID, lastMentionId)
 		replyTarget?.let {
 			outState.putString(STATE_REPLY_TO_ID, it.messageId)
 			outState.putString(STATE_REPLY_PREVIEW, it.preview)
@@ -1136,6 +1200,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			shouldShowFindAction(connector?.source?.id)
 		jumpToDayItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
 			messageState.messages.any { it.dateMillis > 0 }
+		jumpToMentionItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			messageState.messages.any(::isLoadedMention)
 		return super.onPrepareOptionsMenu(menu)
 	}
 

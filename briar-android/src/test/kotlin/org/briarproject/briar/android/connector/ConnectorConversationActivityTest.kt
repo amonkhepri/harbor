@@ -14,6 +14,8 @@ import android.widget.ImageButton
 import android.widget.TextView
 import androidx.appcompat.app.ActionBar
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.view.menu.MenuBuilder
+import androidx.appcompat.view.menu.MenuItemImpl
 import androidx.fragment.app.FragmentController
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.savedstate.SavedStateRegistryController
@@ -22,6 +24,7 @@ import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
+import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
@@ -856,5 +859,246 @@ class ConnectorConversationActivityTest {
 		ShadowLooper.idleMainLooper()
 		assertNull(activity.activeDownloadNoticeDialog)
 		assertTrue(fetched.isEmpty())
+	}
+
+	private fun matrixMessage(
+		id: String,
+		seconds: Int,
+		text: String = "msg-$id",
+		isOutgoing: Boolean = false,
+		isHighlighted: Boolean = false,
+		type: ConnectorMessageType = ConnectorMessageType.TEXT,
+	) = ConnectorMessage(
+		source = ConnectorSources.MATRIX,
+		threadId = "!room:example.org",
+		messageId = id,
+		dateSeconds = seconds,
+		isOutgoing = isOutgoing,
+		text = text,
+		sourceMessageOrder = seconds.toLong(),
+		type = type,
+		isHighlighted = isHighlighted,
+	)
+
+	private fun awaitAdapterRows(
+		adapter: ConnectorConversationAdapter,
+		predicate: (List<ConnectorConversationRow>) -> Boolean,
+	) {
+		val deadline = System.currentTimeMillis() + 5_000L
+		while (!predicate(adapter.currentList) && System.currentTimeMillis() < deadline) {
+			ShadowLooper.idleMainLooper()
+			Thread.sleep(10)
+		}
+		ShadowLooper.idleMainLooper()
+		assertTrue("Adapter rows did not commit expected state", predicate(adapter.currentList))
+	}
+
+	@Test
+	fun jumpToMentionSkipsOrdinaryMessagesAndWrapsAcrossTwoMentionsAfterRefresh() {
+		val currentMessages = mutableListOf(
+			matrixMessage("\$ord1", 1_700_000_010, "ordinary 1"),
+			matrixMessage("\$m1", 1_700_000_020, "@me first mention", isHighlighted = true),
+			matrixMessage(
+				"\$out",
+				1_700_000_030,
+				"own highlighted",
+				isOutgoing = true,
+				isHighlighted = true,
+			),
+			matrixMessage(
+				"\$del",
+				1_700_000_040,
+				"deleted highlighted",
+				isHighlighted = true,
+				type = ConnectorMessageType.DELETED,
+			),
+			matrixMessage("\$ord2", 1_700_000_050, "ordinary 2"),
+			matrixMessage("\$m2", 1_700_000_060, "@me second mention", isHighlighted = true),
+			matrixMessage("\$ord3", 1_700_000_070, "ordinary 3"),
+		)
+		val connector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(currentMessages.toList())
+		}
+		val activity = attachActivityForDownloads(connector, emptyList())
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		val list = getField<BriarRecyclerView>(activity, "list")
+		val scrolledTo = mutableListOf<Int>()
+		val recordingLayoutManager = object : LinearLayoutManager(activity) {
+			override fun scrollToPosition(position: Int) {
+				scrolledTo.add(position)
+				super.scrollToPosition(position)
+			}
+		}.apply { stackFromEnd = true }
+		list.setLayoutManager(recordingLayoutManager)
+		setField(activity, "layoutManager", recordingLayoutManager)
+
+		val menu = MenuBuilder(activity)
+		activity.onCreateOptionsMenu(menu)
+		val mentionMenuItem = (0 until menu.size())
+			.map { menu.getItem(it) }
+			.single { it.title == activity.getString(R.string.connector_jump_to_mention) }
+			as MenuItemImpl
+
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(mentionMenuItem.isVisible)
+
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == currentMessages.size
+		}
+		activity.onPrepareOptionsMenu(menu)
+		assertTrue(mentionMenuItem.isVisible)
+
+		val initialRows = adapter.currentList
+		val initialFirstIndex = initialRows.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$m1"
+		}
+		assertTrue(initialFirstIndex > 0)
+
+		// First click jumps to first loaded mention with no wrap feedback.
+		scrolledTo.clear()
+		ShadowToast.reset()
+		assertTrue(mentionMenuItem.invoke())
+		assertEquals(listOf(initialFirstIndex), scrolledTo)
+		assertNull(ShadowToast.getLatestToast())
+
+		// Refresh inserts earlier and later ordinary messages, shifting both mention positions.
+		currentMessages.add(0, matrixMessage("\$older", 1_700_000_001, "older ordinary"))
+		currentMessages.add(matrixMessage("\$newer", 1_700_000_080, "newer ordinary"))
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == currentMessages.size
+		}
+		val refreshedRows = adapter.currentList
+		val shiftedFirstIndex = refreshedRows.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$m1"
+		}
+		val shiftedSecondIndex = refreshedRows.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$m2"
+		}
+		assertEquals(initialFirstIndex + 1, shiftedFirstIndex)
+		assertTrue(shiftedSecondIndex > shiftedFirstIndex + 1)
+
+		// Second click after refresh skips ordinary/outgoing/deleted rows to reach the second mention.
+		scrolledTo.clear()
+		ShadowToast.reset()
+		assertTrue(mentionMenuItem.invoke())
+		assertEquals(listOf(shiftedSecondIndex), scrolledTo)
+		assertNull(ShadowToast.getLatestToast())
+
+		// Third click wraps back to the first loaded mention at its shifted index with wrap feedback.
+		scrolledTo.clear()
+		ShadowToast.reset()
+		assertTrue(mentionMenuItem.invoke())
+		assertEquals(listOf(shiftedFirstIndex), scrolledTo)
+		assertEquals(
+			activity.getString(R.string.connector_jump_to_mention_wrapped),
+			ShadowToast.getTextOfLatestToast(),
+		)
+	}
+
+	@Test
+	fun jumpToMentionHandlesSingleMentionRedactionTelegramAndFinishing() {
+		val currentMessages = mutableListOf(
+			matrixMessage("\$ord", 1_700_000_010, "ordinary"),
+			matrixMessage("\$only", 1_700_000_020, "@me only mention", isHighlighted = true),
+		)
+		val matrixConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(currentMessages.toList())
+		}
+		val activity = attachActivityForDownloads(matrixConnector, emptyList())
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		val menu = MenuBuilder(activity)
+		activity.onCreateOptionsMenu(menu)
+		val mentionMenuItem = (0 until menu.size())
+			.map { menu.getItem(it) }
+			.single { it.title == activity.getString(R.string.connector_jump_to_mention) }
+
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == 2
+		}
+		activity.onPrepareOptionsMenu(menu)
+		assertTrue(mentionMenuItem.isVisible)
+
+		val onlyIndex = adapter.currentList.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$only"
+		}
+		val jumps = mutableListOf<Int>()
+
+		// Single mention: first jump does not wrap; second jump wraps with feedback.
+		ShadowToast.reset()
+		val first = activity.jumpToNextMention(scrollTo = { jumps.add(it) })!!
+		assertFalse(first.wrapped)
+		assertEquals(listOf(onlyIndex), jumps)
+		assertNull(ShadowToast.getLatestToast())
+
+		ShadowToast.reset()
+		val second = activity.jumpToNextMention(scrollTo = { jumps.add(it) })!!
+		assertTrue(second.wrapped)
+		assertEquals(listOf(onlyIndex, onlyIndex), jumps)
+		assertEquals(
+			activity.getString(R.string.connector_jump_to_mention_wrapped),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		// Non-Matrix room hides the action and ignores direct mention jumps.
+		val telegramConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.TELEGRAM
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+		}
+		setField(activity, "connector", telegramConnector)
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(mentionMenuItem.isVisible)
+		assertNull(activity.jumpToNextMention(scrollTo = { jumps.add(it) }))
+
+		// Redacting the only mention hides the menu item and shows empty feedback on direct call.
+		setField(activity, "connector", matrixConnector)
+		currentMessages[1] = currentMessages[1].copy(type = ConnectorMessageType.DELETED)
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$only" && it.item.type == ConnectorMessageType.DELETED }
+		}
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(mentionMenuItem.isVisible)
+		ShadowToast.reset()
+		assertNull(activity.jumpToNextMention(scrollTo = { jumps.add(it) }))
+		assertEquals(
+			activity.getString(R.string.connector_no_loaded_mentions),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		// Finishing activity ignores mention jump without toast or scroll.
+		currentMessages[1] = matrixMessage(
+			"\$restored",
+			1_700_000_030,
+			"@me again",
+			isHighlighted = true,
+		)
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$restored" }
+		}
+		ShadowToast.reset()
+		activity.finish()
+		assertNull(activity.jumpToNextMention(scrollTo = { jumps.add(it) }))
+		assertEquals(2, jumps.size)
+		assertNull(ShadowToast.getLatestToast())
 	}
 }
