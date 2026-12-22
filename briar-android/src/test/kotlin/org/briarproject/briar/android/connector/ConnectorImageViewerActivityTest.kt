@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
@@ -9,6 +10,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.Toolbar
 import androidx.exifinterface.media.ExifInterface
@@ -282,6 +284,7 @@ class ConnectorImageViewerActivityTest {
 		val button = arrayListOf<View>().also {
 			toolbar.findViewsWithText(it, label, View.FIND_VIEWS_WITH_TEXT)
 		}.single()
+		assertEquals(Color.WHITE, (button as TextView).currentTextColor)
 		assertTrue(button.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
 		shadowOf(Looper.getMainLooper()).idle()
 		assertEquals(1f, photo.scale, 0.01f)
