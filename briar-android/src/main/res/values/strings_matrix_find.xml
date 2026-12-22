@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 	<string name="connector_conversation_find_sender_hint">Filter by sender name</string>
+	<string name="connector_conversation_find_attachment_suffix_hint">Attachment extension (e.g. .pdf)</string>
 	<string name="connector_conversation_find_whole_word">Match whole words</string>
 	<string name="connector_conversation_find_match_case">Match capitalization</string>
 	<string name="connector_conversation_find_links_only">Only messages with links</string>

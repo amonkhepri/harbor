@@ -71,9 +71,14 @@ internal data class ConnectorConversationSearchState(
 	val linksOnly: Boolean = false,
 	val dateRange: ConnectorSearchDateRange = ConnectorSearchDateRange(),
 	val matchCase: Boolean = false,
+	val attachmentExtension: String = "",
 ) {
 	val isActive: Boolean
-		get() = query.isNotEmpty() || sender.isNotEmpty() || linksOnly || dateRange.isActive
+		get() = query.isNotEmpty() ||
+			sender.isNotEmpty() ||
+			linksOnly ||
+			dateRange.isActive ||
+			attachmentExtension.isNotEmpty()
 	val matchCount: Int get() = matchIds.size
 	val selectedIndex: Int get() = matchIds.indexOf(selectedId)
 
@@ -86,8 +91,15 @@ internal data class ConnectorConversationSearchState(
 		dateRange: ConnectorSearchDateRange = ConnectorSearchDateRange(),
 		timeZone: TimeZone = TimeZone.getDefault(),
 		matchCase: Boolean = false,
+		attachmentSuffix: String = "",
 	): ConnectorConversationSearchState {
-		if (query.isEmpty() && sender.isEmpty() && !linksOnly && !dateRange.isActive) {
+		val extension = normalizeExtension(attachmentSuffix)
+		if (query.isEmpty() &&
+			sender.isEmpty() &&
+			!linksOnly &&
+			!dateRange.isActive &&
+			extension.isEmpty()
+		) {
 			return ConnectorConversationSearchState(wholeWord = wholeWord, matchCase = matchCase)
 		}
 		val matches = findMatches(
@@ -99,6 +111,7 @@ internal data class ConnectorConversationSearchState(
 			dateRange,
 			timeZone,
 			matchCase,
+			extension,
 		)
 		return ConnectorConversationSearchState(
 			query = query,
@@ -109,6 +122,7 @@ internal data class ConnectorConversationSearchState(
 			linksOnly = linksOnly,
 			dateRange = dateRange,
 			matchCase = matchCase,
+			attachmentExtension = extension,
 		)
 	}
 
@@ -124,6 +138,7 @@ internal data class ConnectorConversationSearchState(
 		ConnectorSearchDateRange(),
 		timeZone,
 		matchCase,
+		attachmentExtension,
 	)
 
 	fun withMessages(
@@ -140,6 +155,7 @@ internal data class ConnectorConversationSearchState(
 			dateRange,
 			timeZone,
 			matchCase,
+			attachmentExtension,
 		)
 		val selected = selectedId?.takeIf { it in matches } ?: matches.firstOrNull()
 		return copy(matchIds = matches, selectedId = selected)
@@ -171,6 +187,7 @@ internal data class ConnectorConversationSearchState(
 			dateRange: ConnectorSearchDateRange = ConnectorSearchDateRange(),
 			timeZone: TimeZone = TimeZone.getDefault(),
 			matchCase: Boolean = false,
+			attachmentSuffix: String = "",
 		): List<String> = messages
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.PENDING }
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.FAILED }
@@ -183,8 +200,19 @@ internal data class ConnectorConversationSearchState(
 			}
 			.filter { !linksOnly || it.hasClickableWebLink() }
 			.filter { dateRange.contains(it.dateMillis, timeZone) }
+			.filter { it.hasAttachmentExtension(normalizeExtension(attachmentSuffix)) }
 			.filter { it.searchableText()?.matchesQuery(query, wholeWord, matchCase) == true }
 			.map { it.stableId }
+
+		// "pdf" and ".pdf" both select the extension; a bare dot selects nothing.
+		private fun normalizeExtension(suffix: String): String = suffix.trim().trimStart('.')
+
+		private fun ConnectorConversationMessageItem.hasAttachmentExtension(extension: String): Boolean =
+			extension.isEmpty() ||
+				(
+					type == ConnectorMessageType.FILE &&
+						searchableText()?.endsWith(".$extension", ignoreCase = true) == true
+					)
 
 		private fun String.matchesQuery(query: String, wholeWord: Boolean, matchCase: Boolean): Boolean {
 			if (query.isEmpty()) return true
