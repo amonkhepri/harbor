@@ -5,6 +5,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.DialogInterface
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ResolveInfo
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
@@ -16,6 +19,7 @@ import androidx.appcompat.app.ActionBar
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.view.menu.MenuBuilder
 import androidx.appcompat.view.menu.MenuItemImpl
+import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentController
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.savedstate.SavedStateRegistryController
@@ -36,6 +40,7 @@ import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorTextSender
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ReadOnlyConnector
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -51,6 +56,7 @@ import org.mockito.Mockito.withSettings
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowLooper
@@ -67,7 +73,21 @@ class ConnectorConversationActivityTest {
 
 	@Before
 	fun setUp() {
+		resetFileProviderCache()
 		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+	}
+
+	@After
+	fun tearDown() {
+		resetFileProviderCache()
+	}
+
+	private fun resetFileProviderCache() {
+		runCatching {
+			val field = FileProvider::class.java.getDeclaredField("sCache")
+			field.isAccessible = true
+			(field.get(null) as? MutableMap<*, *>)?.clear()
+		}
 	}
 
 	private fun attachActivityForDialogs(): ConnectorConversationActivity {
@@ -1475,5 +1495,260 @@ class ConnectorConversationActivityTest {
 		activity.finish()
 		activity.selectReplyTarget(itemD)
 		assertNull(getField<ConnectorReplyTarget?>(activity, "replyTarget"))
+	}
+
+	private fun cachedAttachmentFile(
+		activity: ConnectorConversationActivity,
+		subDirName: String,
+		fileName: String,
+		bytes: ByteArray = "safe content".toByteArray(),
+	): File {
+		val dir =
+			File(File(activity.cacheDir, ConnectorConversationActivity.ATTACHMENTS_DIR_NAME), subDirName)
+		dir.mkdirs()
+		activity.ownedDownloadDirs.add(dir)
+		return File(dir, fileName).apply { writeBytes(bytes) }
+	}
+
+	private fun registerViewerForFile(
+		activity: ConnectorConversationActivity,
+		file: File,
+		mimeType: String,
+	): android.net.Uri {
+		val authority = "${activity.packageName}.connector.fileprovider"
+		val uri = FileProvider.getUriForFile(activity, authority, file)
+		val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+			setDataAndType(uri, mimeType)
+			addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+		}
+		val resolveInfo = ResolveInfo().apply {
+			activityInfo = ActivityInfo().apply {
+				packageName = "org.example.viewer"
+				name = "org.example.viewer.OpenActivity"
+			}
+		}
+		shadowOf(activity.packageManager).addResolveInfoForIntent(viewIntent, resolveInfo)
+		return uri
+	}
+
+	@Test
+	fun downloadedFilesMenuListsOnlyAvailableLoadedMatrixFilesAndRoutesThroughSafeOpen() {
+		val fetched = mutableListOf<String>()
+		val activity = attachActivityForDownloads(fakeMatrixDownloader(fetched), emptyList())
+		val list = getField<BriarRecyclerView>(activity, "list")
+		FrameLayout(activity).apply {
+			id = android.R.id.content
+			addView(list)
+		}
+		val menu = MenuBuilder(activity)
+		activity.onCreateOptionsMenu(menu)
+		val menuItem = (0 until menu.size())
+			.map { menu.getItem(it) }
+			.single { it.title == activity.getString(R.string.connector_downloaded_files) }
+			as MenuItemImpl
+
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(menuItem.isVisible)
+
+		val notesFile = cachedAttachmentFile(activity, "mx217_a", "notes.txt")
+		val reportFile = cachedAttachmentFile(activity, "mx217_b", "report.pdf")
+		val missingFile = File(File(activity.cacheDir, "matrix_attachments"), "missing.pdf")
+		val photoFile = cachedAttachmentFile(activity, "mx217_photo", "pic.jpg")
+		val elfFile = cachedAttachmentFile(
+			activity,
+			"mx217_elf",
+			"disguised.txt",
+			byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01),
+		)
+
+		val messages = listOf(
+			matrixFileItem("\$notes", "notes.txt", 512L).copy(
+				attachment = ConnectorAttachmentMetadata("notes.txt", "text/plain", 512L, "mxc://e/1"),
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = notesFile,
+			),
+			matrixFileItem("\$idle", "idle.pdf", 256L).copy(
+				downloadState = ConnectorDownloadState.IDLE,
+			),
+			matrixFileItem("\$missing", "missing.pdf", 256L).copy(
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = missingFile,
+			),
+			matrixFileItem("\$photo", "pic.jpg", 256L, ConnectorMessageType.PHOTO).copy(
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = photoFile,
+			),
+			matrixFileItem("\$otherRoom", "other.pdf", 256L).copy(
+				connectorThreadId = "!other:example.org",
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = notesFile,
+			),
+			matrixFileItem("\$elf", "disguised.txt", 64L).copy(
+				attachment = ConnectorAttachmentMetadata("disguised.txt", "text/plain", 64L, "mxc://e/elf"),
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = elfFile,
+			),
+			matrixFileItem("\$report", "../secret/\u202ereport\n.pdf", 2048L).copy(
+				attachment = ConnectorAttachmentMetadata(
+					"../secret/\u202ereport\n.pdf",
+					"application/pdf",
+					2048L,
+					"mxc://e/2",
+				),
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = reportFile,
+			),
+		)
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = messages))
+
+		// Hidden for non-Matrix source even when messages exist.
+		val telegramConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.TELEGRAM
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+		}
+		val matrixConnector = getField<ReadOnlyConnector>(activity, "connector")
+		setField(activity, "connector", telegramConnector)
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(menuItem.isVisible)
+		setField(activity, "connector", matrixConnector)
+
+		activity.onPrepareOptionsMenu(menu)
+		assertTrue(menuItem.isVisible)
+
+		val expectedPdfUri = registerViewerForFile(activity, reportFile, "application/pdf")
+		registerViewerForFile(activity, elfFile, "text/plain")
+
+		assertTrue(menuItem.invoke())
+		ShadowLooper.idleMainLooper()
+		val dialog = activity.activeDownloadedFilesDialog!!
+		assertTrue(dialog.isShowing)
+		val listView = dialog.listView!!
+		assertEquals(3, listView.count)
+		val labels = (0 until listView.count).map { listView.adapter.getItem(it).toString() }
+		assertTrue(labels[0].startsWith("report.pdf"))
+		assertFalse(labels[0].contains(".."))
+		assertTrue(labels[1].startsWith("disguised.txt"))
+		assertTrue(labels[2].startsWith("notes.txt"))
+
+		// Selecting the safe PDF routes through FileProvider chooser without fetching.
+		shadowOf(activity).clearNextStartedActivities()
+		listView.performItemClick(listView.getChildAt(0), 0, listView.adapter.getItemId(0))
+		ShadowLooper.idleMainLooper()
+		assertFalse(dialog.isShowing)
+		assertNull(activity.activeDownloadedFilesDialog)
+		val started = shadowOf(activity).nextStartedActivity
+		assertNotNull(started)
+		assertEquals(Intent.ACTION_CHOOSER, started.action)
+		val inner = started.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+		assertEquals(Intent.ACTION_VIEW, inner.action)
+		assertEquals("application/pdf", inner.type)
+		assertEquals(expectedPdfUri, inner.data)
+		assertTrue((inner.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+		assertTrue(fetched.isEmpty())
+
+		// Selecting an ELF file disguised as text is blocked by safe open without launch or fetch.
+		shadowOf(activity).clearNextStartedActivities()
+		assertTrue(menuItem.invoke())
+		ShadowLooper.idleMainLooper()
+		val elfDialog = activity.activeDownloadedFilesDialog!!
+		val elfList = elfDialog.listView!!
+		elfList.performItemClick(elfList.getChildAt(1), 1, elfList.adapter.getItemId(1))
+		ShadowLooper.idleMainLooper()
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertTrue(fetched.isEmpty())
+
+		activity.clearOwnedDownloads()
+	}
+
+	@Test
+	fun downloadedFilesEvictedOrRedactedWhileOpenDoesNotLaunchOrFetch() {
+		val fetched = mutableListOf<String>()
+		val activity = attachActivityForDownloads(fakeMatrixDownloader(fetched), emptyList())
+		val fileA = cachedAttachmentFile(activity, "mx217_evict_a", "alpha.txt")
+		val fileB = cachedAttachmentFile(activity, "mx217_evict_b", "beta.txt")
+		registerViewerForFile(activity, fileA, "text/plain")
+		registerViewerForFile(activity, fileB, "text/plain")
+
+		val itemA = matrixFileItem("\$alpha", "alpha.txt", 128L).copy(
+			attachment = ConnectorAttachmentMetadata("alpha.txt", "text/plain", 128L, "mxc://e/a"),
+			downloadState = ConnectorDownloadState.DOWNLOADED,
+			downloadedFile = fileA,
+		)
+		val itemB = matrixFileItem("\$beta", "beta.txt", 128L).copy(
+			attachment = ConnectorAttachmentMetadata("beta.txt", "text/plain", 128L, "mxc://e/b"),
+			downloadState = ConnectorDownloadState.DOWNLOADED,
+			downloadedFile = fileB,
+		)
+		setField(
+			activity,
+			"messageState",
+			ConnectorConversationMessageListState(messages = listOf(itemA, itemB)),
+		)
+
+		activity.showDownloadedFiles()
+		ShadowLooper.idleMainLooper()
+		val dialog = activity.activeDownloadedFilesDialog!!
+		assertTrue(dialog.isShowing)
+		val listView = dialog.listView!!
+		assertEquals(2, listView.count)
+		assertTrue(listView.adapter.getItem(0).toString().startsWith("beta.txt"))
+
+		// Evict beta.txt on disk while the dialog is still open, then select it.
+		assertTrue(fileB.delete())
+		ShadowToast.reset()
+		shadowOf(activity).clearNextStartedActivities()
+		listView.performItemClick(listView.getChildAt(0), 0, listView.adapter.getItemId(0))
+		ShadowLooper.idleMainLooper()
+
+		assertFalse(dialog.isShowing)
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertTrue(fetched.isEmpty())
+		assertEquals(
+			activity.getString(R.string.connector_downloaded_file_unavailable),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		val stateAfterEvict = getField<ConnectorConversationMessageListState>(activity, "messageState")
+		val updatedB = stateAfterEvict.messages.single { it.connectorMessageId == "\$beta" }
+		assertEquals(ConnectorDownloadState.IDLE, updatedB.downloadState)
+		assertNull(updatedB.downloadedFile)
+
+		// Reopening now lists only alpha.txt; redacting alpha while open also prevents launch/fetch.
+		activity.showDownloadedFiles()
+		ShadowLooper.idleMainLooper()
+		val secondDialog = activity.activeDownloadedFilesDialog!!
+		val secondList = secondDialog.listView!!
+		assertEquals(1, secondList.count)
+		assertTrue(secondList.adapter.getItem(0).toString().startsWith("alpha.txt"))
+
+		val redactedState = markMessageDeleted(stateAfterEvict, itemA)
+		setField(activity, "messageState", redactedState)
+		ShadowToast.reset()
+		shadowOf(activity).clearNextStartedActivities()
+		secondList.performItemClick(secondList.getChildAt(0), 0, secondList.adapter.getItemId(0))
+		ShadowLooper.idleMainLooper()
+
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertTrue(fetched.isEmpty())
+		assertEquals(
+			activity.getString(R.string.connector_downloaded_file_unavailable),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		// No downloaded files left shows empty toast without opening dialog.
+		ShadowToast.reset()
+		activity.showDownloadedFiles()
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.activeDownloadedFilesDialog)
+		assertEquals(
+			activity.getString(R.string.connector_no_downloaded_files),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		assertTrue(fetched.isEmpty())
+
+		activity.clearOwnedDownloads()
 	}
 }
