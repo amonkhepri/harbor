@@ -691,6 +691,76 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun findMatchCaseSeparatesLoadedMatrixBodiesAndRestoresDefault() {
+		val messages = listOf(
+			matrixMessage("\$upper", 1_700_000_010, "ABC"),
+			matrixMessage("\$lower", 1_700_000_020, "abc"),
+			matrixMessage("\$upperPart", 1_700_000_030, "xABCx"),
+			matrixMessage("\$lowerPart", 1_700_000_040, "xabcx"),
+		)
+		val matrixConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(messages)
+		}
+		val activity = attachActivityForDownloads(matrixConnector, emptyList())
+		val layout = activity.layoutInflater.inflate(R.layout.activity_connector_conversation, null)
+		val matchCase = layout.findViewById<CheckBox>(R.id.connectorConversationFindMatchCase)
+		assertFalse(matchCase.isChecked)
+		val wholeWord = CheckBox(activity)
+		setField(activity, "findMatchCase", matchCase)
+		setField(activity, "findWholeWord", wholeWord)
+		val findBar = getField<View>(activity, "findBar")
+		val findQuery = getField<EditText>(activity, "findQuery")
+		val onFindChanged = ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onFindQueryChanged")
+			.apply { isAccessible = true }
+		ConnectorConversationActivity.bindFindInputs(
+			findBar,
+			findQuery,
+			null,
+			wholeWord,
+			findMatchCase = matchCase,
+		) { onFindChanged.invoke(activity) }
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == messages.size
+		}
+		assertEquals(View.VISIBLE, matchCase.visibility)
+		fun assertMatches(vararg ids: String) = assertEquals(
+			ids.map { "matrix:!room:example.org:\$$it" },
+			getField<ConnectorConversationSearchState>(activity, "searchState").matchIds,
+		)
+
+		findBar.visibility = View.VISIBLE
+		findQuery.setText("ABC")
+		assertMatches("upper", "lower", "upperPart", "lowerPart")
+		matchCase.isChecked = true
+		assertMatches("upper", "upperPart")
+		wholeWord.isChecked = true
+		assertMatches("upper")
+		findQuery.setText("abc")
+		assertMatches("lower")
+		wholeWord.isChecked = false
+		assertMatches("lower", "lowerPart")
+		matchCase.isChecked = false
+		assertMatches("upper", "lower", "upperPart", "lowerPart")
+		wholeWord.isChecked = true
+		assertMatches("upper", "lower")
+
+		matchCase.isChecked = true
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("closeFind")
+			.apply { isAccessible = true }
+			.invoke(activity)
+		assertFalse(matchCase.isChecked)
+	}
+
+	@Test
 	fun findDateRangeNarrowsLoadedMatrixQueryAndResets() {
 		fun dayStart(day: Int) = ConnectorSearchDate(2025, Calendar.MARCH, day).toDayStartMillis()
 		fun fakeConnector(src: ConnectorSource, msgs: List<ConnectorMessage>) =

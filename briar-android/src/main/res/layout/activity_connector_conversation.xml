@@ -37,6 +37,12 @@
 			android:text="@string/connector_conversation_find_whole_word"
 			android:visibility="gone" />
 		<CheckBox
+			android:id="@+id/connectorConversationFindMatchCase"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:text="@string/connector_conversation_find_match_case"
+			android:visibility="gone" />
+		<CheckBox
 			android:id="@+id/connectorConversationFindLinksOnly"
 			android:layout_width="wrap_content"
 			android:layout_height="wrap_content"

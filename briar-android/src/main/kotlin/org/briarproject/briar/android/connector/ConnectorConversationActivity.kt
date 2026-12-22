@@ -541,6 +541,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			findSender: EditText?,
 			findWholeWord: CompoundButton? = null,
 			findLinksOnly: CompoundButton? = null,
+			findMatchCase: CompoundButton? = null,
 			onChanged: () -> Unit,
 		) {
 			val findWatcher = object : TextWatcher {
@@ -557,6 +558,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			findWholeWord?.setOnCheckedChangeListener(checkedChangeListener)
 			findLinksOnly?.setOnCheckedChangeListener(checkedChangeListener)
+			findMatchCase?.setOnCheckedChangeListener(checkedChangeListener)
 		}
 
 		internal fun bindTopic(
@@ -706,6 +708,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var findQuery: EditText
 	private var findSender: EditText? = null
 	private var findWholeWord: CheckBox? = null
+	private var findMatchCase: CheckBox? = null
 	private var findLinksOnly: CheckBox? = null
 	private var findDateRangeRow: View? = null
 	private var findFromDate: Button? = null
@@ -856,6 +859,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		findQuery = findViewById(R.id.connectorConversationFindQuery)
 		findSender = findViewById(R.id.connectorConversationFindSender)
 		findWholeWord = findViewById(R.id.connectorConversationFindWholeWord)
+		findMatchCase = findViewById(R.id.connectorConversationFindMatchCase)
 		findLinksOnly = findViewById(R.id.connectorConversationFindLinksOnly)
 		findDateRangeRow = findViewById(R.id.connectorConversationFindDateRange)
 		findFromDate = findViewById(R.id.connectorConversationFindFromDate)
@@ -873,6 +877,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			findSender,
 			findWholeWord,
 			findLinksOnly,
+			findMatchCase,
 			::onFindQueryChanged,
 		)
 		findPrevious.setOnClickListener { navigateFind(forward = false) }
@@ -2685,6 +2690,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			isMatrix && findWholeWord?.isChecked == true,
 			isMatrix && findLinksOnly?.isChecked == true,
 			if (isMatrix) findDateRange else ConnectorSearchDateRange(),
+			matchCase = isMatrix && findMatchCase?.isChecked == true,
 		)
 		updateFindUi()
 		scrollToSelectedMatch()
@@ -2706,6 +2712,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		findQuery.setText("")
 		findSender?.setText("")
 		findWholeWord?.isChecked = false
+		findMatchCase?.isChecked = false
 		findLinksOnly?.isChecked = false
 		updateFindUi()
 	}
@@ -2783,6 +2790,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val isMatrix = connector?.source?.id == ConnectorSources.MATRIX_ID
 		findSender?.visibility = if (isMatrix) View.VISIBLE else View.GONE
 		findWholeWord?.visibility = if (isMatrix) View.VISIBLE else View.GONE
+		findMatchCase?.visibility = if (isMatrix) View.VISIBLE else View.GONE
 		findLinksOnly?.visibility = if (isMatrix) View.VISIBLE else View.GONE
 		findDateRangeRow?.visibility = if (isMatrix) View.VISIBLE else View.GONE
 		val hasLoadedDates = isMatrix && messageState.messages.any { it.dateMillis > 0L }

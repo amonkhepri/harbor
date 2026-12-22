@@ -70,6 +70,7 @@ internal data class ConnectorConversationSearchState(
 	val wholeWord: Boolean = false,
 	val linksOnly: Boolean = false,
 	val dateRange: ConnectorSearchDateRange = ConnectorSearchDateRange(),
+	val matchCase: Boolean = false,
 ) {
 	val isActive: Boolean
 		get() = query.isNotEmpty() || sender.isNotEmpty() || linksOnly || dateRange.isActive
@@ -84,11 +85,21 @@ internal data class ConnectorConversationSearchState(
 		linksOnly: Boolean = false,
 		dateRange: ConnectorSearchDateRange = ConnectorSearchDateRange(),
 		timeZone: TimeZone = TimeZone.getDefault(),
+		matchCase: Boolean = false,
 	): ConnectorConversationSearchState {
 		if (query.isEmpty() && sender.isEmpty() && !linksOnly && !dateRange.isActive) {
-			return ConnectorConversationSearchState(wholeWord = wholeWord)
+			return ConnectorConversationSearchState(wholeWord = wholeWord, matchCase = matchCase)
 		}
-		val matches = findMatches(messages, query, sender, wholeWord, linksOnly, dateRange, timeZone)
+		val matches = findMatches(
+			messages,
+			query,
+			sender,
+			wholeWord,
+			linksOnly,
+			dateRange,
+			timeZone,
+			matchCase,
+		)
 		return ConnectorConversationSearchState(
 			query = query,
 			matchIds = matches,
@@ -97,21 +108,39 @@ internal data class ConnectorConversationSearchState(
 			wholeWord = wholeWord,
 			linksOnly = linksOnly,
 			dateRange = dateRange,
+			matchCase = matchCase,
 		)
 	}
 
 	fun withoutDateRange(
 		messages: List<ConnectorConversationMessageItem>,
 		timeZone: TimeZone = TimeZone.getDefault(),
-	): ConnectorConversationSearchState =
-		withQuery(query, messages, sender, wholeWord, linksOnly, ConnectorSearchDateRange(), timeZone)
+	): ConnectorConversationSearchState = withQuery(
+		query,
+		messages,
+		sender,
+		wholeWord,
+		linksOnly,
+		ConnectorSearchDateRange(),
+		timeZone,
+		matchCase,
+	)
 
 	fun withMessages(
 		messages: List<ConnectorConversationMessageItem>,
 		timeZone: TimeZone = TimeZone.getDefault(),
 	): ConnectorConversationSearchState {
 		if (!isActive) return this
-		val matches = findMatches(messages, query, sender, wholeWord, linksOnly, dateRange, timeZone)
+		val matches = findMatches(
+			messages,
+			query,
+			sender,
+			wholeWord,
+			linksOnly,
+			dateRange,
+			timeZone,
+			matchCase,
+		)
 		val selected = selectedId?.takeIf { it in matches } ?: matches.firstOrNull()
 		return copy(matchIds = matches, selectedId = selected)
 	}
@@ -141,6 +170,7 @@ internal data class ConnectorConversationSearchState(
 			linksOnly: Boolean = false,
 			dateRange: ConnectorSearchDateRange = ConnectorSearchDateRange(),
 			timeZone: TimeZone = TimeZone.getDefault(),
+			matchCase: Boolean = false,
 		): List<String> = messages
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.PENDING }
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.FAILED }
@@ -153,17 +183,17 @@ internal data class ConnectorConversationSearchState(
 			}
 			.filter { !linksOnly || it.hasClickableWebLink() }
 			.filter { dateRange.contains(it.dateMillis, timeZone) }
-			.filter { it.searchableText()?.matchesQuery(query, wholeWord) == true }
+			.filter { it.searchableText()?.matchesQuery(query, wholeWord, matchCase) == true }
 			.map { it.stableId }
 
-		private fun String.matchesQuery(query: String, wholeWord: Boolean): Boolean {
+		private fun String.matchesQuery(query: String, wholeWord: Boolean, matchCase: Boolean): Boolean {
 			if (query.isEmpty()) return true
-			if (!wholeWord) return contains(query, ignoreCase = true)
+			if (!wholeWord) return contains(query, ignoreCase = !matchCase)
 			val requireLeadingBoundary = isWordCodePoint(query.codePointAt(0))
 			val requireTrailingBoundary = isWordCodePoint(query.codePointBefore(query.length))
 			var fromIndex = 0
 			while (fromIndex <= length - query.length) {
-				val index = indexOf(query, fromIndex, ignoreCase = true)
+				val index = indexOf(query, fromIndex, ignoreCase = !matchCase)
 				if (index < 0) return false
 				val end = index + query.length
 				val leadingOk = !requireLeadingBoundary ||

@@ -271,6 +271,23 @@ class ConnectorConversationSearchStateTest {
 	}
 
 	@Test
+	fun matchCaseSurvivesRefreshAndDateReset() {
+		val upper = item("1", "ABC")
+		val lower = item("2", "abc")
+		val state = ConnectorConversationSearchState().withQuery(
+			"ABC",
+			listOf(upper, lower),
+			matchCase = true,
+		)
+
+		val later = item("3", "ABC again")
+		val messages = listOf(upper, lower, later)
+		val expected = listOf(upper.stableId, later.stableId)
+		assertEquals(expected, state.withMessages(messages).matchIds)
+		assertEquals(expected, state.withoutDateRange(messages).matchIds)
+	}
+
+	@Test
 	fun wholeWordModeHandlesUnicodeBoundariesAndLiteralMetacharacters() {
 		val cyrillic = item("1", "«Кот»")
 		val cyrillicSub = item("2", "котик")
