@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.DialogInterface
 import android.graphics.Typeface
 import android.os.Looper
+import android.provider.Settings
 import android.text.Spannable
 import android.text.TextUtils
 import android.text.style.URLSpan
@@ -25,12 +26,16 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.recyclerview.widget.RecyclerView
+import java.text.SimpleDateFormat
 import java.time.Duration
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.FAILED
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.PENDING
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.SENT
+import org.briarproject.briar.android.util.UiUtils
 import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorMessage
@@ -129,6 +134,48 @@ class ConnectorConversationAdapterTest {
 		holder.bind(item)
 		holder.recycle()
 		assertFalse(date.isClickable)
+	}
+
+	@Test
+	fun exactTimesToggleAppliesAndClearsAcrossRecycledRows() {
+		val context = RuntimeEnvironment.getApplication()
+		Settings.System.putString(context.contentResolver, Settings.System.TIME_12_24, "24")
+		val incoming = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"in",
+			1_000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+		)
+		val outgoing =
+			incoming.copy(connectorMessageId = "out", dateMillis = 50_000_000L, isOutgoing = true)
+		val other = incoming.copy(
+			connectorSource = ConnectorSources.TELEGRAM,
+			connectorMessageId = "other",
+		)
+		val items = listOf(incoming, outgoing, other)
+		val adapter = ConnectorConversationAdapter()
+		adapter.submitList(items.map { ConnectorConversationRow.Message(it) })
+		val holder = adapter.onCreateViewHolder(FrameLayout(context), adapter.getItemViewType(0))
+		val date = holder.itemView.findViewById<TextView>(R.id.connectorMessageDate)
+		fun shownAt(position: Int): String {
+			adapter.onViewRecycled(holder)
+			adapter.onBindViewHolder(holder, position)
+			return date.text.toString()
+		}
+		fun exact(millis: Long) = SimpleDateFormat("HH:mm", Locale.US).format(Date(millis))
+		val relative = items.map { UiUtils.formatDate(context, it.dateMillis) }
+
+		assertEquals(relative, items.indices.map(::shownAt))
+		adapter.showExactTimes = true
+		assertEquals(
+			listOf(exact(incoming.dateMillis), exact(outgoing.dateMillis), relative[2]),
+			items.indices.map(::shownAt),
+		)
+		adapter.showExactTimes = false
+		assertEquals(relative, items.indices.map(::shownAt))
 	}
 
 	@Test

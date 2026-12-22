@@ -1024,6 +1024,37 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun exactTimesMenuItemTogglesAdapterForMatrixRoom() {
+		val connector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+		}
+		val activity = attachActivityForDownloads(connector, emptyList())
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		val menu = MenuBuilder(activity)
+		activity.onCreateOptionsMenu(menu)
+		val item = (0 until menu.size())
+			.map { menu.getItem(it) }
+			.single { it.title == activity.getString(R.string.connector_show_exact_times) }
+			as MenuItemImpl
+		activity.onPrepareOptionsMenu(menu)
+		assertTrue(item.isVisible)
+		assertFalse(item.isChecked)
+
+		assertTrue(item.invoke())
+		assertTrue(adapter.showExactTimes)
+		assertTrue(item.isChecked)
+
+		assertTrue(item.invoke())
+		assertFalse(adapter.showExactTimes)
+		assertFalse(item.isChecked)
+	}
+
+	@Test
 	fun jumpToMentionSkipsOrdinaryMessagesAndWrapsAcrossTwoMentionsAfterRefresh() {
 		val currentMessages = mutableListOf(
 			matrixMessage("\$ord1", 1_700_000_010, "ordinary 1"),

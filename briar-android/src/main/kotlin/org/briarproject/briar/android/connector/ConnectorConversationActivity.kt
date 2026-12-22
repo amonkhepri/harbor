@@ -442,6 +442,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_REPLY_TO_ID = "replyToId"
 		private const val STATE_REPLY_PREVIEW = "replyPreview"
 		private const val STATE_LAST_MENTION_ID = "lastMentionId"
+		private const val STATE_EXACT_TIMES = "exactTimes"
 
 		private fun emptyTextForState(state: ConnectorConversationAvailabilityState): Int = when (state) {
 			LOADING ->
@@ -750,6 +751,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		unreadCaptured = state?.getBoolean(STATE_UNREAD_CAPTURED) == true
 		unreadAnchorId = state?.getString(STATE_UNREAD_ANCHOR)
 		lastMentionId = state?.getString(STATE_LAST_MENTION_ID)
+		adapter.showExactTimes = state?.getBoolean(STATE_EXACT_TIMES) == true
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
 		imageUpload.restore(state?.getString(STATE_PENDING_IMAGE))
 		connector = connectorRegistry.connectors.firstOrNull { it.source.id == sourceId }
@@ -1061,6 +1063,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var jumpToDayItem: MenuItem? = null
 	private var jumpToMentionItem: MenuItem? = null
 	private var downloadedFilesItem: MenuItem? = null
+	private var exactTimesItem: MenuItem? = null
 	private var dayPicker: DatePickerDialog? = null
 	private var lastMentionId: String? = null
 	internal var activeDownloadedFilesDialog: AlertDialog? = null
@@ -1079,6 +1082,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		downloadedFilesItem = menu.add(R.string.connector_downloaded_files)
 			.setOnMenuItemClickListener {
 				showDownloadedFiles()
+				true
+			}
+		exactTimesItem = menu.add(R.string.connector_show_exact_times)
+			.setCheckable(true)
+			.setOnMenuItemClickListener {
+				adapter.showExactTimes = !adapter.showExactTimes
+				it.isChecked = adapter.showExactTimes
 				true
 			}
 		return super.onCreateOptionsMenu(menu)
@@ -1116,6 +1126,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		outState.putBoolean(STATE_UNREAD_CAPTURED, unreadCaptured)
 		outState.putString(STATE_UNREAD_ANCHOR, unreadAnchorId)
 		outState.putString(STATE_LAST_MENTION_ID, lastMentionId)
+		outState.putBoolean(STATE_EXACT_TIMES, adapter.showExactTimes)
 		replyTarget?.let {
 			outState.putString(STATE_REPLY_TO_ID, it.messageId)
 			outState.putString(STATE_REPLY_PREVIEW, it.preview)
@@ -1242,6 +1253,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			connector?.isEnabled() == true &&
 			hasValidThreadId(threadId) &&
 			loadedDownloadedFiles(messageState.messages, threadId).isNotEmpty()
+		exactTimesItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID
+		exactTimesItem?.isChecked = adapter.showExactTimes
 		return super.onPrepareOptionsMenu(menu)
 	}
 
