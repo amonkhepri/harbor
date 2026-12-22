@@ -37,13 +37,22 @@
 			android:layout_height="wrap_content"
 			android:text="@string/matrix_share_clear" />
 	</LinearLayout>
+	<TextView
+		android:id="@+id/matrixShareServerFilterLabel"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginStart="16dp"
+		android:layout_marginEnd="16dp"
+		android:layout_marginTop="4dp"
+		android:labelFor="@id/matrixShareServerFilter"
+		android:text="@string/matrix_share_server_filter"
+		android:visibility="gone" />
 	<Spinner
 		android:id="@+id/matrixShareServerFilter"
 		android:layout_width="match_parent"
 		android:layout_height="wrap_content"
 		android:layout_marginStart="16dp"
 		android:layout_marginEnd="16dp"
-		android:contentDescription="@string/matrix_share_server_filter"
 		android:minHeight="48dp"
 		android:prompt="@string/matrix_share_server_filter"
 		android:saveEnabled="false"

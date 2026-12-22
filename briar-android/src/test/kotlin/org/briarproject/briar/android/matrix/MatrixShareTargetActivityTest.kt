@@ -125,6 +125,9 @@ class MatrixShareTargetActivityTest {
 	private fun serverFilter(activity: MatrixShareTargetActivity) =
 		activity.findViewById<Spinner>(R.id.matrixShareServerFilter)
 
+	private fun serverFilterLabel(activity: MatrixShareTargetActivity) =
+		activity.findViewById<TextView>(R.id.matrixShareServerFilterLabel)
+
 	private fun selectServer(activity: MatrixShareTargetActivity, server: String) {
 		val spinner = serverFilter(activity)
 		val options = (0 until spinner.adapter.count).map { spinner.adapter.getItem(it).toString() }
@@ -233,6 +236,8 @@ class MatrixShareTargetActivityTest {
 		val activity = show()
 		assertEquals(application.getString(R.string.matrix_share_no_rooms), status(activity))
 		assertEquals(View.GONE, retry(activity).visibility)
+		assertEquals(View.GONE, serverFilterLabel(activity).visibility)
+		assertEquals(View.GONE, serverFilter(activity).visibility)
 	}
 
 	@Test fun retryRecoversRoomsAndPreservesSharedDraftWithoutOverlappingLoads() {
@@ -752,9 +757,17 @@ class MatrixShareTargetActivityTest {
 		val filter = activity.findViewById<EditText>(R.id.matrixShareFilter)
 		val clear = activity.findViewById<Button>(R.id.matrixShareClear)
 		val spinner = serverFilter(activity)
+		val spinnerLabel = serverFilterLabel(activity)
 		fun labels() = (0 until list.count).map { list.getItemAtPosition(it) }
 
+		assertEquals(View.VISIBLE, spinnerLabel.visibility)
+		assertEquals(R.id.matrixShareServerFilter, spinnerLabel.labelFor)
+		assertEquals(
+			activity.getString(R.string.matrix_share_server_filter),
+			spinnerLabel.text.toString(),
+		)
 		assertEquals(View.VISIBLE, spinner.visibility)
+		assertNull(spinner.contentDescription)
 		assertEquals(
 			listOf(
 				activity.getString(R.string.matrix_share_all_servers),
@@ -816,6 +829,7 @@ class MatrixShareTargetActivityTest {
 			room("!b:example.org", "News"),
 		)
 		val single = show()
+		assertEquals(View.GONE, serverFilterLabel(single).visibility)
 		assertEquals(View.GONE, serverFilter(single).visibility)
 
 		connector.threads = listOf(

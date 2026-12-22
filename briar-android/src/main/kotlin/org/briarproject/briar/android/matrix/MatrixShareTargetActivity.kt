@@ -153,9 +153,11 @@ class MatrixShareTargetActivity : BriarActivity() {
 		rooms.adapter = adapter
 		rooms.clearChoices()
 		val filterBar = findViewById<View>(R.id.matrixShareFilterBar)
+		val serverFilterLabel = findViewById<TextView>(R.id.matrixShareServerFilterLabel)
 		val serverFilter = findViewById<Spinner>(R.id.matrixShareServerFilter)
 		if (threads.isEmpty()) {
 			filterBar.visibility = View.GONE
+			serverFilterLabel.visibility = View.GONE
 			serverFilter.visibility = View.GONE
 			serverFilter.onItemSelectedListener = null
 			serverFilter.adapter = null
@@ -208,6 +210,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 			serverAdapter.setDropDownViewResource(android.R.layout.simple_list_item_activated_1)
 			serverFilter.adapter = serverAdapter
 			serverFilter.setSelection(0)
+			serverFilterLabel.visibility = View.VISIBLE
 			serverFilter.visibility = View.VISIBLE
 			serverFilter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
 				override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -226,6 +229,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 				}
 			}
 		} else {
+			serverFilterLabel.visibility = View.GONE
 			serverFilter.visibility = View.GONE
 			serverFilter.adapter = null
 		}
