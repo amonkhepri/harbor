@@ -239,6 +239,7 @@ class MatrixSetupActivityTest {
 		val preparedJoins = mutableListOf<String>()
 		val executedJoins = mutableListOf<String>()
 		val preparedDirectChats = mutableListOf<String>()
+		val executedDirectChats = mutableListOf<String>()
 		var directRoomId = "!dm:example.org"
 
 		override fun getSnapshot() = current
@@ -260,9 +261,12 @@ class MatrixSetupActivityTest {
 		}
 		override fun prepareDirectChat(userId: String): (() -> String?)? {
 			val trimmed = userId.trim()
-			if (!trimmed.startsWith("@") || !trimmed.contains(":")) return null
+			if (!isDirectChatUserId(trimmed)) return null
 			preparedDirectChats.add(trimmed)
-			return { directRoomId }
+			return {
+				executedDirectChats.add(trimmed)
+				directRoomId
+			}
 		}
 	}
 
@@ -299,7 +303,12 @@ class MatrixSetupActivityTest {
 			as? MatrixJoinRoomDialogFragment
 		)?.dialog as? AlertDialog
 
-	@Test fun roomJoinConfirmsTrimmedAliasAndRoomIdOnceWhileLeavingDirectChatUnchanged() {
+	private fun shownDirectChatDialog(activity: MatrixSetupActivity): AlertDialog? = (
+		activity.supportFragmentManager.findFragmentByTag(MatrixDirectChatDialogFragment.TAG)
+			as? MatrixDirectChatDialogFragment
+		)?.dialog as? AlertDialog
+
+	@Test fun roomJoinConfirmsTrimmedAliasAndRoomIdOnce() {
 		val session = FakeJoinSession()
 		val (activity, _) = attachReadySetupActivity(session)
 		val roomInput = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
@@ -309,6 +318,7 @@ class MatrixSetupActivityTest {
 		roomInput.setText("  #general:example.org  ")
 		joinButton.performClick()
 		val aliasDialog = requireNotNull(shownJoinDialog(activity))
+		assertNull(shownDirectChatDialog(activity))
 		assertEquals(
 			"Join room alias #general:example.org?",
 			aliasDialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
@@ -324,6 +334,7 @@ class MatrixSetupActivityTest {
 		roomInput.setText("  !room123:example.org  ")
 		joinButton.performClick()
 		val roomIdDialog = requireNotNull(shownJoinDialog(activity))
+		assertNull(shownDirectChatDialog(activity))
 		assertEquals(
 			"Join room ID !room123:example.org?",
 			roomIdDialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
@@ -338,13 +349,48 @@ class MatrixSetupActivityTest {
 		assertEquals(listOf("!room123:example.org"), session.preparedJoins)
 		assertEquals(listOf("!room123:example.org"), session.executedJoins)
 		assertEquals(activity.getString(R.string.matrix_room_joined), status.text.toString())
+	}
 
-		roomInput.setText("  @bob:example.org  ")
+	@Test fun directChatConfirmsTrimmedUserIdOnceAndSupportsCancel() {
+		val session = FakeJoinSession()
+		val (activity, _) = attachReadySetupActivity(session)
+		val roomInput = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+		val joinButton = activity.findViewById<Button>(R.id.matrixJoinRoom)
+
+		roomInput.setText("  @alice:example.org  ")
 		joinButton.performClick()
-		shadowOf(Looper.getMainLooper()).idle()
+		val cancelDialog = requireNotNull(shownDirectChatDialog(activity))
 		assertNull(shownJoinDialog(activity))
-		assertEquals(listOf("@bob:example.org"), session.preparedDirectChats)
-		assertEquals(listOf("!room123:example.org"), session.executedJoins)
+		assertEquals(
+			"Start direct chat with @alice:example.org?",
+			cancelDialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		assertTrue(session.preparedDirectChats.isEmpty())
+		assertTrue(session.executedDirectChats.isEmpty())
+		cancelDialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(shownDirectChatDialog(activity))
+		assertTrue(session.preparedDirectChats.isEmpty())
+		assertTrue(session.executedDirectChats.isEmpty())
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertEquals("  @alice:example.org  ", roomInput.text.toString())
+
+		joinButton.performClick()
+		val confirmDialog = requireNotNull(shownDirectChatDialog(activity))
+		joinButton.performClick()
+		assertTrue(session.preparedDirectChats.isEmpty())
+		val confirmButton = confirmDialog.getButton(AlertDialog.BUTTON_POSITIVE)
+		assertEquals(
+			activity.getString(R.string.matrix_start_direct_chat),
+			confirmButton.text.toString(),
+		)
+		confirmButton.performClick()
+		confirmButton.performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(shownDirectChatDialog(activity))
+		assertEquals(listOf("@alice:example.org"), session.preparedDirectChats)
+		assertEquals(listOf("@alice:example.org"), session.executedDirectChats)
+		assertTrue(session.executedJoins.isEmpty())
 		assertEquals("", roomInput.text.toString())
 		val launched = shadowOf(activity).nextStartedActivity
 		assertNotNull(launched)
@@ -357,6 +403,46 @@ class MatrixSetupActivityTest {
 			"!dm:example.org",
 			launched.getStringExtra(ConnectorConversationActivity.THREAD_ID),
 		)
+	}
+
+	@Test fun malformedDirectChatInputsBypassConfirmationAndSignOutDismissesDialog() {
+		val session = FakeJoinSession()
+		val (activity, model) = attachReadySetupActivity(session)
+		val roomInput = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+		val joinButton = activity.findViewById<Button>(R.id.matrixJoinRoom)
+		val status = activity.findViewById<TextView>(R.id.matrixStatus)
+
+		for (invalid in listOf(
+			"@bad",
+			"@",
+			"@:",
+			"@bad:",
+			"@:example.org",
+			"@a b:example.org",
+			"@alice:ex ample.org",
+		)) {
+			roomInput.setText(invalid)
+			joinButton.performClick()
+			shadowOf(Looper.getMainLooper()).idle()
+			assertNull(shownDirectChatDialog(activity))
+			assertNull(shownJoinDialog(activity))
+			assertEquals(
+				activity.getString(R.string.matrix_direct_chat_failed),
+				status.text.toString(),
+			)
+		}
+		assertTrue(session.preparedDirectChats.isEmpty())
+		assertTrue(session.executedDirectChats.isEmpty())
+		assertTrue(isDirectChatUserId("@alice.test:example.org:8448"))
+
+		roomInput.setText("@alice:example.org")
+		joinButton.performClick()
+		assertNotNull(shownDirectChatDialog(activity))
+		model.logout(true)
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(shownDirectChatDialog(activity))
+		activity.confirmDirectChat("@alice:example.org")
+		assertTrue(session.preparedDirectChats.isEmpty())
 	}
 
 	@Test fun invalidRoomInputsSkipConfirmationAndSignOutDismissesOpenJoinDialog() {

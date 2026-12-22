@@ -4,4 +4,6 @@
 	<string name="matrix_sign_in_homeserver">Signing in to %1$s</string>
 	<string name="matrix_join_room_confirm_alias">Join room alias %1$s?</string>
 	<string name="matrix_join_room_confirm_id">Join room ID %1$s?</string>
+	<string name="matrix_start_direct_chat">Start direct chat</string>
+	<string name="matrix_direct_chat_confirm">Start direct chat with %1$s?</string>
 </resources>

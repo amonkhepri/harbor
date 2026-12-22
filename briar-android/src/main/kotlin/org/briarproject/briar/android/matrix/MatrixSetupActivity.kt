@@ -139,21 +139,35 @@ class MatrixSetupActivity : BriarActivity() {
 		val current = model.state.value ?: return
 		if (current.busy || current.snapshot?.let(::setupStep) != MatrixSetupStep.READY) return
 		val trimmed = roomIdentifier.text.toString().trim()
-		if (trimmed.startsWith("@") || !isRoomJoinDestination(trimmed)) {
+		val directChat = isDirectChatUserId(trimmed)
+		if (!directChat && !isRoomJoinDestination(trimmed)) {
 			model.joinRoom(trimmed)
 			return
 		}
 		if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return
-		if (supportFragmentManager.findFragmentByTag(MatrixJoinRoomDialogFragment.TAG) != null) {
+		if (supportFragmentManager.findFragmentByTag(MatrixJoinRoomDialogFragment.TAG) != null ||
+			supportFragmentManager.findFragmentByTag(MatrixDirectChatDialogFragment.TAG) != null
+		) {
 			return
 		}
-		MatrixJoinRoomDialogFragment.newInstance(trimmed)
-			.showNow(supportFragmentManager, MatrixJoinRoomDialogFragment.TAG)
+		if (directChat) {
+			MatrixDirectChatDialogFragment.newInstance(trimmed)
+				.showNow(supportFragmentManager, MatrixDirectChatDialogFragment.TAG)
+		} else {
+			MatrixJoinRoomDialogFragment.newInstance(trimmed)
+				.showNow(supportFragmentManager, MatrixJoinRoomDialogFragment.TAG)
+		}
 	}
 
 	internal fun confirmJoinRoom(destination: String) {
 		val trimmed = destination.trim()
 		if (!::model.isInitialized || !isRoomJoinDestination(trimmed)) return
+		model.joinRoom(trimmed)
+	}
+
+	internal fun confirmDirectChat(userId: String) {
+		val trimmed = userId.trim()
+		if (!::model.isInitialized || !isDirectChatUserId(trimmed)) return
 		model.joinRoom(trimmed)
 	}
 
@@ -166,6 +180,10 @@ class MatrixSetupActivity : BriarActivity() {
 		if (step != MatrixSetupStep.READY) {
 			(supportFragmentManager.findFragmentByTag(MatrixJoinRoomDialogFragment.TAG) as? DialogFragment)
 				?.dismissAllowingStateLoss()
+			(
+				supportFragmentManager.findFragmentByTag(MatrixDirectChatDialogFragment.TAG)
+					as? DialogFragment
+				)?.dismissAllowingStateLoss()
 		}
 		homeserver.visibility = if (step == MatrixSetupStep.HOMESERVER) View.VISIBLE else View.GONE
 		val credentialsVisible = step == MatrixSetupStep.CREDENTIALS
@@ -339,10 +357,42 @@ class MatrixJoinRoomDialogFragment : DialogFragment() {
 	}
 }
 
+class MatrixDirectChatDialogFragment : DialogFragment() {
+	companion object {
+		const val TAG = "MatrixDirectChatDialogFragment"
+		private const val ARG_USER_ID = "user_id"
+
+		fun newInstance(userId: String) = MatrixDirectChatDialogFragment().apply {
+			arguments = Bundle().apply { putString(ARG_USER_ID, userId) }
+		}
+	}
+
+	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+		val activity = requireActivity() as MatrixSetupActivity
+		val userId = requireArguments().getString(ARG_USER_ID).orEmpty().trim()
+		var handled = false
+		return AlertDialog.Builder(activity)
+			.setTitle(R.string.matrix_start_direct_chat)
+			.setMessage(activity.getString(R.string.matrix_direct_chat_confirm, userId))
+			.setNegativeButton(R.string.cancel, null)
+			.setPositiveButton(R.string.matrix_start_direct_chat) { _, _ ->
+				if (!handled) {
+					handled = true
+					activity.confirmDirectChat(userId)
+				}
+			}
+			.create()
+	}
+}
+
 private val MATRIX_ROOM_DESTINATION_REGEX = Regex("[!#][^\\s:]+:[^\\s]+")
+private val MATRIX_DIRECT_CHAT_USER_ID_REGEX = Regex("@[^\\s:]+:[^\\s]+")
 
 internal fun isRoomJoinDestination(identifier: String): Boolean =
 	MATRIX_ROOM_DESTINATION_REGEX.matches(identifier)
+
+internal fun isDirectChatUserId(identifier: String): Boolean =
+	MATRIX_DIRECT_CHAT_USER_ID_REGEX.matches(identifier)
 
 class MatrixSignOutDialogFragment : DialogFragment() {
 	companion object {
