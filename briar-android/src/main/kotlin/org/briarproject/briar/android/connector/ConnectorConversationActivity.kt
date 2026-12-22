@@ -199,6 +199,20 @@ internal fun nextLoadedMention(
 	return LoadedMentionTarget(stableId, rowIndex, wrapped)
 }
 
+internal fun loadedDownloadedFiles(
+	messages: List<ConnectorConversationMessageItem>,
+	threadId: String,
+): List<ConnectorConversationMessageItem> = messages
+	.asReversed()
+	.filter { item ->
+		item.connectorSource == ConnectorSources.MATRIX &&
+			item.connectorThreadId == threadId &&
+			item.localEchoStatus == null &&
+			item.type == ConnectorMessageType.FILE &&
+			item.downloadState == ConnectorDownloadState.DOWNLOADED &&
+			item.downloadedFile?.isFile == true
+	}
+
 internal fun shouldShowJumpToLatest(lastVisibleItemPosition: Int, itemCount: Int): Boolean {
 	if (itemCount <= 0 || lastVisibleItemPosition < 0) return false
 	return lastVisibleItemPosition < itemCount - 1
@@ -990,6 +1004,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeForwardDialog = null
 			activeDownloadNoticeDialog?.dismiss()
 			activeDownloadNoticeDialog = null
+			activeDownloadedFilesDialog?.dismiss()
+			activeDownloadedFilesDialog = null
 			closeFind()
 			synchronized(unreadAnchorLock) {
 				loadOwner.invalidate()
@@ -1044,8 +1060,10 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private var jumpToDayItem: MenuItem? = null
 	private var jumpToMentionItem: MenuItem? = null
+	private var downloadedFilesItem: MenuItem? = null
 	private var dayPicker: DatePickerDialog? = null
 	private var lastMentionId: String? = null
+	internal var activeDownloadedFilesDialog: AlertDialog? = null
 
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		menuInflater.inflate(R.menu.connector_conversation_actions, menu)
@@ -1058,6 +1076,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			jumpToNextMention()
 			true
 		}
+		downloadedFilesItem = menu.add(R.string.connector_downloaded_files)
+			.setOnMenuItemClickListener {
+				showDownloadedFiles()
+				true
+			}
 		return super.onCreateOptionsMenu(menu)
 	}
 
@@ -1215,6 +1238,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			messageState.messages.any { it.dateMillis > 0 }
 		jumpToMentionItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
 			messageState.messages.any(::isLoadedMention)
+		downloadedFilesItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			connector?.isEnabled() == true &&
+			hasValidThreadId(threadId) &&
+			loadedDownloadedFiles(messageState.messages, threadId).isNotEmpty()
 		return super.onPrepareOptionsMenu(menu)
 	}
 
@@ -1539,6 +1566,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeForwardDialog = null
 		activeDownloadNoticeDialog?.dismiss()
 		activeDownloadNoticeDialog = null
+		activeDownloadedFilesDialog?.dismiss()
+		activeDownloadedFilesDialog = null
 		forwardFailedSnackbar?.dismiss()
 		forwardFailedSnackbar = null
 		saveFileSnackbar?.dismiss()
@@ -3254,6 +3283,91 @@ class ConnectorConversationActivity : BriarActivity() {
 				)
 			}
 		}
+	}
+
+	internal fun showDownloadedFiles() {
+		if (isFinishing || isDestroyed) return
+		val owner = connector ?: return
+		if (owner.source.id != ConnectorSources.MATRIX_ID ||
+			!owner.isEnabled() ||
+			!hasValidThreadId(threadId)
+		) {
+			return
+		}
+		val room = threadId
+		val items = loadedDownloadedFiles(messageState.messages, room)
+		if (items.isEmpty()) {
+			Toast.makeText(this, R.string.connector_no_downloaded_files, Toast.LENGTH_SHORT).show()
+			return
+		}
+		val labels = Array(items.size) { index -> formatDownloadedFileLabel(items[index]) }
+		activeDownloadedFilesDialog?.dismiss()
+		var handled = false
+		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_downloaded_files)
+			.setItems(labels) { dialogInterface, which ->
+				if (handled) return@setItems
+				handled = true
+				dialogInterface.dismiss()
+				items.getOrNull(which)?.let { selected ->
+					openLoadedDownloadedFile(selected, room, owner)
+				}
+			}
+			.setNegativeButton(R.string.cancel, null)
+			.create()
+		dialog.setOnDismissListener {
+			if (activeDownloadedFilesDialog === dialog) {
+				activeDownloadedFilesDialog = null
+			}
+		}
+		activeDownloadedFilesDialog = dialog
+		dialog.show()
+	}
+
+	private fun formatDownloadedFileLabel(item: ConnectorConversationMessageItem): String {
+		val name = ConnectorFileMetadataFormatter.sanitizeFileName(
+			item.attachment?.fileName,
+			getString(R.string.connector_message_file),
+		)
+		val mime = ConnectorFileMetadataFormatter.sanitizeMimeType(item.attachment?.mimeType)
+		val size = ConnectorFileMetadataFormatter.formatFileSize(
+			this,
+			item.attachment?.size?.takeIf { it > 0L } ?: item.downloadedFile?.length(),
+		)
+		val details = ConnectorFileMetadataFormatter.formatFileDetails(resources, mime, size)
+		return if (details.isNotEmpty()) {
+			getString(R.string.connector_file_details, name, details)
+		} else {
+			name
+		}
+	}
+
+	private fun openLoadedDownloadedFile(
+		selected: ConnectorConversationMessageItem,
+		room: String,
+		owner: ReadOnlyConnector,
+	) {
+		if (isFinishing || isDestroyed || connector !== owner || threadId != room) return
+		val current = messageState.messages.firstOrNull {
+			it.stableId == selected.stableId &&
+				it.connectorSource == ConnectorSources.MATRIX &&
+				it.connectorThreadId == room &&
+				it.localEchoStatus == null &&
+				it.type == ConnectorMessageType.FILE &&
+				it.downloadState == ConnectorDownloadState.DOWNLOADED &&
+				it.downloadedFile == selected.downloadedFile
+		}
+		val file = current?.downloadedFile
+		if (current == null || file == null || !file.isFile) {
+			if (current != null) clearMissingCachedDownload(current.stableId)
+			Toast.makeText(
+				this,
+				R.string.connector_downloaded_file_unavailable,
+				Toast.LENGTH_SHORT,
+			).show()
+			return
+		}
+		openDownloadedFile(file, current.attachment?.mimeType, current.stableId)
 	}
 
 	/** MX-056: images open in-app rather than through external viewers. */

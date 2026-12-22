@@ -17,4 +17,7 @@
 	<string name="connector_download_blocked_large_message">%1$s (%2$s) is larger than 10 MiB and cannot be downloaded.</string>
 	<string name="connector_download_blocked_unknown_size_message">%1$s (size unknown) cannot be downloaded.</string>
 	<string name="connector_reply_target_switched">Switched reply target.</string>
+	<string name="connector_downloaded_files">Downloaded files</string>
+	<string name="connector_no_downloaded_files">No downloaded files available.</string>
+	<string name="connector_downloaded_file_unavailable">Downloaded file is no longer available.</string>
 </resources>
