@@ -102,3 +102,25 @@ To definitively verify whether any product regression exists, all four flows wer
 The reported E2E regression on task `t_7f1549df` (commit `a963f7f6d`) was an environmental artifact caused by a transient ADB connection drop / device server death during `deviceInfo` initialization (suite duration 0.115s). 
 
 No product code was implicated or regressed. All four E2E flows (`01-setup-login`, `02-add-contact`, `03-send-receive-message`, `04-conversation-list`) as well as all local unit tests pass cleanly against the current HEAD. This analysis documents the root cause and provides the definitive resolution for task `t_7fe67990`.
+
+## 2026-12-22 recurrence after t_793634d5
+
+For card `t_d804a571`, gate `e2e-20261222T023931Z` installed the APK
+successfully. Its JUnit report listed four unknown errors in 1.261 seconds.
+The matching Maestro run `2026-12-22_034151` shows where execution stopped.
+At 03:41:59.480 ADB reported `emulator-5554` offline during flow 02.
+Flows 04, 01 and 03 then reported the same device missing. All four failed
+at `launchApp` before any UI assertion. The logs do not establish why the
+emulator disconnected.
+
+I built `:briar-android:assembleOfficialDebug` at `6dabeb809` and installed
+it on a fresh read-only Pixel_7 with snapshots disabled. I targeted
+`emulator-5680` explicitly for both ADB and Maestro. The installed base
+APK matched the build output by SHA-256 at the start and again after
+flow 02. Maestro run `2026-12-22_034524` passed all four unchanged flows
+in 278.218 seconds with zero JUnit failures. No product or gate change
+was needed to reproduce a passing suite.
+
+For future sub-second launch errors, match the JUnit timestamp to the
+run under `~/.maestro/tests/` and inspect its `maestro.log` for the first
+`CommandFailed`. The gate's summary alone omitted the ADB error here.
