@@ -13,6 +13,11 @@
 		<item name="colorControlNormal">@color/briar_text_primary_inverse</item>
 	</style>
 
+	<!-- Text actions on the always-dark image viewer bar stay white in the light theme. -->
+	<style name="ConnectorImageViewerToolbarTheme" parent="BriarToolbarTheme">
+		<item name="actionMenuTextColor">@color/briar_text_primary_inverse</item>
+	</style>
+
 	<style name="PopupMenu" parent="Theme.Material3.DayNight">
 		<item name="android:colorBackground">@color/window_background</item>
 	</style>

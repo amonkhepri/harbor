@@ -2,11 +2,15 @@ package org.briarproject.briar.android.connector
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.Toolbar
 import androidx.exifinterface.media.ExifInterface
@@ -27,6 +31,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowBitmapFactory
@@ -269,10 +274,31 @@ class ConnectorImageViewerActivityTest {
 		assertEquals(800f, photo.displayRect.right, 0.1f)
 		touch(MotionEvent.ACTION_CANCEL, 10f)
 
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		toolbar.menu.addImageFit(null) { photo.fitImage() }
+		assertEquals(0, toolbar.menu.size())
+		toolbar.menu.addImageFit(ImageState.Loaded(upright, 2, 4, null)) { photo.fitImage() }
+		toolbar.measure(exactly(800), exactly(200))
+		toolbar.layout(0, 0, 800, 200)
+		val label = toolbar.context.getString(R.string.matrix_image_fit)
+		val button = arrayListOf<View>().also {
+			toolbar.findViewsWithText(it, label, View.FIND_VIEWS_WITH_TEXT)
+		}.single()
+		assertEquals(Color.WHITE, (button as TextView).currentTextColor)
+		assertTrue(button.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(1f, photo.scale, 0.01f)
+		assertEquals(200f, photo.displayRect.left, 0.1f)
+		assertEquals(0f, photo.displayRect.top, 0.1f)
+		assertEquals(600f, photo.displayRect.right, 0.1f)
+		assertEquals(800f, photo.displayRect.bottom, 0.1f)
+
 		val reopened = open()
 		assertEquals(1f, reopened.scale, 0.01f)
 		assertEquals(200f, reopened.displayRect.left, 0.1f)
 	}
+
+	private fun exactly(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
 
 	private fun bitmap() = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888)
 

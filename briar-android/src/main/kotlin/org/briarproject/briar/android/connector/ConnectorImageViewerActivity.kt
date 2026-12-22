@@ -155,6 +155,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		super.onCreateOptionsMenu(menu)
 		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			menu.addImageFit(loaded) { findViewById<PhotoView>(R.id.connectorImageView).fitImage() }
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
 			menu.addImageDetails(this, loaded)
 		}
@@ -194,6 +195,20 @@ internal fun PhotoView.showImage(bitmap: Bitmap?) {
 	setScaleLevels(1f, 2f, 4f)
 	// PhotoView resets its pan and zoom matrix when the drawable changes.
 	setImageBitmap(bitmap)
+}
+
+/** Undoes pinch zoom and pan so every edge of the image is on screen again. */
+internal fun PhotoView.fitImage() = setScale(minimumScale, false)
+
+internal fun Menu.addImageFit(image: ImageState.Loaded?, onFit: () -> Unit) {
+	if (image == null) return
+	add(R.string.matrix_image_fit).apply {
+		setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+		setOnMenuItemClickListener {
+			onFit()
+			true
+		}
+	}
 }
 
 internal fun Menu.addImageRotate(image: ImageState.Loaded?, onRotate: () -> Unit) {
