@@ -544,6 +544,83 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun findDateRangeNarrowsLoadedMatrixQueryAndResets() {
+		fun dayStart(day: Int) = ConnectorSearchDate(2025, Calendar.MARCH, day).toDayStartMillis()
+		fun fakeConnector(src: ConnectorSource, msgs: List<ConnectorMessage>) =
+			object : ReadOnlyConnector {
+				override val source = src
+				override fun isEnabled() = true
+				override fun isAuthorized() = true
+				override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+				override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+					ConnectorMessageReadResult.Success(msgs)
+			}
+		val msgs = listOf(
+			matrixMessage("\$d1", (dayStart(8) / 1_000L).toInt() + 60, "Deploy checklist"),
+			matrixMessage("\$d2", (dayStart(9) / 1_000L).toInt() + 60, "Deploy checklist"),
+			matrixMessage("\$d3", (dayStart(10) / 1_000L).toInt() + 60, "Deploy checklist"),
+		)
+		val activity =
+			attachActivityForDownloads(fakeConnector(ConnectorSources.MATRIX, msgs), emptyList())
+		val findBar = getField<View>(activity, "findBar")
+		val findQuery = getField<EditText>(activity, "findQuery")
+		val findCount = getField<TextView>(activity, "findCount")
+		val dateRow = FrameLayout(activity)
+		val fromButton = Button(activity)
+		val toButton = Button(activity)
+		val resetButton = Button(activity)
+		setField(activity, "findDateRangeRow", dateRow)
+		setField(activity, "findFromDate", fromButton)
+		setField(activity, "findToDate", toButton)
+		setField(activity, "findDateReset", resetButton)
+		activity.bindFindDateControls()
+		val onChanged = ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onFindQueryChanged").apply { isAccessible = true }
+		ConnectorConversationActivity.bindFindInputs(findBar, findQuery, null) {
+			onChanged.invoke(activity)
+		}
+		activity.retryRefresh()
+		awaitAdapterRows(getField(activity, "adapter")) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == msgs.size
+		}
+		assertEquals(View.VISIBLE, dateRow.visibility)
+		assertEquals(View.GONE, resetButton.visibility)
+		assertTrue(fromButton.isEnabled && toButton.isEnabled)
+
+		findBar.visibility = View.VISIBLE
+		findQuery.setText("Deploy")
+		assertEquals("1/3", findCount.text.toString())
+
+		fun pick(isEnd: Boolean, day: Int) = activity.showFindDatePicker(isEnd)!!.also { dialog ->
+			assertEquals(dayStart(8), dialog.datePicker.minDate)
+			assertEquals(dayStart(10), dialog.datePicker.maxDate)
+			dialog.updateDate(2025, Calendar.MARCH, day)
+			dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+			ShadowLooper.idleMainLooper()
+		}
+		pick(isEnd = false, day = 9)
+		assertEquals("1/2", findCount.text.toString())
+		assertEquals(View.VISIBLE, resetButton.visibility)
+
+		pick(isEnd = true, day = 9)
+		assertEquals("1/1", findCount.text.toString())
+		assertEquals(
+			listOf("matrix:!room:example.org:\$d2"),
+			getField<ConnectorConversationSearchState>(activity, "searchState").matchIds,
+		)
+
+		resetButton.performClick()
+		assertEquals(View.GONE, resetButton.visibility)
+		assertEquals("1/3", findCount.text.toString())
+
+		setField(activity, "connector", fakeConnector(ConnectorSources.TELEGRAM, emptyList()))
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("updateFindUi").apply { isAccessible = true }.invoke(activity)
+		assertEquals(View.GONE, dateRow.visibility)
+		assertNull(activity.showFindDatePicker(isEnd = false))
+	}
+
+	@Test
 	fun roomHeaderShowsFullPlainTopicAndClearsDetailsBetweenRooms() {
 		val activity = attachActivityForDialogs()
 		activity.supportActionBar

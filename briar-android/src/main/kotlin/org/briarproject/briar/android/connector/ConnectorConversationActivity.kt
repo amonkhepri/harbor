@@ -58,6 +58,7 @@ import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.android.util.ActivityLaunchers.GetImageAdvanced
 import org.briarproject.briar.android.util.ActivityLaunchers.OpenImageDocumentAdvanced
 import org.briarproject.briar.android.util.BriarSnackbarBuilder
+import org.briarproject.briar.android.util.UiUtils.formatDateFull
 import org.briarproject.briar.android.util.UiUtils.launchActivityToOpenFile
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
@@ -460,6 +461,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val DEFAULT_IMAGE_FILE_EXTENSION = "jpg"
 		private const val STATE_PENDING_IMAGE = "pendingImage"
 		private const val STATE_FIND_VISIBLE = "findVisible"
+		private const val STATE_FIND_DATE_RANGE = "findDateRange"
 		private const val STATE_UNREAD_CAPTURED = "unreadCaptured"
 		private const val STATE_UNREAD_ANCHOR = "unreadAnchor"
 		private const val STATE_REPLY_TO_ID = "replyToId"
@@ -701,6 +703,12 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var findSender: EditText? = null
 	private var findWholeWord: CheckBox? = null
 	private var findLinksOnly: CheckBox? = null
+	private var findDateRangeRow: View? = null
+	private var findFromDate: Button? = null
+	private var findToDate: Button? = null
+	private var findDateReset: Button? = null
+	private var findDateRange = ConnectorSearchDateRange()
+	private var findDatePickerDialog: DatePickerDialog? = null
 	private lateinit var findCount: TextView
 	private lateinit var findPrevious: ImageButton
 	private lateinit var findNext: ImageButton
@@ -845,6 +853,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		findSender = findViewById(R.id.connectorConversationFindSender)
 		findWholeWord = findViewById(R.id.connectorConversationFindWholeWord)
 		findLinksOnly = findViewById(R.id.connectorConversationFindLinksOnly)
+		findDateRangeRow = findViewById(R.id.connectorConversationFindDateRange)
+		findFromDate = findViewById(R.id.connectorConversationFindFromDate)
+		findToDate = findViewById(R.id.connectorConversationFindToDate)
+		findDateReset = findViewById(R.id.connectorConversationFindDateReset)
+		bindFindDateControls()
 		findCount = findViewById(R.id.connectorConversationFindCount)
 		findPrevious = findViewById(R.id.connectorConversationFindPrevious)
 		findNext = findViewById(R.id.connectorConversationFindNext)
@@ -863,7 +876,15 @@ class ConnectorConversationActivity : BriarActivity() {
 		// EditText restores its own typed text across recreation by default; restore the find
 		// bar's visibility to match so a rotation can't leave that restored query search active
 		// but hidden.
-		if (state?.getBoolean(STATE_FIND_VISIBLE) == true) findBar.visibility = View.VISIBLE
+		if (state?.getBoolean(STATE_FIND_VISIBLE) == true) {
+			findBar.visibility = View.VISIBLE
+			if (connector?.source?.id == ConnectorSources.MATRIX_ID) {
+				findDateRange = ConnectorSearchDateRange.fromStateArray(
+					state.getIntArray(STATE_FIND_DATE_RANGE),
+				)
+				if (findDateRange.isActive) onFindQueryChanged()
+			}
+		}
 
 		composeBar = findViewById(R.id.connectorConversationComposeBar)
 		composeText = findViewById(R.id.connectorConversationComposeText)
@@ -1163,7 +1184,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			layoutManagerStateToSave(layoutManagerState, layoutManager.onSaveInstanceState())
 		outState.putParcelable(STATE_LAYOUT_MANAGER, stateToSave)
 		outState.putString(STATE_PENDING_IMAGE, imageUpload.pendingImage)
-		outState.putBoolean(STATE_FIND_VISIBLE, findBar.visibility == View.VISIBLE)
+		val findVisible = findBar.visibility == View.VISIBLE
+		outState.putBoolean(STATE_FIND_VISIBLE, findVisible)
+		if (findVisible && findDateRange.isActive) {
+			outState.putIntArray(STATE_FIND_DATE_RANGE, findDateRange.toStateArray())
+		}
 		outState.putBoolean(STATE_UNREAD_CAPTURED, unreadCaptured)
 		outState.putString(STATE_UNREAD_ANCHOR, unreadAnchorId)
 		outState.putString(STATE_LAST_MENTION_ID, lastMentionId)
@@ -1760,6 +1785,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		clearOwnedDownloads()
 		dayPicker?.dismiss()
 		dayPicker = null
+		findDatePickerDialog?.dismiss()
+		findDatePickerDialog = null
 		activeMembersDialog?.dismiss()
 		activeMembersDialog = null
 		activeForwardDialog?.dismiss()
@@ -2415,6 +2442,59 @@ class ConnectorConversationActivity : BriarActivity() {
 		updateComposeBarVisibility()
 	}
 
+	private fun canUseMatrixFind(): Boolean = !isFinishing &&
+		!isDestroyed &&
+		findBar.visibility == View.VISIBLE &&
+		connector?.source?.id == ConnectorSources.MATRIX_ID
+
+	internal fun bindFindDateControls() {
+		findFromDate?.setOnClickListener { showFindDatePicker(isEnd = false) }
+		findToDate?.setOnClickListener { showFindDatePicker(isEnd = true) }
+		findDateReset?.setOnClickListener { resetFindDateRange() }
+	}
+
+	internal fun showFindDatePicker(isEnd: Boolean): DatePickerDialog? {
+		if (!canUseMatrixFind()) return null
+		val dayStarts = messageState.messages.mapNotNull { msg ->
+			msg.dateMillis.takeIf { it > 0L }?.let { ConnectorSearchDate.fromMillis(it).toDayStartMillis() }
+		}
+		if (dayStarts.isEmpty()) return null
+		val earliest = dayStarts.min()
+		val latest = dayStarts.max()
+		val current = if (isEnd) findDateRange.end else findDateRange.start
+		val initial = ConnectorSearchDate.fromMillis(
+			current?.toDayStartMillis()?.coerceIn(earliest, latest) ?: if (isEnd) latest else earliest,
+		)
+		val activeRoom = threadId
+		val activeConnector = connector
+		val dialog = DatePickerDialog(
+			this,
+			{ _, year, month, day ->
+				if (canUseMatrixFind() && connector === activeConnector && threadId == activeRoom) {
+					findDateRange = findDateRange.withBound(ConnectorSearchDate(year, month, day), isEnd)
+					onFindQueryChanged()
+				}
+			},
+			initial.year,
+			initial.month,
+			initial.dayOfMonth,
+		).apply {
+			datePicker.minDate = earliest
+			datePicker.maxDate = latest
+		}
+		findDatePickerDialog?.dismiss()
+		findDatePickerDialog = dialog
+		dialog.setOnDismissListener { if (findDatePickerDialog === dialog) findDatePickerDialog = null }
+		dialog.show()
+		return dialog
+	}
+
+	internal fun resetFindDateRange() {
+		if (!findDateRange.isActive) return
+		findDateRange = ConnectorSearchDateRange()
+		if (findBar.visibility == View.VISIBLE) onFindQueryChanged() else updateFindUi()
+	}
+
 	private fun onFindQueryChanged() {
 		val isMatrix = connector?.source?.id == ConnectorSources.MATRIX_ID
 		searchState = searchState.withQuery(
@@ -2423,6 +2503,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (isMatrix) findSender?.text?.toString().orEmpty().trim() else "",
 			isMatrix && findWholeWord?.isChecked == true,
 			isMatrix && findLinksOnly?.isChecked == true,
+			if (isMatrix) findDateRange else ConnectorSearchDateRange(),
 		)
 		updateFindUi()
 		scrollToSelectedMatch()
@@ -2437,6 +2518,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun closeFind() {
 		// Hide first so none of the input resets search with a partially cleared filter.
 		findBar.visibility = View.GONE
+		findDatePickerDialog?.dismiss()
+		findDatePickerDialog = null
+		findDateRange = ConnectorSearchDateRange()
 		searchState = ConnectorConversationSearchState()
 		findQuery.setText("")
 		findSender?.setText("")
@@ -2519,6 +2603,29 @@ class ConnectorConversationActivity : BriarActivity() {
 		findSender?.visibility = if (isMatrix) View.VISIBLE else View.GONE
 		findWholeWord?.visibility = if (isMatrix) View.VISIBLE else View.GONE
 		findLinksOnly?.visibility = if (isMatrix) View.VISIBLE else View.GONE
+		findDateRangeRow?.visibility = if (isMatrix) View.VISIBLE else View.GONE
+		val hasLoadedDates = isMatrix && messageState.messages.any { it.dateMillis > 0L }
+		fun bindDate(button: Button?, date: ConnectorSearchDate?, empty: Int, value: Int) {
+			button ?: return
+			button.isEnabled = hasLoadedDates
+			button.text = date?.let { getString(value, formatDateFull(this, it.toDayStartMillis())) }
+				?: getString(empty)
+		}
+		bindDate(
+			findFromDate,
+			findDateRange.start,
+			R.string.connector_conversation_find_from_date,
+			R.string.connector_conversation_find_from_date_value,
+		)
+		bindDate(
+			findToDate,
+			findDateRange.end,
+			R.string.connector_conversation_find_to_date,
+			R.string.connector_conversation_find_to_date_value,
+		)
+		val hasDateRange = isMatrix && findDateRange.isActive
+		findDateReset?.visibility = if (hasDateRange) View.VISIBLE else View.GONE
+		findDateReset?.isEnabled = hasDateRange
 		findCount.text = when {
 			!searchState.isActive -> ""
 			searchState.matchCount == 0 -> getString(R.string.connector_conversation_find_no_matches)

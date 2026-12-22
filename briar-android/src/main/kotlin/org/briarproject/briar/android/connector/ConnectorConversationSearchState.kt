@@ -2,6 +2,64 @@ package org.briarproject.briar.android.connector
 
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSources
+import java.util.Calendar
+import java.util.TimeZone
+
+internal data class ConnectorSearchDate(val year: Int, val month: Int, val dayOfMonth: Int) :
+	Comparable<ConnectorSearchDate> {
+	override fun compareTo(other: ConnectorSearchDate): Int =
+		compareValuesBy(this, other, { it.year }, { it.month }, { it.dayOfMonth })
+
+	fun toDayStartMillis(timeZone: TimeZone = TimeZone.getDefault()): Long =
+		Calendar.getInstance(timeZone).apply {
+			clear()
+			set(year, month, dayOfMonth)
+		}.timeInMillis
+
+	companion object {
+		fun fromMillis(millis: Long, timeZone: TimeZone = TimeZone.getDefault()): ConnectorSearchDate =
+			Calendar.getInstance(timeZone).apply { timeInMillis = millis }.let {
+				ConnectorSearchDate(
+					it.get(Calendar.YEAR),
+					it.get(Calendar.MONTH),
+					it.get(Calendar.DAY_OF_MONTH),
+				)
+			}
+	}
+}
+
+internal data class ConnectorSearchDateRange(
+	val start: ConnectorSearchDate? = null,
+	val end: ConnectorSearchDate? = null,
+) {
+	val isActive: Boolean get() = start != null || end != null
+
+	fun withBound(date: ConnectorSearchDate, isEnd: Boolean): ConnectorSearchDateRange = if (isEnd) {
+		copy(start = start?.coerceAtMost(date), end = date)
+	} else {
+		copy(start = date, end = end?.coerceAtLeast(date))
+	}
+
+	fun contains(dateMillis: Long, timeZone: TimeZone = TimeZone.getDefault()): Boolean {
+		if (!isActive) return true
+		if (dateMillis <= 0L) return false
+		val day = ConnectorSearchDate.fromMillis(dateMillis, timeZone)
+		return (start == null || day >= start) && (end == null || day <= end)
+	}
+
+	fun toStateArray(): IntArray = listOf(start, end)
+		.flatMap { listOf(it?.year ?: -1, it?.month ?: -1, it?.dayOfMonth ?: -1) }
+		.toIntArray()
+
+	companion object {
+		fun fromStateArray(raw: IntArray?): ConnectorSearchDateRange {
+			if (raw == null || raw.size != 6) return ConnectorSearchDateRange()
+			fun at(i: Int) =
+				raw[i].takeIf { it >= 0 }?.let { ConnectorSearchDate(it, raw[i + 1], raw[i + 2]) }
+			return ConnectorSearchDateRange(at(0), at(3))
+		}
+	}
+}
 
 // MX-030: tracks matches by stable id, not list index, so a refresh/redaction can't select a stale row.
 internal data class ConnectorConversationSearchState(
@@ -11,8 +69,10 @@ internal data class ConnectorConversationSearchState(
 	val sender: String = "",
 	val wholeWord: Boolean = false,
 	val linksOnly: Boolean = false,
+	val dateRange: ConnectorSearchDateRange = ConnectorSearchDateRange(),
 ) {
-	val isActive: Boolean get() = query.isNotEmpty() || sender.isNotEmpty() || linksOnly
+	val isActive: Boolean
+		get() = query.isNotEmpty() || sender.isNotEmpty() || linksOnly || dateRange.isActive
 	val matchCount: Int get() = matchIds.size
 	val selectedIndex: Int get() = matchIds.indexOf(selectedId)
 
@@ -22,11 +82,13 @@ internal data class ConnectorConversationSearchState(
 		sender: String = "",
 		wholeWord: Boolean = false,
 		linksOnly: Boolean = false,
+		dateRange: ConnectorSearchDateRange = ConnectorSearchDateRange(),
+		timeZone: TimeZone = TimeZone.getDefault(),
 	): ConnectorConversationSearchState {
-		if (query.isEmpty() && sender.isEmpty() && !linksOnly) {
+		if (query.isEmpty() && sender.isEmpty() && !linksOnly && !dateRange.isActive) {
 			return ConnectorConversationSearchState(wholeWord = wholeWord)
 		}
-		val matches = findMatches(messages, query, sender, wholeWord, linksOnly)
+		val matches = findMatches(messages, query, sender, wholeWord, linksOnly, dateRange, timeZone)
 		return ConnectorConversationSearchState(
 			query = query,
 			matchIds = matches,
@@ -34,14 +96,22 @@ internal data class ConnectorConversationSearchState(
 			sender = sender,
 			wholeWord = wholeWord,
 			linksOnly = linksOnly,
+			dateRange = dateRange,
 		)
 	}
 
+	fun withoutDateRange(
+		messages: List<ConnectorConversationMessageItem>,
+		timeZone: TimeZone = TimeZone.getDefault(),
+	): ConnectorConversationSearchState =
+		withQuery(query, messages, sender, wholeWord, linksOnly, ConnectorSearchDateRange(), timeZone)
+
 	fun withMessages(
 		messages: List<ConnectorConversationMessageItem>,
+		timeZone: TimeZone = TimeZone.getDefault(),
 	): ConnectorConversationSearchState {
 		if (!isActive) return this
-		val matches = findMatches(messages, query, sender, wholeWord, linksOnly)
+		val matches = findMatches(messages, query, sender, wholeWord, linksOnly, dateRange, timeZone)
 		val selected = selectedId?.takeIf { it in matches } ?: matches.firstOrNull()
 		return copy(matchIds = matches, selectedId = selected)
 	}
@@ -69,6 +139,8 @@ internal data class ConnectorConversationSearchState(
 			sender: String = "",
 			wholeWord: Boolean = false,
 			linksOnly: Boolean = false,
+			dateRange: ConnectorSearchDateRange = ConnectorSearchDateRange(),
+			timeZone: TimeZone = TimeZone.getDefault(),
 		): List<String> = messages
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.PENDING }
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.FAILED }
@@ -80,6 +152,7 @@ internal data class ConnectorConversationSearchState(
 						)
 			}
 			.filter { !linksOnly || it.hasClickableWebLink() }
+			.filter { dateRange.contains(it.dateMillis, timeZone) }
 			.filter { it.searchableText()?.matchesQuery(query, wholeWord) == true }
 			.map { it.stableId }
 
