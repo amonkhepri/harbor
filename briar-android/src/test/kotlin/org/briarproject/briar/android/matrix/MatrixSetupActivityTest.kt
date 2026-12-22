@@ -241,11 +241,19 @@ class MatrixSetupActivityTest {
 		val preparedDirectChats = mutableListOf<String>()
 		val executedDirectChats = mutableListOf<String>()
 		var directRoomId = "!dm:example.org"
+		val submittedHomeservers = mutableListOf<String>()
+		val submittedUsernames = mutableListOf<String>()
+		var failSubmit = false
 
 		override fun getSnapshot() = current
 		override fun start() = Unit
-		override fun submitHomeserver(homeserverUrl: String) = Unit
-		override fun submitCredentials(username: String, password: String) = Unit
+		override fun submitHomeserver(homeserverUrl: String) {
+			check(!failSubmit)
+			submittedHomeservers.add(homeserverUrl)
+		}
+		override fun submitCredentials(username: String, password: String) {
+			submittedUsernames.add(username)
+		}
 		override fun logout() {
 			current = Snapshot(MatrixAuthState.HOMESERVER_ENTRY, RecoverableErrorDetail.NONE)
 		}
@@ -307,6 +315,70 @@ class MatrixSetupActivityTest {
 		activity.supportFragmentManager.findFragmentByTag(MatrixDirectChatDialogFragment.TAG)
 			as? MatrixDirectChatDialogFragment
 		)?.dialog as? AlertDialog
+
+	@Test fun setupErrorsExplainTheFailureAndKeepRetryControls() {
+		val url = "https://matrix.example.org"
+		for ((detail, homeserverUrl, expected) in listOf(
+			Triple(
+				RecoverableErrorDetail.INVALID_HOMESERVER,
+				null,
+				R.string.matrix_invalid_homeserver,
+			),
+			Triple(
+				RecoverableErrorDetail.HOMESERVER_DISCOVERY_FAILED,
+				null,
+				R.string.matrix_discovery_failed,
+			),
+			Triple(
+				RecoverableErrorDetail.INVALID_CREDENTIALS,
+				url,
+				R.string.matrix_invalid_credentials,
+			),
+			Triple(RecoverableErrorDetail.LOGIN_FAILED, url, R.string.matrix_setup_failed),
+		)) {
+			val session = FakeJoinSession()
+			session.current = Snapshot(MatrixAuthState.RECOVERABLE_ERROR, detail, homeserverUrl)
+			val (activity, _) = attachReadySetupActivity(session)
+			val status = activity.findViewById<TextView>(R.id.matrixStatus)
+			assertEquals(activity.getString(expected), status.text.toString())
+
+			val credentials = homeserverUrl != null
+			val homeserver = activity.findViewById<EditText>(R.id.matrixHomeserver)
+			val username = activity.findViewById<EditText>(R.id.matrixUsername)
+			val password = activity.findViewById<EditText>(R.id.matrixPassword)
+			val input = if (credentials) username else homeserver
+			val submit = activity.findViewById<Button>(R.id.matrixSubmit)
+			assertEquals(View.VISIBLE, input.visibility)
+			assertTrue(input.isEnabled)
+			assertEquals(View.VISIBLE, submit.visibility)
+			assertTrue(submit.isEnabled)
+			assertEquals(if (credentials) View.VISIBLE else View.GONE, password.visibility)
+
+			input.setText("retry")
+			submit.performClick()
+			shadowOf(Looper.getMainLooper()).idle()
+			assertEquals(
+				listOf("retry"),
+				if (credentials) session.submittedUsernames else session.submittedHomeservers,
+			)
+		}
+	}
+
+	@Test fun thrownRetryDoesNotRepeatStaleDiscoveryError() {
+		val session = FakeJoinSession()
+		session.current = Snapshot(
+			MatrixAuthState.RECOVERABLE_ERROR,
+			RecoverableErrorDetail.HOMESERVER_DISCOVERY_FAILED,
+		)
+		session.failSubmit = true
+		val (activity, _) = attachReadySetupActivity(session)
+		activity.findViewById<Button>(R.id.matrixSubmit).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(
+			activity.getString(R.string.matrix_setup_failed),
+			activity.findViewById<TextView>(R.id.matrixStatus).text.toString(),
+		)
+	}
 
 	@Test fun roomJoinConfirmsTrimmedAliasAndRoomIdOnce() {
 		val session = FakeJoinSession()

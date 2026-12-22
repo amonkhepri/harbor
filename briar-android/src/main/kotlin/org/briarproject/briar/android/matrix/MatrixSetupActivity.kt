@@ -234,8 +234,14 @@ class MatrixSetupActivity : BriarActivity() {
 			error == RecoverableErrorDetail.SESSION_EXPIRED -> R.string.matrix_session_expired
 			error == RecoverableErrorDetail.RATE_LIMITED -> rateLimitMessage()
 			step == MatrixSetupStep.UNAVAILABLE -> R.string.matrix_unavailable
-			state.actionFailed || (error != null && error != RecoverableErrorDetail.NONE) ->
-				R.string.matrix_setup_failed
+			// A thrown action keeps the previous snapshot, so its error detail may be stale.
+			state.actionFailed -> R.string.matrix_setup_failed
+			error == RecoverableErrorDetail.INVALID_HOMESERVER -> R.string.matrix_invalid_homeserver
+			error == RecoverableErrorDetail.HOMESERVER_DISCOVERY_FAILED ->
+				R.string.matrix_discovery_failed
+			error == RecoverableErrorDetail.INVALID_CREDENTIALS ->
+				R.string.matrix_invalid_credentials
+			error != null && error != RecoverableErrorDetail.NONE -> R.string.matrix_setup_failed
 			credentialsVisible -> R.string.matrix_sign_in
 			else -> R.string.matrix_homeserver
 		}
