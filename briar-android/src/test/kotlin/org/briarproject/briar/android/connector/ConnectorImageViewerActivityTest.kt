@@ -4,13 +4,19 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.Toolbar
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import com.github.chrisbanes.photoview.PhotoView
 import org.briarproject.briar.R
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -22,7 +28,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowBitmapFactory
+import org.robolectric.shadows.ShadowDialog
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
@@ -84,11 +94,66 @@ class ConnectorImageViewerActivityTest {
 
 	@Test
 	fun corruptStagedFileFails() {
+		// Robolectric otherwise creates a placeholder bitmap for arbitrary bytes.
+		ShadowBitmapFactory.setAllowInvalidImageData(false)
 		val dir = File(cacheDir, "matrix_attachments/corrupt").apply { mkdirs() }
 		val file = File(dir, "photo.jpg").apply { writeBytes(ByteArray(64) { 0x7f }) }
 		val viewer = ConnectorImageViewerState()
 		viewer.load(file) { it.run() }
 		assertSame(ImageState.Failed, viewer.image.value)
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		val loaded = viewer.image.value as? ImageState.Loaded
+		toolbar.menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
+		toolbar.menu.addImageDetails(toolbar.context, loaded)
+		assertEquals(0, toolbar.menu.size())
+		viewer.rotateQuarterTurn()
+		assertSame(ImageState.Failed, viewer.image.value)
+	}
+
+	@Test
+	fun detailsShowOriginalBoundsAndDetectedFormatOnRequest() {
+		val dir = File(cacheDir, "matrix_attachments/details").apply { mkdirs() }
+		for (format in listOf(Bitmap.CompressFormat.JPEG, Bitmap.CompressFormat.PNG)) {
+			val file = File(dir, "attachment.bin")
+			val source = Bitmap.createBitmap(3200, 128, Bitmap.Config.ARGB_8888)
+			file.outputStream().use { assertTrue(source.compress(format, 95, it)) }
+			val viewer = ConnectorImageViewerState()
+			viewer.load(file) { it.run() }
+			val loaded = viewer.image.value as ImageState.Loaded
+			assertEquals(1600, loaded.bitmap.width)
+			assertEquals(64, loaded.bitmap.height)
+			val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+			toolbar.menu.addImageDetails(toolbar.context, loaded)
+			assertTrue(ShadowDialog.getLatestDialog()?.isShowing != true)
+			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
+			val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+			val message = dialog.findViewById<android.widget.TextView>(android.R.id.message)
+			assertEquals("3200 × 128 px\n${format.name}", message!!.text.toString())
+			dialog.dismiss()
+		}
+	}
+
+	@Test
+	@Config(qualifiers = "tr-rTR")
+	fun detailsUseInvariantFormatAndFallbackForMissingSubtypes() {
+		assertEquals(Locale("tr", "TR"), Locale.getDefault())
+		val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		val context = toolbar.context
+		val unknown = context.getString(R.string.matrix_image_unknown_format)
+		for (mime in listOf("image/gif", "image/", "image/  ", "gif", "", null)) {
+			toolbar.menu.clear()
+			toolbar.menu.addImageDetails(context, ImageState.Loaded(bitmap, 1, 1, mime))
+			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
+			val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+			val message = dialog.findViewById<android.widget.TextView>(android.R.id.message)
+			val expected = if (mime == "image/gif") "GIF" else unknown
+			assertEquals(
+				context.getString(R.string.matrix_image_info, 1, 1, expected),
+				message!!.text.toString(),
+			)
+			dialog.dismiss()
+		}
 	}
 
 	@Test
@@ -112,9 +177,10 @@ class ConnectorImageViewerActivityTest {
 			object : ViewModelProvider.Factory {
 				@Suppress("UNCHECKED_CAST")
 				override fun <T : ViewModel> create(modelClass: Class<T>): T = ConnectorImageViewerState {
-					decoded = ConnectorImageViewerActivity.decodeImage(it)
+					val loaded = ConnectorImageViewerActivity.decodeImage(it)
+					decoded = loaded?.bitmap
 					store.clear()
-					decoded
+					loaded
 				} as T
 			},
 		)[ConnectorImageViewerState::class.java]
@@ -137,12 +203,75 @@ class ConnectorImageViewerActivityTest {
 
 	@Test
 	fun viewerLayoutProvidesToolbarForTitleAndUpNavigation() {
+		assertNotNull(viewerLayout().findViewById<Toolbar>(R.id.toolbar))
+	}
+
+	private fun viewerLayout(): View {
 		val themed = ContextThemeWrapper(
 			RuntimeEnvironment.getApplication(),
 			R.style.BriarTheme_ActionBarOverlay,
 		)
-		val root = LayoutInflater.from(themed).inflate(R.layout.activity_connector_image_viewer, null)
-		assertNotNull(root.findViewById<Toolbar>(R.id.toolbar))
+		return LayoutInflater.from(themed).inflate(R.layout.activity_connector_image_viewer, null)
+	}
+
+	// The default Robolectric shadow records touches without detecting pinches.
+	@Implements(ScaleGestureDetector::class)
+	class RealScaleGestures
+
+	@Test
+	@Config(sdk = [28], shadows = [RealScaleGestures::class])
+	fun pinchAndPanUprightImageThenReopenAtFit() {
+		val upright = ConnectorImageViewerActivity.orient(
+			bitmap(),
+			ExifInterface.ORIENTATION_ROTATE_90,
+		)
+		fun open() = viewerLayout().findViewById<PhotoView>(R.id.connectorImageView).apply {
+			layout(0, 0, 800, 800)
+			showImage(upright)
+		}
+
+		val photo = open()
+		assertEquals(400f, photo.displayRect.width(), 0.1f)
+		assertEquals(800f, photo.displayRect.height(), 0.1f)
+		assertEquals(1f, photo.minimumScale)
+		assertEquals(4f, photo.maximumScale)
+
+		var time = 0L
+		fun touch(action: Int, vararg xs: Float) {
+			val pointers = Array(xs.size) { MotionEvent.PointerProperties().apply { id = it } }
+			val coords = Array(xs.size) { index ->
+				MotionEvent.PointerCoords().apply {
+					x = xs[index]
+					y = 400f
+				}
+			}
+			time += 150
+			val event = MotionEvent.obtain(
+				0L, time, action, xs.size, pointers, coords, 0, 0, 1f, 1f, 0, 0, 0, 0,
+			)
+			photo.dispatchTouchEvent(event)
+			event.recycle()
+		}
+
+		val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+		touch(MotionEvent.ACTION_DOWN, 350f)
+		touch(MotionEvent.ACTION_POINTER_DOWN or second, 350f, 450f)
+		touch(MotionEvent.ACTION_MOVE, 300f, 500f)
+		touch(MotionEvent.ACTION_MOVE, 100f, 700f)
+		touch(MotionEvent.ACTION_POINTER_UP or second, 100f, 700f)
+		touch(MotionEvent.ACTION_UP, 100f)
+		assertEquals(3f, photo.scale, 0.01f)
+
+		touch(MotionEvent.ACTION_DOWN, 400f)
+		touch(MotionEvent.ACTION_MOVE, 790f)
+		assertEquals(0f, photo.displayRect.left, 0.1f)
+		touch(MotionEvent.ACTION_MOVE, 10f)
+		assertEquals(800f, photo.displayRect.right, 0.1f)
+		touch(MotionEvent.ACTION_CANCEL, 10f)
+
+		val reopened = open()
+		assertEquals(1f, reopened.scale, 0.01f)
+		assertEquals(200f, reopened.displayRect.left, 0.1f)
 	}
 
 	private fun bitmap() = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888)
@@ -183,5 +312,45 @@ class ConnectorImageViewerActivityTest {
 			ExifInterface.ORIENTATION_NORMAL,
 			ConnectorImageViewerActivity.readOrientation(File(dir, "gone.jpg")),
 		)
+	}
+
+	@Test
+	fun manualQuarterTurnsResetOnReopenAndPreserveBytes() {
+		val file = File(cacheDir, "matrix_attachments/rotate/sideways.jpg").apply {
+			parentFile!!.mkdirs()
+			outputStream().use { assertTrue(bitmap().compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+		}
+		ExifInterface(file.path).apply {
+			setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+			saveAttributes()
+		}
+		val originalBytes = file.readBytes()
+		val layout = viewerLayout()
+		val toolbar = layout.findViewById<Toolbar>(R.id.toolbar)
+		val photo = layout.findViewById<PhotoView>(R.id.connectorImageView).apply {
+			layout(0, 0, 800, 800)
+		}
+		fun assertOrientation(state: ImageState.Loaded, turns: Int) {
+			val sideways = turns % 2 == 1
+			assertEquals(turns, state.quarterTurns)
+			assertEquals(if (sideways) 4 else 2, state.bitmap.width)
+			assertEquals(if (sideways) 2 else 4, state.bitmap.height)
+			photo.showImage(state.bitmap)
+			assertEquals(if (sideways) 800f else 400f, photo.displayRect.width(), 0.1f)
+			assertEquals(if (sideways) 400f else 800f, photo.displayRect.height(), 0.1f)
+		}
+		val viewer = ConnectorImageViewerState().apply { load(file) { it.run() } }
+		val initial = viewer.image.value as ImageState.Loaded
+		assertOrientation(initial, 0)
+		toolbar.menu.addImageRotate(initial) { viewer.rotateQuarterTurn() }
+		val rotateId = toolbar.menu.getItem(0).itemId
+		for (step in 1..5) {
+			assertTrue(toolbar.menu.performIdentifierAction(rotateId, 0))
+			assertOrientation(viewer.image.value as ImageState.Loaded, step % 4)
+		}
+		val fresh = ConnectorImageViewerState().apply { load(file) { it.run() } }
+			.image.value as ImageState.Loaded
+		assertOrientation(fresh, 0)
+		assertArrayEquals(originalBytes, file.readBytes())
 	}
 }

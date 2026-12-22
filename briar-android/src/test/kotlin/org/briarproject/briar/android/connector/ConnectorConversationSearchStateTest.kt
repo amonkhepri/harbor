@@ -1,12 +1,285 @@
 package org.briarproject.briar.android.connector
 
+import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectorConversationSearchStateTest {
+
+	@Test
+	fun linksOnlyIsolatesClickableWebLinksBesidePunctuationAndExcludesLookalikesAndDeletedRows() {
+		val wrappedHttps = item("1", "Check (https://example.org/docs)!")
+		val trailingPeriod = item("2", "See https://example.com.")
+		val wikiParens = item("3", "Read https://en.wikipedia.org/wiki/Foo_(bar), ok?")
+		val uppercaseHttp = item("4", "HTTP://EXAMPLE.NET/path?a=1")
+		val sentEcho = item("5", "https://sent.example.org").copy(
+			localEchoStatus = ConnectorLocalEchoStatus.SENT,
+		)
+		val messages = listOf(
+			wrappedHttps,
+			trailingPeriod,
+			wikiParens,
+			uppercaseHttp,
+			sentEcho,
+			item("6", "plain example.org without scheme"),
+			item("7", "www.example.org/docs"),
+			item("8", "https://"),
+			item("9", "https://."),
+			item("10", "javascript:alert(1)"),
+			item("11", "matrix:r/room:example.org"),
+			item("12", "ftp://example.org/file"),
+			item("13", "user@example.org and @alice:example.org"),
+			item("14", "https://deleted.example.org").copy(type = ConnectorMessageType.DELETED),
+			item("15", "https://file.example.org").copy(
+				type = ConnectorMessageType.FILE,
+				attachment = ConnectorAttachmentMetadata(
+					fileName = "report.pdf",
+					mimeType = "application/pdf",
+					size = 10L,
+					uri = "mxc://example.org/file",
+				),
+			),
+			telegramPhoto("16", "https://photo.example.org"),
+			item("17", "https://undecryptable.example.org").copy(
+				type = ConnectorMessageType.UNDECRYPTABLE,
+			),
+			item("18", "https://pending.example.org").copy(
+				localEchoStatus = ConnectorLocalEchoStatus.PENDING,
+			),
+			item("19", "https://failed.example.org").copy(
+				localEchoStatus = ConnectorLocalEchoStatus.FAILED,
+			),
+		)
+
+		val defaultState = ConnectorConversationSearchState().withQuery("example", messages)
+		assertFalse(defaultState.linksOnly)
+		assertTrue(defaultState.matchIds.contains(item("6", "").stableId))
+
+		val linksState = ConnectorConversationSearchState().withQuery(
+			"",
+			messages,
+			linksOnly = true,
+		)
+		assertTrue(linksState.isActive)
+		assertTrue(linksState.linksOnly)
+		assertEquals(
+			listOf(
+				wrappedHttps.stableId,
+				trailingPeriod.stableId,
+				wikiParens.stableId,
+				uppercaseHttp.stableId,
+				sentEcho.stableId,
+			),
+			linksState.matchIds,
+		)
+		assertEquals(wrappedHttps.stableId, linksState.selectedId)
+
+		val cleared = linksState.withQuery("", messages, linksOnly = false)
+		assertFalse(cleared.isActive)
+		assertFalse(cleared.linksOnly)
+		assertNull(cleared.selectedId)
+	}
+
+	@Test
+	fun linksOnlyCombinesWithQuerySenderWholeWordAndSurvivesRefreshAndRedaction() {
+		val aliceDocLink = item("1", "See (https://example.org/doc)!").copy(sender = "Alice")
+		val aliceDocsLink = item("2", "See (https://example.org/docs)!").copy(sender = "Alice")
+		val alicePlainDoc = item("3", "See doc at example.org").copy(sender = "Alice")
+		val bobDocLink = item("4", "See https://example.org/doc.").copy(sender = "Bob")
+		val messages = listOf(aliceDocLink, aliceDocsLink, alicePlainDoc, bobDocLink)
+
+		val combined = ConnectorConversationSearchState().withQuery(
+			"doc",
+			messages,
+			sender = "alice",
+			wholeWord = true,
+			linksOnly = true,
+		)
+		assertEquals(listOf(aliceDocLink.stableId), combined.matchIds)
+
+		val allLinks = ConnectorConversationSearchState().withQuery("", messages, linksOnly = true)
+		val onSecond = allLinks.next()
+		assertEquals(aliceDocsLink.stableId, onSecond.selectedId)
+
+		val addedLink = item("5", "New: https://new.example.org!").copy(sender = "Carol")
+		val addedLookalike = item("6", "new.example.org").copy(sender = "Carol")
+		val refreshed = onSecond.withMessages(messages + addedLink + addedLookalike)
+		assertEquals(
+			listOf(
+				aliceDocLink.stableId,
+				aliceDocsLink.stableId,
+				bobDocLink.stableId,
+				addedLink.stableId,
+			),
+			refreshed.matchIds,
+		)
+		assertEquals(aliceDocsLink.stableId, refreshed.selectedId)
+
+		val afterRedactionAndEdit = refreshed.withMessages(
+			listOf(
+				aliceDocLink.copy(text = "See example.org"),
+				aliceDocsLink.copy(type = ConnectorMessageType.DELETED),
+				bobDocLink,
+				addedLink,
+			),
+		)
+		assertEquals(
+			listOf(bobDocLink.stableId, addedLink.stableId),
+			afterRedactionAndEdit.matchIds,
+		)
+		assertEquals(bobDocLink.stableId, afterRedactionAndEdit.selectedId)
+	}
+
+	@Test
+	fun wholeWordModeMatchesBesidePunctuationExcludesSubstringsAndKeepsDefaultMode() {
+		val punctuated = item("1", "cat, dog")
+		val wrapped = item("2", "(Cat)!")
+		val catalog = item("3", "catalog")
+		val scatter = item("4", "scatter")
+		val underscore = item("5", "cat_1")
+		val secondHit = item("6", "catalog has a cat.")
+		val messages = listOf(punctuated, wrapped, catalog, scatter, underscore, secondHit)
+
+		val defaultState = ConnectorConversationSearchState().withQuery("cat", messages)
+		assertEquals(messages.map { it.stableId }, defaultState.matchIds)
+		assertFalse(defaultState.wholeWord)
+
+		val wholeState = ConnectorConversationSearchState().withQuery(
+			"cat",
+			messages,
+			wholeWord = true,
+		)
+		assertEquals(
+			listOf(punctuated.stableId, wrapped.stableId, secondHit.stableId),
+			wholeState.matchIds,
+		)
+		val addedDigit = item("7", "cat2")
+		val addedWord = item("8", "the cat?")
+		val refreshed = wholeState.next().withMessages(messages + addedDigit + addedWord)
+		assertEquals(
+			listOf(
+				punctuated.stableId,
+				wrapped.stableId,
+				secondHit.stableId,
+				addedWord.stableId,
+			),
+			refreshed.matchIds,
+		)
+		assertEquals(wrapped.stableId, refreshed.selectedId)
+	}
+
+	@Test
+	fun wholeWordModeHandlesUnicodeBoundariesAndLiteralMetacharacters() {
+		val cyrillic = item("1", "«Кот»")
+		val cyrillicSub = item("2", "котик")
+		val umlaut = item("3", "Über!")
+		val umlautSub = item("4", "überall")
+		val nfdCafe = item("5", "cafe\u0301")
+		val emojiCat = item("6", "😀cat😀")
+		val supplementaryWord = item("7", "cat\uD801\uDC00")
+		val regexLiteral = item("8", "c.t!")
+		val cpp = item("9", "use c++ now")
+		val cppSub = item("10", "abc++")
+		val messages = listOf(
+			cyrillic,
+			cyrillicSub,
+			umlaut,
+			umlautSub,
+			nfdCafe,
+			emojiCat,
+			supplementaryWord,
+			regexLiteral,
+			cpp,
+			cppSub,
+		)
+
+		assertEquals(
+			listOf(cyrillic.stableId),
+			ConnectorConversationSearchState.findMatches(messages, "кот", wholeWord = true),
+		)
+		assertEquals(
+			listOf(umlaut.stableId),
+			ConnectorConversationSearchState.findMatches(messages, "über", wholeWord = true),
+		)
+		assertEquals(
+			emptyList<String>(),
+			ConnectorConversationSearchState.findMatches(messages, "cafe", wholeWord = true),
+		)
+		assertEquals(
+			listOf(emojiCat.stableId),
+			ConnectorConversationSearchState.findMatches(messages, "cat", wholeWord = true),
+		)
+		assertEquals(
+			listOf(regexLiteral.stableId),
+			ConnectorConversationSearchState.findMatches(messages, "c.t", wholeWord = true),
+		)
+		assertEquals(
+			listOf(cpp.stableId),
+			ConnectorConversationSearchState.findMatches(messages, "c++", wholeWord = true),
+		)
+
+		val inactive = ConnectorConversationSearchState().withQuery("", messages, wholeWord = true)
+		assertFalse(inactive.isActive)
+		val alice = item("11", "plain").copy(sender = "Alice")
+		val senderOnly = ConnectorConversationSearchState().withQuery(
+			"",
+			listOf(alice),
+			sender = "Alice",
+			wholeWord = true,
+		)
+		assertEquals(listOf(alice.stableId), senderOnly.matchIds)
+	}
+
+	@Test
+	fun matrixFileMatchesVisibleNameOnceAndDropsOutAfterDeletion() {
+		val file = item("1", "hidden body").copy(
+			type = ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(
+				fileName = "private/Report.PDF",
+				mimeType = "application/pdf",
+				size = 10L,
+				uri = "mxc://example.org/file",
+			),
+		)
+		val deleted = file.copy(type = ConnectorMessageType.DELETED)
+		val messages = listOf(
+			file,
+			deleted.copy(connectorMessageId = "2"),
+			file.copy(connectorMessageId = "3", text = "Report.PDF", attachment = null),
+			file.copy(connectorMessageId = "4", localEchoStatus = ConnectorLocalEchoStatus.PENDING),
+		)
+		val state = ConnectorConversationSearchState().withQuery(".pdf", messages)
+		assertEquals(listOf(file.stableId), state.matchIds)
+		assertEquals(0, state.withQuery("private", messages).matchCount)
+		assertEquals(0, state.withQuery("hidden", messages).matchCount)
+		assertNull(state.withMessages(listOf(deleted)).selectedId)
+	}
+
+	@Test
+	fun senderFilterNarrowsIdenticalMessagesAndSurvivesRefresh() {
+		val alice = item("1", "same text").copy(sender = "Alice Smith")
+		val bob = item("2", "same text").copy(sender = "Bob")
+		val other = item("3", "different").copy(sender = "Alice Smith")
+		val messages = listOf(
+			alice,
+			bob,
+			other,
+			item("4", "same text").copy(sender = "Alice Smith", isOutgoing = true),
+			item("5", "same text"),
+		)
+		val state = ConnectorConversationSearchState().withQuery("same", messages, "aLiCe")
+		assertEquals(listOf(alice.stableId), state.matchIds)
+		assertNull(state.withMessages(listOf(bob)).selectedId)
+
+		val senderOnly = state.withQuery("", messages, "Smith")
+		assertEquals(listOf(alice.stableId, other.stableId), senderOnly.matchIds)
+		assertEquals(other.stableId, senderOnly.next().withMessages(messages).selectedId)
+	}
 
 	@Test
 	fun matchesAreCaseInsensitiveAndExcludeNonTextOrUnconfirmedRows() {

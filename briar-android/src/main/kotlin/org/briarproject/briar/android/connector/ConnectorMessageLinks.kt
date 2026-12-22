@@ -39,7 +39,17 @@ internal object ConnectorMessageLinks {
 		Pattern.CASE_INSENSITIVE,
 	)
 
+	fun hasWebLink(text: CharSequence): Boolean = WEB_URL_PATTERN.matcher(text).find()
+
 	fun linkify(textView: TextView, onLinkClicked: ((String) -> Unit)? = null) {
+		linkify(textView, onLinkClicked, null)
+	}
+
+	fun linkify(
+		textView: TextView,
+		onLinkClicked: ((String) -> Unit)?,
+		onLinkLongClicked: ((String) -> Unit)?,
+	) {
 		val text = textView.text ?: return
 		val spannable = if (text is Spannable) text else SpannableString(text)
 		val hasLinks = Linkify.addLinks(
@@ -57,7 +67,12 @@ internal object ConnectorMessageLinks {
 				val flags = spannable.getSpanFlags(span)
 				val url = span.url
 				spannable.removeSpan(span)
-				spannable.setSpan(WebUrlSpan(url, onLinkClicked), start, end, flags)
+				spannable.setSpan(
+					WebUrlSpan(url, onLinkClicked, onLinkLongClicked),
+					start,
+					end,
+					flags,
+				)
 			}
 			if (text !is Spannable) {
 				textView.text = spannable
@@ -74,6 +89,7 @@ internal object ConnectorMessageLinks {
 	internal open class WebUrlSpan(
 		url: String,
 		private val onLinkClicked: ((String) -> Unit)? = null,
+		private val onLinkLongClicked: ((String) -> Unit)? = null,
 	) : URLSpan(url) {
 		override fun onClick(widget: View) {
 			if (onLinkClicked != null) {
@@ -81,6 +97,12 @@ internal object ConnectorMessageLinks {
 			} else {
 				showLinkDialog(widget, url)
 			}
+		}
+
+		open fun onLongClick(widget: View): Boolean {
+			val handler = onLinkLongClicked ?: return false
+			handler.invoke(url)
+			return true
 		}
 	}
 
@@ -167,12 +189,24 @@ internal object ConnectorMessageLinks {
 						longClickPerformed = false
 						Selection.setSelection(buffer, spanStart, spanEnd)
 						val runnable = Runnable {
-							if (!widget.isAttachedToWindow) {
+							if (!widget.isAttachedToWindow ||
+								pressedWidget !== widget ||
+								pressedSpan !== link
+							) {
 								cancelPress()
 								return@Runnable
 							}
+							val currentText = widget.text as? Spannable
+							if (currentText !== buffer || currentText.getSpanStart(link) == -1) {
+								cancelPress()
+								return@Runnable
+							}
+							pendingLongClick = null
 							longClickPerformed = true
 							Selection.removeSelection(buffer)
+							if ((link as? WebUrlSpan)?.onLongClick(widget) == true) {
+								return@Runnable
+							}
 							var current: ViewParent? = widget.parent
 							var handled = false
 							while (current != null) {

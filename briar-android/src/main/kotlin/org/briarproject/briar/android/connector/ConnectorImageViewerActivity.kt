@@ -6,21 +6,25 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.os.Bundle
+import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.github.chrisbanes.photoview.PhotoView
 import org.briarproject.bramble.api.lifecycle.IoExecutor
+import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.Executor
 import javax.inject.Inject
 
@@ -75,7 +79,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		}
 
 		/** Rotates/flips the bitmap to upright for the EXIF orientation; unknown values are unchanged. */
-		internal fun orient(bitmap: Bitmap, orientation: Int): Bitmap {
+		internal fun orient(bitmap: Bitmap, orientation: Int, recycle: Boolean = true): Bitmap {
 			val matrix = Matrix()
 			when (orientation) {
 				ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
@@ -102,21 +106,31 @@ class ConnectorImageViewerActivity : BriarActivity() {
 				matrix,
 				true,
 			)
-			if (result !== bitmap) bitmap.recycle()
+			if (recycle && result !== bitmap) bitmap.recycle()
 			return result
 		}
 
-		internal fun decodeImage(file: File, maxDimension: Int = MAX_IMAGE_DIMENSION): Bitmap? {
+		internal fun decodeImage(
+			file: File,
+			maxDimension: Int = MAX_IMAGE_DIMENSION,
+		): ImageState.Loaded? {
 			if (!file.isFile) return null
 			return try {
 				val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-				BitmapFactory.decodeFile(file.path, bounds)
+				file.inputStream().use { BitmapFactory.decodeStream(it, null, bounds) }
 				if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 				val options = BitmapFactory.Options().apply {
 					inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
 				}
 				val decoded = BitmapFactory.decodeFile(file.path, options) ?: return null
-				orient(decoded, readOrientation(file))
+				ImageState.Loaded(
+					orient(decoded, readOrientation(file)),
+					bounds.outWidth,
+					bounds.outHeight,
+					bounds.outMimeType,
+				)
+			} catch (e: IOException) {
+				null
 			} catch (e: OutOfMemoryError) {
 				null
 			} catch (e: RuntimeException) {
@@ -133,6 +147,20 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		component.inject(this)
 	}
 
+	private val viewer by lazy {
+		ViewModelProvider(this)[ConnectorImageViewerState::class.java]
+	}
+	private var loaded: ImageState.Loaded? = null
+
+	override fun onCreateOptionsMenu(menu: Menu): Boolean {
+		super.onCreateOptionsMenu(menu)
+		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
+			menu.addImageDetails(this, loaded)
+		}
+		return true
+	}
+
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
 		setContentView(R.layout.activity_connector_image_viewer)
@@ -141,11 +169,12 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		val photoView: PhotoView = findViewById(R.id.connectorImageView)
 		val progress: ProgressBar = findViewById(R.id.connectorImageProgress)
 		val error: TextView = findViewById(R.id.connectorImageError)
-		val viewer = ViewModelProvider(this)[ConnectorImageViewerState::class.java]
 		viewer.image.observe(this) { image ->
 			progress.visibility = if (image is ImageState.Loading) View.VISIBLE else View.GONE
 			error.visibility = if (image is ImageState.Failed) View.VISIBLE else View.GONE
-			photoView.setImageBitmap((image as? ImageState.Loaded)?.bitmap)
+			loaded = image as? ImageState.Loaded
+			photoView.showImage(loaded?.bitmap)
+			invalidateOptionsMenu()
 		}
 		val file = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
 		viewer.load(file, ioExecutor)
@@ -160,15 +189,54 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	}
 }
 
+/** Match the conversation viewer's zoom levels, relative to the upright image at fit. */
+internal fun PhotoView.showImage(bitmap: Bitmap?) {
+	setScaleLevels(1f, 2f, 4f)
+	// PhotoView resets its pan and zoom matrix when the drawable changes.
+	setImageBitmap(bitmap)
+}
+
+internal fun Menu.addImageRotate(image: ImageState.Loaded?, onRotate: () -> Unit) {
+	if (image == null) return
+	add(R.string.matrix_image_rotate).setOnMenuItemClickListener {
+		onRotate()
+		true
+	}
+}
+
+internal fun Menu.addImageDetails(context: Context, image: ImageState.Loaded?) {
+	if (image == null) return
+	add(R.string.matrix_image_details).setOnMenuItemClickListener {
+		val format = image.mimeType?.substringAfter('/', "")
+			?.takeIf { it.isNotBlank() }
+			?.uppercase(Locale.ROOT)
+			?: context.getString(R.string.matrix_image_unknown_format)
+		AlertDialog.Builder(context)
+			.setTitle(R.string.matrix_image_details)
+			.setMessage(context.getString(R.string.matrix_image_info, image.width, image.height, format))
+			.setPositiveButton(android.R.string.ok, null)
+			.show()
+		true
+	}
+}
+
 internal sealed class ImageState {
 	object Loading : ImageState()
 	object Failed : ImageState()
-	class Loaded(val bitmap: Bitmap) : ImageState()
+	data class Loaded(
+		val bitmap: Bitmap,
+		val width: Int,
+		val height: Int,
+		val mimeType: String?,
+		val quarterTurns: Int = 0,
+	) : ImageState()
 }
 
 /** Retains the decoded image across rotation so it is decoded at most once per viewer. */
 internal class ConnectorImageViewerState(
-	private val decode: (File) -> Bitmap? = { ConnectorImageViewerActivity.decodeImage(it) },
+	private val decode: (
+		File,
+	) -> ImageState.Loaded? = { ConnectorImageViewerActivity.decodeImage(it) },
 ) : ViewModel() {
 	val image = MutableLiveData<ImageState>()
 
@@ -183,16 +251,28 @@ internal class ConnectorImageViewerState(
 		image.value = ImageState.Loading
 		try {
 			executor.execute {
-				val bitmap = decode(file)
+				val loaded = decode(file)
 				if (cleared) {
-					bitmap?.recycle()
+					loaded?.bitmap?.recycle()
 					return@execute
 				}
-				image.postValue(bitmap?.let { ImageState.Loaded(it) } ?: ImageState.Failed)
+				image.postValue(loaded ?: ImageState.Failed)
 			}
 		} catch (e: RuntimeException) {
 			image.value = ImageState.Failed
 		}
+	}
+
+	fun rotateQuarterTurn() {
+		val current = image.value as? ImageState.Loaded ?: return
+		val rotated = runCatching {
+			ConnectorImageViewerActivity.orient(
+				current.bitmap,
+				ExifInterface.ORIENTATION_ROTATE_90,
+				false,
+			)
+		}.getOrNull() ?: return
+		image.value = current.copy(bitmap = rotated, quarterTurns = (current.quarterTurns + 1) % 4)
 	}
 
 	override fun onCleared() {

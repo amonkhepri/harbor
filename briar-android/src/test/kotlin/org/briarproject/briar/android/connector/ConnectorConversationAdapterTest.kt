@@ -2,9 +2,14 @@ package org.briarproject.briar.android.connector
 
 import android.app.Activity
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.DialogInterface
 import android.graphics.Typeface
 import android.os.Looper
 import android.text.Spannable
+import android.text.TextUtils
 import android.text.style.URLSpan
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -14,7 +19,10 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.ContextCompat
 import androidx.core.os.ConfigurationCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.recyclerview.widget.RecyclerView
 import java.time.Duration
@@ -43,6 +51,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
@@ -2101,5 +2110,477 @@ class ConnectorConversationAdapterTest {
 		assertTrue(view.performLongClick())
 		assertNotNull(holder.latestPopupMenu?.menu?.findItem(actionId))
 		assertFalse(view.findViewById<View>(R.id.connectorFileLayout).isLongClickable)
+	}
+
+	@Test
+	fun longMatrixBodyExpandsInPlaceStaysKeyedAcrossRecycleAndCopiesFullText() {
+		val context = RuntimeEnvironment.getApplication()
+		val parent = FrameLayout(context)
+		val copied = mutableListOf<ConnectorConversationMessageItem>()
+		val adapter = ConnectorConversationAdapter(onCopyClicked = { copied.add(it) })
+		val longFirstText = "a".repeat(ConnectorConversationAdapter.COLLAPSE_CHAR_THRESHOLD + 40)
+		val longSecondText = (1..ConnectorConversationAdapter.COLLAPSED_MAX_LINES + 2)
+			.joinToString("\n") { "line $it" }
+		val first = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!roomA:example.org",
+			"\$first",
+			1_000L,
+			false,
+			longFirstText,
+			ConnectorMessageType.TEXT,
+		)
+		val second = first.copy(
+			connectorMessageId = "\$second",
+			dateMillis = 2_000L,
+			text = longSecondText,
+		)
+		val sameEventOtherRoom = first.copy(connectorThreadId = "!roomB:example.org")
+		adapter.submitList(
+			listOf(
+				ConnectorConversationRow.Message(first),
+				ConnectorConversationRow.Message(second),
+				ConnectorConversationRow.Message(sameEventOtherRoom),
+			),
+		)
+
+		val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
+			as ConnectorConversationAdapter.MessageViewHolder
+		val textView = holder.itemView.findViewById<TextView>(R.id.connectorMessageText)
+		val toggle = holder.itemView.findViewById<TextView>(R.id.connectorMessageExpandToggle)
+
+		adapter.onBindViewHolder(holder, 0)
+		assertEquals(ConnectorConversationAdapter.COLLAPSED_MAX_LINES, textView.maxLines)
+		assertEquals(TextUtils.TruncateAt.END, textView.ellipsize)
+		assertEquals(View.VISIBLE, toggle.visibility)
+		assertEquals(context.getString(R.string.connector_message_show_more), toggle.text.toString())
+		assertTrue(holder.itemView.performLongClick())
+		assertEquals(longFirstText, copied.last().text)
+
+		assertTrue(toggle.performClick())
+		assertEquals(Int.MAX_VALUE, textView.maxLines)
+		assertNull(textView.ellipsize)
+		assertEquals(View.VISIBLE, toggle.visibility)
+		assertEquals(context.getString(R.string.connector_message_show_less), toggle.text.toString())
+
+		adapter.onViewRecycled(holder)
+		assertEquals(Int.MAX_VALUE, textView.maxLines)
+		assertNull(textView.ellipsize)
+		assertEquals(View.GONE, toggle.visibility)
+		assertFalse(toggle.isClickable)
+
+		adapter.onBindViewHolder(holder, 1)
+		assertEquals(ConnectorConversationAdapter.COLLAPSED_MAX_LINES, textView.maxLines)
+		assertEquals(TextUtils.TruncateAt.END, textView.ellipsize)
+		assertEquals(View.VISIBLE, toggle.visibility)
+		assertEquals(context.getString(R.string.connector_message_show_more), toggle.text.toString())
+		assertTrue(holder.itemView.performLongClick())
+		assertEquals(longSecondText, copied.last().text)
+
+		adapter.onBindViewHolder(holder, 2)
+		assertEquals(ConnectorConversationAdapter.COLLAPSED_MAX_LINES, textView.maxLines)
+		assertEquals(TextUtils.TruncateAt.END, textView.ellipsize)
+		assertEquals(context.getString(R.string.connector_message_show_more), toggle.text.toString())
+
+		adapter.onBindViewHolder(holder, 0)
+		assertEquals(Int.MAX_VALUE, textView.maxLines)
+		assertNull(textView.ellipsize)
+		assertEquals(context.getString(R.string.connector_message_show_less), toggle.text.toString())
+
+		assertTrue(toggle.performClick())
+		assertEquals(ConnectorConversationAdapter.COLLAPSED_MAX_LINES, textView.maxLines)
+		assertEquals(TextUtils.TruncateAt.END, textView.ellipsize)
+		assertEquals(context.getString(R.string.connector_message_show_more), toggle.text.toString())
+	}
+
+	@Test
+	fun shortNonMatrixAndNonTextBodiesStayUncollapsedWithoutToggle() {
+		val context = RuntimeEnvironment.getApplication()
+		val view = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val textView = view.findViewById<TextView>(R.id.connectorMessageText)
+		val toggle = view.findViewById<TextView>(R.id.connectorMessageExpandToggle)
+
+		val longBody = "b".repeat(ConnectorConversationAdapter.COLLAPSE_CHAR_THRESHOLD + 20)
+		val longMatrix = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$long",
+			1_000L,
+			false,
+			longBody,
+			ConnectorMessageType.TEXT,
+		)
+		val exactCharLimit = "x".repeat(ConnectorConversationAdapter.COLLAPSE_CHAR_THRESHOLD)
+		val exactLineLimit = (1..ConnectorConversationAdapter.COLLAPSED_MAX_LINES)
+			.joinToString("\n") { "line $it" }
+		val ineligible = listOf(
+			longMatrix.copy(connectorMessageId = "\$shortChars", text = exactCharLimit),
+			longMatrix.copy(connectorMessageId = "\$shortLines", text = exactLineLimit),
+			longMatrix.copy(connectorSource = ConnectorSources.TELEGRAM, connectorMessageId = "42"),
+			longMatrix.copy(connectorMessageId = "\$file", type = ConnectorMessageType.FILE),
+			longMatrix.copy(connectorMessageId = "\$photo", type = ConnectorMessageType.PHOTO),
+			longMatrix.copy(connectorMessageId = "\$deleted", type = ConnectorMessageType.DELETED),
+			longMatrix.copy(connectorMessageId = "   "),
+		)
+
+		for (item in ineligible) {
+			holder.bind(longMatrix)
+			assertEquals(View.VISIBLE, toggle.visibility)
+			holder.bind(item)
+			assertEquals(Int.MAX_VALUE, textView.maxLines)
+			assertNull(textView.ellipsize)
+			assertEquals(View.GONE, toggle.visibility)
+			assertFalse(toggle.isClickable)
+		}
+	}
+
+	@Test
+	fun longPressSecondLinkShowsLiteralTargetAndCopiesWithoutLaunchingBrowser() {
+		ShadowDialog.reset()
+		ShadowToast.reset()
+		ShadowLog.clear()
+		val activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		activity.setContentView(parent)
+		val firstUrl = "https://first.example/overview"
+		val secondUrl =
+			"https://second.example:8443/path/to/doc?ref=1&next=https%3A%2F%2Fother.test#details"
+		val adapter = ConnectorConversationAdapter(
+			onReplyClicked = { },
+			onCopyClicked = { },
+		)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$links",
+			1_000L,
+			false,
+			"Compare $firstUrl and $secondUrl",
+			ConnectorMessageType.TEXT,
+		)
+		adapter.submitList(listOf(ConnectorConversationRow.Message(item)))
+		val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
+			as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holder.itemView)
+		adapter.onBindViewHolder(holder, 0)
+
+		activity.window.decorView.measure(
+			View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+			View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
+		)
+		activity.window.decorView.layout(0, 0, 1000, 500)
+
+		val text = holder.itemView.findViewById<TextView>(R.id.connectorMessageText)
+		val secondStart = text.text.indexOf(secondUrl)
+		assertTrue(secondStart > 0)
+		val secondLine = text.layout.getLineForOffset(secondStart)
+		val x = text.left + text.totalPaddingLeft +
+			text.layout.getPrimaryHorizontal(secondStart) + 2f
+		val y = text.top + text.totalPaddingTop +
+			(text.layout.getLineTop(secondLine) + text.layout.getLineBottom(secondLine)) / 2f
+
+		fun longPressAt(baseTime: Long, targetX: Float, targetY: Float) {
+			val down = MotionEvent.obtain(baseTime, baseTime, MotionEvent.ACTION_DOWN, targetX, targetY, 0)
+			holder.itemView.dispatchTouchEvent(down)
+			down.recycle()
+			shadowOf(Looper.getMainLooper()).idleFor(
+				Duration.ofMillis(ViewConfiguration.getLongPressTimeout().toLong() + 100),
+			)
+			val up = MotionEvent.obtain(
+				baseTime,
+				baseTime + 700,
+				MotionEvent.ACTION_UP,
+				targetX,
+				targetY,
+				0,
+			)
+			holder.itemView.dispatchTouchEvent(up)
+			up.recycle()
+			shadowOf(Looper.getMainLooper()).idle()
+		}
+
+		longPressAt(100L, x, y)
+		activity.supportFragmentManager.executePendingTransactions()
+
+		val dialog = ShadowDialog.getLatestDialog() as? AlertDialog
+		assertNotNull("Expected URL inspection dialog", dialog)
+		assertTrue(dialog!!.isShowing)
+		val messageView = dialog.findViewById<TextView>(android.R.id.message)
+		assertNotNull(messageView)
+		assertEquals(secondUrl, messageView!!.text.toString())
+		assertEquals(Typeface.MONOSPACE, messageView.typeface)
+		assertTrue(messageView.isTextSelectable)
+		assertTrue(activity.supportFragmentManager.fragments.isEmpty())
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertNull(holder.latestPopupMenu)
+
+		val copyButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertEquals(
+			activity.getString(R.string.connector_link_inspect_copy),
+			copyButton.text.toString(),
+		)
+		copyButton.performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		assertEquals(secondUrl, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+		assertEquals(
+			activity.getString(R.string.connector_link_copied_toast),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertFalse(
+			ShadowLog.getLogs().any { it.msg.contains(secondUrl) || it.tag.contains(secondUrl) },
+		)
+
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "keep-me"))
+		ShadowToast.reset()
+		longPressAt(2_000L, x, y)
+		val secondDialog = ShadowDialog.getLatestDialog() as AlertDialog
+		assertTrue(secondDialog.isShowing)
+		secondDialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals("keep-me", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+		assertNull(shadowOf(activity).nextStartedActivity)
+
+		ShadowToast.reset()
+		ConnectorConversationAdapter.copyLinkToClipboard(activity, secondUrl, sdkInt = 33)
+		assertEquals(secondUrl, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+		assertNull(ShadowToast.getTextOfLatestToast())
+	}
+
+	@Test
+	fun longPressOutsideLinksOpensMessageActionsAndRebindCancelsPendingInspect() {
+		ShadowDialog.reset()
+		val activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		activity.setContentView(parent)
+		val firstUrl = "https://first.example/one"
+		val secondUrl = "https://second.example/two"
+		val thirdUrl = "https://third.example/three"
+		val adapter = ConnectorConversationAdapter(
+			onReplyClicked = { },
+			onCopyClicked = { },
+		)
+		val firstItem = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$first",
+			1_000L,
+			false,
+			"Compare $firstUrl and $secondUrl",
+			ConnectorMessageType.TEXT,
+		)
+		val nextItem = firstItem.copy(
+			connectorMessageId = "\$second",
+			dateMillis = 2_000L,
+			text = "Now see $thirdUrl",
+		)
+		adapter.submitList(
+			listOf(
+				ConnectorConversationRow.Message(firstItem),
+				ConnectorConversationRow.Message(nextItem),
+			),
+		)
+		val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
+			as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holder.itemView)
+		adapter.onBindViewHolder(holder, 0)
+
+		activity.window.decorView.measure(
+			View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+			View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
+		)
+		activity.window.decorView.layout(0, 0, 1000, 500)
+
+		val text = holder.itemView.findViewById<TextView>(R.id.connectorMessageText)
+		val plainX = text.left + text.totalPaddingLeft + 2f
+		val plainY = text.top + text.totalPaddingTop + 10f
+		val plainDown = MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, plainX, plainY, 0)
+		holder.itemView.dispatchTouchEvent(plainDown)
+		plainDown.recycle()
+		shadowOf(Looper.getMainLooper()).idleFor(
+			Duration.ofMillis(ViewConfiguration.getLongPressTimeout().toLong() + 100),
+		)
+		val plainUp = MotionEvent.obtain(10L, 700L, MotionEvent.ACTION_UP, plainX, plainY, 0)
+		holder.itemView.dispatchTouchEvent(plainUp)
+		plainUp.recycle()
+		shadowOf(Looper.getMainLooper()).idle()
+
+		assertNotNull("Expected row message action menu outside links", holder.latestPopupMenu)
+		assertNull(ShadowDialog.getLatestDialog())
+
+		val secondStart = text.text.indexOf(secondUrl)
+		val secondLine = text.layout.getLineForOffset(secondStart)
+		val linkX = text.left + text.totalPaddingLeft +
+			text.layout.getPrimaryHorizontal(secondStart) + 2f
+		val linkY = text.top + text.totalPaddingTop +
+			(text.layout.getLineTop(secondLine) + text.layout.getLineBottom(secondLine)) / 2f
+		val staleDown = MotionEvent.obtain(1_000L, 1_000L, MotionEvent.ACTION_DOWN, linkX, linkY, 0)
+		holder.itemView.dispatchTouchEvent(staleDown)
+		staleDown.recycle()
+
+		adapter.onBindViewHolder(holder, 1)
+		shadowOf(Looper.getMainLooper()).idleFor(
+			Duration.ofMillis(ViewConfiguration.getLongPressTimeout().toLong() + 100),
+		)
+		assertNull("Rebind must cancel stale pending link inspection", ShadowDialog.getLatestDialog())
+	}
+
+	@Test
+	fun ownedAndRemoteReactionChipsOfEqualCountStayDistinctAfterRecycling() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		activity.setContentView(parent)
+		val adapter = ConnectorConversationAdapter()
+		val accentColor = ContextCompat.getColor(activity, R.color.briar_accent)
+		val ownState = activity.getString(R.string.connector_reaction_own_state)
+
+		val firstItem = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$first",
+			1_000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+			reactions = listOf(
+				ConnectorReactionSummary(
+					"👍",
+					2,
+					isOwn = true,
+					senderIds = listOf("@me:example.org", "@bob:example.org"),
+				),
+				ConnectorReactionSummary(
+					"❤️",
+					2,
+					isOwn = false,
+					senderIds = listOf("@alice:example.org", "@bob:example.org"),
+				),
+			),
+		)
+		val reversedItem = firstItem.copy(
+			connectorMessageId = "\$second",
+			dateMillis = 2_000L,
+			reactions = listOf(
+				ConnectorReactionSummary(
+					"👍",
+					2,
+					isOwn = false,
+					senderIds = listOf("@alice:example.org", "@bob:example.org"),
+				),
+				ConnectorReactionSummary(
+					"❤️",
+					2,
+					isOwn = true,
+					senderIds = listOf("@me:example.org", "@bob:example.org"),
+				),
+			),
+		)
+		val ownWithoutSendersItem = firstItem.copy(
+			connectorMessageId = "\$third",
+			dateMillis = 3_000L,
+			reactions = listOf(
+				ConnectorReactionSummary("🎉", 1, isOwn = true),
+				ConnectorReactionSummary("🔥", 1, isOwn = false),
+			),
+		)
+
+		fun submitRowsAndAwait(rows: List<ConnectorConversationRow>) {
+			val committed = AtomicBoolean(false)
+			adapter.submitList(rows) { committed.set(true) }
+			val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+			while (!committed.get() && System.nanoTime() < deadline) {
+				shadowOf(Looper.getMainLooper()).idle()
+				if (!committed.get()) Thread.sleep(10)
+			}
+			assertTrue("submitList did not commit in time", committed.get())
+		}
+
+		submitRowsAndAwait(
+			listOf(
+				ConnectorConversationRow.Message(firstItem),
+				ConnectorConversationRow.Message(reversedItem),
+				ConnectorConversationRow.Message(ownWithoutSendersItem),
+			),
+		)
+
+		val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
+			as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holder.itemView)
+		val chips = holder.itemView.findViewById<ViewGroup>(R.id.connectorReactionChips)
+		val defaultTextColor =
+			holder.itemView.findViewById<TextView>(R.id.connectorMessageText).currentTextColor
+
+		fun assertOwnedChip(chip: TextView, expectedText: String) {
+			assertEquals(expectedText, chip.text.toString())
+			assertTrue(chip.isSelected)
+			assertEquals(ownState, ViewCompat.getStateDescription(chip)?.toString())
+			val node = AccessibilityNodeInfoCompat.wrap(chip.createAccessibilityNodeInfo())
+			assertTrue(node.isSelected)
+			assertEquals(ownState, node.stateDescription?.toString())
+			assertEquals(accentColor, chip.currentTextColor)
+			assertEquals(Typeface.BOLD, chip.typeface?.style)
+			assertNotNull(chip.background)
+		}
+
+		fun assertRemoteChip(chip: TextView, expectedText: String) {
+			assertEquals(expectedText, chip.text.toString())
+			assertFalse(chip.isSelected)
+			assertNull(ViewCompat.getStateDescription(chip))
+			val node = AccessibilityNodeInfoCompat.wrap(chip.createAccessibilityNodeInfo())
+			assertFalse(node.isSelected)
+			assertNull(node.stateDescription)
+			assertEquals(defaultTextColor, chip.currentTextColor)
+			assertTrue(chip.currentTextColor != accentColor)
+			assertEquals(Typeface.NORMAL, chip.typeface?.style ?: Typeface.NORMAL)
+			assertNotNull(chip.background)
+		}
+
+		adapter.onBindViewHolder(holder, 0)
+		assertEquals(View.VISIBLE, chips.visibility)
+		assertEquals(2, chips.childCount)
+		assertOwnedChip(chips.getChildAt(0) as TextView, "👍 2")
+		assertRemoteChip(chips.getChildAt(1) as TextView, "❤️ 2")
+
+		adapter.onViewRecycled(holder)
+		assertEquals(0, chips.childCount)
+		assertEquals(View.GONE, chips.visibility)
+
+		adapter.onBindViewHolder(holder, 1)
+		assertEquals(View.VISIBLE, chips.visibility)
+		assertEquals(2, chips.childCount)
+		assertRemoteChip(chips.getChildAt(0) as TextView, "👍 2")
+		assertOwnedChip(chips.getChildAt(1) as TextView, "❤️ 2")
+
+		adapter.onViewRecycled(holder)
+		adapter.onBindViewHolder(holder, 2)
+		assertEquals(View.VISIBLE, chips.visibility)
+		assertEquals(2, chips.childCount)
+		val ownWithoutSendersChip = chips.getChildAt(0) as TextView
+		val remoteWithoutSendersChip = chips.getChildAt(1) as TextView
+		assertOwnedChip(ownWithoutSendersChip, "🎉 1")
+		assertFalse(ownWithoutSendersChip.isLongClickable)
+		assertRemoteChip(remoteWithoutSendersChip, "🔥 1")
+		assertFalse(remoteWithoutSendersChip.isLongClickable)
+
+		val changedRanges = mutableListOf<Pair<Int, Int>>()
+		adapter.registerAdapterDataObserver(
+			object : RecyclerView.AdapterDataObserver() {
+				override fun onItemRangeChanged(positionStart: Int, itemCount: Int) {
+					changedRanges.add(positionStart to itemCount)
+				}
+			},
+		)
+		val toggledItem = firstItem.copy(
+			reactions = firstItem.reactions.mapIndexed { index, summary ->
+				if (index == 0) summary.copy(isOwn = false) else summary
+			},
+		)
+		submitRowsAndAwait(listOf(ConnectorConversationRow.Message(firstItem)))
+		changedRanges.clear()
+		submitRowsAndAwait(listOf(ConnectorConversationRow.Message(toggledItem)))
+		assertEquals(listOf(0 to 1), changedRanges)
 	}
 }

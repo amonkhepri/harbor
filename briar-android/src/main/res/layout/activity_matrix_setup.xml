@@ -18,6 +18,12 @@
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
 			android:visibility="gone" />
+		<Button
+			android:id="@+id/matrixCopyId"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_copy_id"
+			android:visibility="gone" />
 		<TextView
 			android:id="@+id/matrixConnectedHomeserver"
 			android:layout_width="match_parent"
@@ -30,6 +36,11 @@
 			android:hint="@string/matrix_homeserver"
 			android:inputType="textUri"
 			android:singleLine="true" />
+		<TextView
+			android:id="@+id/matrixSignInHomeserver"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:visibility="gone" />
 		<EditText
 			android:id="@+id/matrixUsername"
 			android:layout_width="match_parent"

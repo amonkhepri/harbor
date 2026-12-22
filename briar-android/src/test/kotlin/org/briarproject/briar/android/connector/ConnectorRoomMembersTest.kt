@@ -85,7 +85,7 @@ class ConnectorRoomMembersTest {
 		assertTrue(dialog.isShowing)
 		assertEquals(
 			activity.getString(R.string.connector_room_members_loading),
-			messageText(dialog),
+			memberText(dialog),
 		)
 		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_POSITIVE).visibility)
 
@@ -99,7 +99,7 @@ class ConnectorRoomMembersTest {
 				"",
 				"Showing first 3 members",
 			).joinToString("\n"),
-			messageText(dialog),
+			memberText(dialog),
 		)
 		assertEquals(ConnectorConversationActivity.ROOM_MEMBERS_PAGE_SIZE, connector.lastLimit)
 		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_POSITIVE).visibility)
@@ -119,14 +119,14 @@ class ConnectorRoomMembersTest {
 		activity.showRoomMembers()
 		shadowOf(activity.mainLooper).idle()
 		val dialog = activity.activeMembersDialog!!
-		assertEquals(activity.getString(R.string.connector_room_members_failed), messageText(dialog))
+		assertEquals(activity.getString(R.string.connector_room_members_failed), memberText(dialog))
 		val retry = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
 		assertEquals(View.VISIBLE, retry.visibility)
 		assertTrue(retry.isEnabled)
 
 		retry.performClick()
 		shadowOf(activity.mainLooper).idle()
-		assertEquals("Alice", messageText(dialog))
+		assertEquals("Alice", memberText(dialog))
 		assertEquals(View.GONE, retry.visibility)
 	}
 
@@ -150,7 +150,7 @@ class ConnectorRoomMembersTest {
 		val retry = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
 		assertTrue(dialog.isShowing)
 		assertEquals(0, connector.loadCalls)
-		assertEquals(activity.getString(R.string.connector_room_members_failed), messageText(dialog))
+		assertEquals(activity.getString(R.string.connector_room_members_failed), memberText(dialog))
 		assertEquals(View.VISIBLE, retry.visibility)
 		assertTrue(retry.isEnabled)
 
@@ -158,7 +158,7 @@ class ConnectorRoomMembersTest {
 		retry.performClick()
 		shadowOf(activity.mainLooper).idle()
 		assertEquals(1, connector.loadCalls)
-		assertEquals("Alice", messageText(dialog))
+		assertEquals("Alice", memberText(dialog))
 		assertEquals(View.GONE, retry.visibility)
 	}
 
@@ -181,7 +181,7 @@ class ConnectorRoomMembersTest {
 			assertEquals(0, connector.loadCalls)
 			assertEquals(
 				activity.getString(R.string.connector_room_members_loading),
-				messageText(dialog),
+				memberText(dialog),
 			)
 			val retry = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
 			assertEquals(View.GONE, retry.visibility)
@@ -220,7 +220,7 @@ class ConnectorRoomMembersTest {
 		assertFalse(dialog2.isShowing)
 		assertEquals(
 			activity2.getString(R.string.connector_room_members_loading),
-			messageText(dialog2),
+			memberText(dialog2),
 		)
 	}
 
@@ -255,7 +255,7 @@ class ConnectorRoomMembersTest {
 		assertFalse(dialog2.isShowing)
 		assertEquals(
 			activity.getString(R.string.connector_room_members_loading),
-			messageText(dialog2),
+			memberText(dialog2),
 		)
 	}
 
@@ -364,6 +364,9 @@ class ConnectorRoomMembersTest {
 		if (connector != null) setField(activity, "connector", connector)
 		return activity
 	}
+
+	private fun memberText(dialog: androidx.appcompat.app.AlertDialog): String =
+		dialog.findViewById<TextView>(android.R.id.text1)!!.text.toString()
 
 	private fun messageText(dialog: androidx.appcompat.app.AlertDialog): String =
 		dialog.findViewById<TextView>(android.R.id.message)!!.text.toString()

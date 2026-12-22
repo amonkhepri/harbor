@@ -22,6 +22,26 @@
 			android:hint="@string/connector_conversation_find_hint"
 			android:inputType="text"
 			android:maxLines="1" />
+		<EditText
+			android:id="@+id/connectorConversationFindSender"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:hint="@string/connector_conversation_find_sender_hint"
+			android:inputType="textPersonName"
+			android:visibility="gone"
+			android:maxLines="1" />
+		<CheckBox
+			android:id="@+id/connectorConversationFindWholeWord"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:text="@string/connector_conversation_find_whole_word"
+			android:visibility="gone" />
+		<CheckBox
+			android:id="@+id/connectorConversationFindLinksOnly"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:text="@string/connector_conversation_find_links_only"
+			android:visibility="gone" />
 		<LinearLayout
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"

@@ -4,11 +4,43 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.DialogInterface
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ResolveInfo
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.TextView
 import androidx.appcompat.app.ActionBar
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.view.menu.MenuBuilder
+import androidx.appcompat.view.menu.MenuItemImpl
+import androidx.core.content.FileProvider
+import androidx.fragment.app.FragmentController
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.savedstate.SavedStateRegistryController
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.view.BriarRecyclerView
+import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorFileDownloader
+import org.briarproject.briar.api.connector.ConnectorMessage
+import org.briarproject.briar.api.connector.ConnectorMessageEditor
+import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorReplySender
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOINED
 import org.briarproject.briar.api.connector.ConnectorSources
+import org.briarproject.briar.api.connector.ConnectorTextSender
+import org.briarproject.briar.api.connector.ConnectorThread
+import org.briarproject.briar.api.connector.ReadOnlyConnector
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -19,12 +51,21 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
+import org.mockito.Mockito.withSettings
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
+import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
+import org.robolectric.util.ReflectionHelpers.getField
+import org.robolectric.util.ReflectionHelpers.setField
+import java.io.File
+import java.util.Calendar
+import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
@@ -32,7 +73,530 @@ class ConnectorConversationActivityTest {
 
 	@Before
 	fun setUp() {
+		resetFileProviderCache()
 		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+	}
+
+	@After
+	fun tearDown() {
+		resetFileProviderCache()
+	}
+
+	private fun resetFileProviderCache() {
+		runCatching {
+			val field = FileProvider::class.java.getDeclaredField("sCache")
+			field.isAccessible = true
+			(field.get(null) as? MutableMap<*, *>)?.clear()
+		}
+	}
+
+	private fun attachActivityForDialogs(): ConnectorConversationActivity {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		getField<SavedStateRegistryController>(activity, "mSavedStateRegistryController")
+			.performRestore(null)
+		val fragments = getField<FragmentController>(activity, "mFragments")
+		fragments.attachHost(null)
+		fragments.dispatchCreate()
+		fragments.dispatchActivityCreated()
+		fragments.dispatchStart()
+		fragments.dispatchResume()
+		return activity
+	}
+
+	@Test
+	fun editDialogShowsOriginalAndBlocksSubmissionUntilTextDiffers() {
+		val activity = attachActivityForDialogs()
+		val edits = mutableListOf<Triple<String, String, String>>()
+		val connector = mock(
+			ReadOnlyConnector::class.java,
+			withSettings().extraInterfaces(ConnectorMessageEditor::class.java),
+		)
+		val editor = connector as ConnectorMessageEditor
+		`when`(
+			editor.editTextMessage(
+				org.mockito.ArgumentMatchers.anyString(),
+				org.mockito.ArgumentMatchers.anyString(),
+				org.mockito.ArgumentMatchers.anyString(),
+			),
+		).thenAnswer { invocation ->
+			edits.add(
+				Triple(
+					invocation.getArgument(0),
+					invocation.getArgument(1),
+					invocation.getArgument(2),
+				),
+			)
+			true
+		}
+		setField(activity, "connector", connector)
+		val original = "Original Matrix message"
+		val message = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$edit1",
+			1000L,
+			true,
+			original,
+			ConnectorMessageType.TEXT,
+		)
+		setField(
+			activity,
+			"messageState",
+			ConnectorConversationMessageListState(messages = listOf(message)),
+		)
+		val pending = mutableListOf<Runnable>()
+		activity.ioExecutor = Executor { pending.add(it) }
+
+		val fragment = ConnectorEditMessageDialogFragment.newInstance(
+			message.connectorThreadId,
+			message.connectorMessageId,
+			message.text,
+		)
+		fragment.showNow(activity.supportFragmentManager, ConnectorEditMessageDialogFragment.TAG)
+		ShadowLooper.idleMainLooper()
+
+		val dialog = fragment.requireDialog() as AlertDialog
+		val originalView = dialog.findViewById<TextView>(android.R.id.text1)!!
+		val input = dialog.findViewById<EditText>(android.R.id.edit)!!
+		val save = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+
+		assertEquals(original, originalView.text.toString())
+		assertEquals(original, input.text.toString())
+		assertFalse(save.isEnabled)
+		save.performClick()
+		ShadowLooper.idleMainLooper()
+		assertTrue(dialog.isShowing)
+		assertTrue(pending.isEmpty())
+
+		input.setText("Proposed Matrix edit")
+		assertEquals(original, originalView.text.toString())
+		assertTrue(save.isEnabled)
+
+		input.setText("   ")
+		assertFalse(save.isEnabled)
+		save.performClick()
+		assertTrue(dialog.isShowing)
+		assertTrue(pending.isEmpty())
+
+		input.setText(original)
+		assertFalse(save.isEnabled)
+		save.performClick()
+		ShadowLooper.idleMainLooper()
+		assertTrue(dialog.isShowing)
+		assertTrue(pending.isEmpty())
+
+		// Direct confirmation also rejects unchanged text.
+		activity.confirmEditMessage(message.connectorThreadId, message.connectorMessageId, original)
+		activity.confirmEditMessage(
+			message.connectorThreadId,
+			message.connectorMessageId,
+			original,
+			original,
+		)
+		assertTrue(pending.isEmpty())
+
+		input.setText("Updated Matrix message")
+		assertTrue(save.isEnabled)
+		save.performClick()
+		save.performClick()
+		ShadowLooper.idleMainLooper()
+		assertFalse(dialog.isShowing)
+		assertEquals(1, pending.size)
+
+		activity.finish()
+		pending.single().run()
+		assertEquals(
+			listOf(Triple("!room:example.org", "\$edit1", "Updated Matrix message")),
+			edits,
+		)
+	}
+
+	@Test
+	fun editDialogRestoresModifiedDraftAndReEnablesSave() {
+		val first = attachActivityForDialogs()
+		val original = "Original Matrix text"
+		val initial = ConnectorEditMessageDialogFragment.newInstance(
+			"!room:example.org",
+			"\$edit2",
+			original,
+		)
+		initial.showNow(first.supportFragmentManager, ConnectorEditMessageDialogFragment.TAG)
+		ShadowLooper.idleMainLooper()
+		val firstDialog = initial.requireDialog() as AlertDialog
+		firstDialog.findViewById<EditText>(android.R.id.edit)!!.setText("Restored draft")
+		val savedDialogState = firstDialog.onSaveInstanceState()
+
+		val recreated = attachActivityForDialogs()
+		val restored = ConnectorEditMessageDialogFragment.newInstance(
+			"!room:example.org",
+			"\$edit2",
+			original,
+		)
+		restored.showNow(recreated.supportFragmentManager, ConnectorEditMessageDialogFragment.TAG)
+		val restoredDialog = restored.requireDialog() as AlertDialog
+		restoredDialog.onRestoreInstanceState(savedDialogState)
+		restored.onStart()
+		ShadowLooper.idleMainLooper()
+
+		assertEquals(
+			original,
+			restoredDialog.findViewById<TextView>(android.R.id.text1)!!.text.toString(),
+		)
+		assertEquals(
+			"Restored draft",
+			restoredDialog.findViewById<EditText>(android.R.id.edit)!!.text.toString(),
+		)
+		assertTrue(restoredDialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled)
+	}
+
+	@Test
+	fun loadedDayPickerUsesLocalMidnightAndCurrentMessagePositions() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		fun midnight(day: Int) = Calendar.getInstance().apply {
+			clear()
+			set(2025, Calendar.MARCH, day)
+		}.timeInMillis
+		fun message(id: String, time: Long) = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			id,
+			time,
+			false,
+			"text",
+			ConnectorMessageType.TEXT,
+		)
+		val first = message("first", midnight(10))
+		val messages = listOf(
+			message("before", midnight(10) - 1),
+			first,
+			message("second", midnight(10) + 1),
+			message("last", midnight(12)),
+		)
+		var rows = listOf(message("unknown", 0)).toTimelineRows()
+		val jumps = mutableListOf<Int>()
+		fun picker() = loadedDayPicker(activity, { rows }) { jumps.add(it) }
+		assertNull(picker())
+		rows = messages.toTimelineRows()
+		val dialog = picker()!!
+		assertEquals(midnight(9), dialog.datePicker.minDate)
+		assertEquals(midnight(12), dialog.datePicker.maxDate)
+		rows = (listOf(message("older", midnight(8))) + messages)
+			.toTimelineRows(unreadAnchorId = first.stableId)
+		dialog.show()
+		dialog.updateDate(2025, Calendar.MARCH, 10)
+		dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+		ShadowLooper.idleMainLooper()
+		assertEquals(ConnectorConversationRow.Message(first), rows[jumps.single()])
+
+		val gap = picker()!!
+		gap.show()
+		gap.updateDate(2025, Calendar.MARCH, 11)
+		gap.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+		ShadowLooper.idleMainLooper()
+		assertEquals(1, jumps.size)
+		assertEquals(
+			activity.getString(R.string.connector_no_loaded_messages_on_day),
+			ShadowToast.getTextOfLatestToast(),
+		)
+	}
+
+	@Test
+	fun forwardPreviewCanBeCancelledAndRepeatedConfirmationSendsOriginalOnce() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		activity.ioExecutor = Executor { it.run() }
+		val sent = mutableListOf<Pair<String, String>>()
+		val sender = object : ConnectorTextSender {
+			override fun sendText(threadId: String, text: String): Boolean {
+				sent.add(threadId to text)
+				return true
+			}
+		}
+		val target = ConnectorThread(
+			ConnectorSources.MATRIX,
+			"!selected:example.org",
+			"Team",
+			1000,
+			"latest",
+			false,
+			ConnectorMessageType.TEXT,
+		)
+		val prefix = "<b>" + "x".repeat(156) + "🌊"
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!source:example.org",
+			"$1",
+			1000L,
+			false,
+			prefix + "hidden tail",
+			ConnectorMessageType.TEXT,
+		)
+
+		activity.showForwardConfirm(item, sender, target)
+		val dialog = activity.getActiveForwardDialog()!!
+		val message = dialog.findViewById<TextView>(android.R.id.message)!!.text.toString()
+		assertTrue(message.contains(target.threadId))
+		assertTrue(message.endsWith("$prefix…"))
+		assertTrue(sent.isEmpty())
+		dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		ShadowLooper.idleMainLooper()
+		assertTrue(sent.isEmpty())
+
+		activity.showForwardConfirm(item, sender, target)
+		val confirm = activity.getActiveForwardDialog()!!.getButton(DialogInterface.BUTTON_POSITIVE)
+		confirm.performClick()
+		confirm.performClick()
+		ShadowLooper.idleMainLooper()
+		assertEquals(listOf(target.threadId to item.text), sent)
+	}
+
+	@Test
+	fun fullRosterScrollsBelowFilterWhenHeightIsLimited() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		val content = ConnectorConversationActivity.MemberListView(RuntimeEnvironment.getApplication())
+		val page = MemberPage(
+			List(50) { Member("@member$it:example.org", null, JOINED) },
+			hasMore = true,
+		)
+		activity.bindMemberFilter(content.filter, page) { content.results.text = it }
+		val density = content.resources.displayMetrics.density
+		content.measure(
+			View.MeasureSpec.makeMeasureSpec((320 * density).toInt(), View.MeasureSpec.EXACTLY),
+			View.MeasureSpec.makeMeasureSpec((160 * density).toInt(), View.MeasureSpec.AT_MOST),
+		)
+		content.layout(0, 0, content.measuredWidth, content.measuredHeight)
+		assertTrue(content.filter.height > 0)
+		assertTrue(content.filter.bottom <= content.scroll.top)
+		assertTrue(content.scroll.height > 0)
+		assertTrue(content.scroll.bottom <= content.height)
+		assertTrue(content.scroll.canScrollVertically(1))
+	}
+
+	@Test
+	fun filtersLoadedMembersByNameAndFullIdAndClearsEmptyResult() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		val input = EditText(RuntimeEnvironment.getApplication())
+		val page = MemberPage(
+			listOf(
+				Member("@a:one.example", "Alex", JOINED),
+				Member("@b:two.example", "Alex", JOINED),
+				Member("@bob:one.example", null, JOINED),
+			),
+			hasMore = true,
+		)
+		var result = ""
+		activity.bindMemberFilter(input, page) { result = it }
+		val original = result
+		assertTrue(original.contains("Alex (@a:one.example)"))
+		assertTrue(original.contains("Alex (@b:two.example)"))
+
+		input.setText(" aLeX ")
+		assertEquals(
+			"Loaded members only\nAlex (@a:one.example)\nAlex (@b:two.example)",
+			result,
+		)
+		input.setText("@b:two.example")
+		assertEquals("Loaded members only\nAlex (@b:two.example)", result)
+		input.setText("nobody")
+		assertEquals("No matching loaded members.", result)
+		input.text.clear()
+		assertEquals(original, result)
+	}
+
+	@Test
+	fun clearingHiddenFindInputsDoesNotTriggerIntermediateSearch() {
+		val context = RuntimeEnvironment.getApplication()
+		val bar = View(context)
+		val query = EditText(context)
+		val sender = EditText(context)
+		val wholeWord = CheckBox(context)
+		val linksOnly = CheckBox(context)
+		var searches = 0
+		ConnectorConversationActivity.bindFindInputs(
+			bar,
+			query,
+			sender,
+			wholeWord,
+			linksOnly,
+		) { searches++ }
+		query.setText("hello")
+		sender.setText("Alice")
+		wholeWord.isChecked = true
+		linksOnly.isChecked = true
+		assertEquals(4, searches)
+
+		bar.visibility = View.GONE
+		query.setText("")
+		sender.setText("")
+		wholeWord.isChecked = false
+		linksOnly.isChecked = false
+		assertEquals(4, searches)
+
+		bar.visibility = View.VISIBLE
+		sender.setText("Bob")
+		wholeWord.isChecked = true
+		linksOnly.isChecked = true
+		assertEquals(7, searches)
+	}
+
+	@Test
+	fun findLinksOnlyFiltersLoadedMatrixMessagesAndResetsOnClose() {
+		val currentMessages = listOf(
+			matrixMessage("\$plain", 1_700_000_010, "Release notes on example.org"),
+			matrixMessage("\$link", 1_700_000_020, "Release notes (https://example.org/v1)!"),
+			matrixMessage(
+				"\$deleted",
+				1_700_000_030,
+				"Release notes https://example.org/old",
+				type = ConnectorMessageType.DELETED,
+			),
+		)
+		val matrixConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(currentMessages)
+		}
+		val activity = attachActivityForDownloads(matrixConnector, emptyList())
+		val findBar = getField<View>(activity, "findBar")
+		val findQuery = getField<EditText>(activity, "findQuery")
+		val findCount = getField<TextView>(activity, "findCount")
+		val findPrevious = getField<ImageButton>(activity, "findPrevious")
+		val findNext = getField<ImageButton>(activity, "findNext")
+		val findSender = EditText(activity)
+		val findWholeWord = CheckBox(activity)
+		val findLinksOnly = CheckBox(activity)
+		setField(activity, "findSender", findSender)
+		setField(activity, "findWholeWord", findWholeWord)
+		setField(activity, "findLinksOnly", findLinksOnly)
+		val onFindChanged = ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onFindQueryChanged")
+			.apply { isAccessible = true }
+		ConnectorConversationActivity.bindFindInputs(
+			findBar,
+			findQuery,
+			findSender,
+			findWholeWord,
+			findLinksOnly,
+		) { onFindChanged.invoke(activity) }
+
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == currentMessages.size
+		}
+		assertEquals(View.VISIBLE, findLinksOnly.visibility)
+
+		findBar.visibility = View.VISIBLE
+		findQuery.setText("Release")
+		assertEquals(
+			activity.getString(R.string.connector_conversation_find_count, 1, 2),
+			findCount.text.toString(),
+		)
+
+		findLinksOnly.isChecked = true
+		assertEquals(
+			activity.getString(R.string.connector_conversation_find_count, 1, 1),
+			findCount.text.toString(),
+		)
+		assertTrue(findPrevious.isEnabled)
+		assertTrue(findNext.isEnabled)
+		val searchState = getField<ConnectorConversationSearchState>(activity, "searchState")
+		assertEquals(listOf("matrix:!room:example.org:\$link"), searchState.matchIds)
+
+		findQuery.setText("")
+		assertEquals(
+			activity.getString(R.string.connector_conversation_find_count, 1, 1),
+			findCount.text.toString(),
+		)
+
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("closeFind")
+			.apply { isAccessible = true }
+			.invoke(activity)
+		assertFalse(findLinksOnly.isChecked)
+		assertEquals(View.GONE, findBar.visibility)
+		assertEquals("", findCount.text.toString())
+		assertFalse(findPrevious.isEnabled)
+		assertFalse(findNext.isEnabled)
+
+		val telegramConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.TELEGRAM
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+		}
+		setField(activity, "connector", telegramConnector)
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("updateFindUi")
+			.apply { isAccessible = true }
+			.invoke(activity)
+		assertEquals(View.GONE, findLinksOnly.visibility)
+	}
+
+	@Test
+	fun roomHeaderShowsFullPlainTopicAndClearsDetailsBetweenRooms() {
+		val activity = attachActivityForDialogs()
+		activity.supportActionBar
+		val header = activity.findViewById<View>(androidx.appcompat.R.id.action_bar)
+		val topic = "Room guidelines\n".repeat(40) + "<b>Final line</b>"
+		val alias = "#first:example.org"
+		activity.bindRoomDetails(topic, alias)
+		assertTrue(header.performClick())
+		val dialog = getField<AlertDialog>(activity, "roomDetailsDialog")
+		val text = dialog.findViewById<TextView>(android.R.id.message)!!
+		assertEquals("Canonical alias: $alias\n\n$topic", text.text.toString())
+		assertTrue(text.maxLines == -1 || text.maxLines == Int.MAX_VALUE)
+
+		activity.bindRoomDetails(null, null)
+		assertFalse(dialog.isShowing)
+		assertFalse(header.performClick())
+		activity.bindRoomDetails("Second room", null)
+		assertTrue(header.performClick())
+		val second = getField<AlertDialog>(activity, "roomDetailsDialog")
+		assertEquals("Second room", second.findViewById<TextView>(android.R.id.message)!!.text)
+		activity.bindRoomDetails(null, "#second:example.org")
+		assertEquals(
+			"Canonical alias: #second:example.org",
+			second.findViewById<TextView>(android.R.id.message)!!.text,
+		)
+		second.dismiss()
+	}
+
+	@Test
+	fun roomDetailsNormalizeAliasWithoutTruncatingIt() {
+		val activity = attachActivityForDialogs()
+		activity.supportActionBar
+		val header = activity.findViewById<View>(androidx.appcompat.R.id.action_bar)
+		activity.bindRoomDetails(null, "\u200b\u0000\ud800\n")
+		assertFalse(header.isClickable)
+
+		val name = "a".repeat(130)
+		activity.bindRoomDetails(null, "#$name\u202e\u0000\ud800\n\t room:example.org")
+		assertTrue(header.performClick())
+		val dialog = getField<AlertDialog>(activity, "roomDetailsDialog")
+		assertEquals(
+			"Canonical alias: #$name room:example.org",
+			dialog.findViewById<TextView>(android.R.id.message)!!.text,
+		)
+		dialog.dismiss()
+	}
+
+	@Test
+	fun finishingActivityIgnoresRoomHeaderClick() {
+		val activity = attachActivityForDialogs()
+		activity.supportActionBar
+		val header = activity.findViewById<View>(androidx.appcompat.R.id.action_bar)
+		activity.bindRoomDetails("Room topic", null)
+		activity.finish()
+		assertTrue(header.performClick())
+		assertNull(getField<AlertDialog?>(activity, "roomDetailsDialog"))
 	}
 
 	@Test
@@ -174,13 +738,1017 @@ class ConnectorConversationActivityTest {
 	fun validPlainZipIsNotExecutableButApkLikeZipIs() {
 		assertFalse(
 			ConnectorConversationActivity.isExecutable(
-				zipFile(".zip", "a.txt"), "application/zip", "zip"
-			)
+				zipFile(".zip", "a.txt"),
+				"application/zip",
+				"zip",
+			),
 		)
 		assertTrue(
 			ConnectorConversationActivity.isExecutable(
-				zipFile(".zip", "classes.dex"), "application/zip", "zip"
-			)
+				zipFile(".zip", "classes.dex"),
+				"application/zip",
+				"zip",
+			),
 		)
+	}
+
+	private fun attachActivityForDownloads(
+		downloader: ReadOnlyConnector,
+		messages: List<ConnectorConversationMessageItem>,
+	): ConnectorConversationActivity {
+		val activity = attachActivityForDialogs()
+		val list = BriarRecyclerView(activity)
+		val layoutManager = LinearLayoutManager(activity).apply { stackFromEnd = true }
+		list.setLayoutManager(layoutManager)
+		list.setAdapter(getField<ConnectorConversationAdapter>(activity, "adapter"))
+		setField(activity, "list", list)
+		setField(activity, "layoutManager", layoutManager)
+		setField(activity, "composeBar", FrameLayout(activity))
+		setField(activity, "composeText", ConnectorComposeText(activity))
+		setField(activity, "sendButton", Button(activity))
+		setField(activity, "attachButton", ImageButton(activity))
+		setField(activity, "fileButton", ImageButton(activity))
+		setField(activity, "findBar", FrameLayout(activity))
+		setField(activity, "findQuery", EditText(activity))
+		setField(activity, "findCount", TextView(activity))
+		setField(activity, "findPrevious", ImageButton(activity))
+		setField(activity, "findNext", ImageButton(activity))
+		setField(activity, "connector", downloader)
+		setField(activity, "sourceName", ConnectorSources.MATRIX.displayName)
+		setField(activity, "threadId", "!room:example.org")
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = messages))
+		activity.ioExecutor = Executor { it.run() }
+		return activity
+	}
+
+	private fun fakeMatrixDownloader(fetched: MutableList<String>): ReadOnlyConnector =
+		object : ReadOnlyConnector, ConnectorFileDownloader {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+
+			override fun downloadFile(
+				threadId: String,
+				messageId: String,
+				attachment: ConnectorAttachmentMetadata,
+				destinationDir: File,
+				isCancelled: () -> Boolean,
+			): ConnectorFileDownloader.DownloadResult {
+				fetched.add(messageId)
+				val size = attachment.size
+				if (size == null || size <= 0L || size > ConnectorFileDownloader.MAX_FILE_BYTES) {
+					return ConnectorFileDownloader.DownloadResult.Failure(
+						ConnectorFileDownloader.FailureCause.OVERSIZE,
+					)
+				}
+				destinationDir.mkdirs()
+				val file = File(destinationDir, "downloaded.bin").apply { writeText("ok") }
+				return ConnectorFileDownloader.DownloadResult.Success(file)
+			}
+		}
+
+	private fun matrixFileItem(
+		id: String,
+		fileName: String?,
+		size: Long?,
+		type: ConnectorMessageType = ConnectorMessageType.FILE,
+	) = ConnectorConversationMessageItem(
+		connectorSource = ConnectorSources.MATRIX,
+		connectorThreadId = "!room:example.org",
+		connectorMessageId = id,
+		dateMillis = 1000L,
+		isOutgoing = false,
+		text = fileName ?: "",
+		type = type,
+		attachment = ConnectorAttachmentMetadata(
+			fileName = fileName,
+			mimeType = "application/octet-stream",
+			size = size,
+			uri = "mxc://example.org/$id",
+		),
+	)
+
+	@Test
+	fun smallAndExactTenMiBMatrixFilesStartDownloadDirectlyWithoutNotice() {
+		val fetched = mutableListOf<String>()
+		val small = matrixFileItem("\$small", "notes.txt", 512L)
+		val boundary = matrixFileItem(
+			"\$boundary",
+			"ten.bin",
+			ConnectorFileDownloader.MAX_FILE_BYTES,
+		)
+		val activity = attachActivityForDownloads(
+			fakeMatrixDownloader(fetched),
+			listOf(small, boundary),
+		)
+
+		activity.onFileClicked(small)
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.activeDownloadNoticeDialog)
+		assertEquals(listOf("\$small"), fetched)
+
+		activity.onFileClicked(boundary)
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.activeDownloadNoticeDialog)
+		assertEquals(listOf("\$small", "\$boundary"), fetched)
+		val states = getField<ConnectorConversationMessageListState>(activity, "messageState")
+			.messages.map { it.downloadState }
+		assertEquals(
+			listOf(ConnectorDownloadState.DOWNLOADED, ConnectorDownloadState.DOWNLOADED),
+			states,
+		)
+		activity.clearOwnedDownloads()
+	}
+
+	@Test
+	fun unknownAndNonPositiveSizeMatrixFilesShowNoticeWithoutDownloadOrFetch() {
+		val fetched = mutableListOf<String>()
+		val unknown = matrixFileItem("\$unknown", "../secret/\u202ereport\n.pdf", null)
+		val zeroSized = matrixFileItem("\$zero", "   ", 0L)
+		val negativeSized = matrixFileItem("\$neg", null, -5L, type = ConnectorMessageType.PHOTO)
+		val activity = attachActivityForDownloads(
+			fakeMatrixDownloader(fetched),
+			listOf(unknown, zeroSized, negativeSized),
+		)
+
+		activity.onFileClicked(unknown)
+		ShadowLooper.idleMainLooper()
+		val dialog = activity.activeDownloadNoticeDialog!!
+		assertTrue(dialog.isShowing)
+		assertEquals(
+			activity.getString(R.string.connector_download_blocked_title),
+			dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle)!!.text.toString(),
+		)
+		assertEquals(
+			activity.getString(
+				R.string.connector_download_blocked_unknown_size_message,
+				"report.pdf",
+			),
+			dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		val okButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertEquals(activity.getString(android.R.string.ok), okButton.text.toString())
+		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_NEGATIVE).visibility)
+		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_NEUTRAL).visibility)
+		assertTrue(fetched.isEmpty())
+
+		okButton.performClick()
+		ShadowLooper.idleMainLooper()
+		assertFalse(dialog.isShowing)
+		assertNull(activity.activeDownloadNoticeDialog)
+		assertTrue(fetched.isEmpty())
+		val state = getField<ConnectorConversationMessageListState>(activity, "messageState")
+			.messages.first()
+		assertNull(state.downloadState)
+
+		activity.onFileClicked(zeroSized)
+		ShadowLooper.idleMainLooper()
+		val zeroDialog = activity.activeDownloadNoticeDialog!!
+		assertEquals(
+			activity.getString(
+				R.string.connector_download_blocked_unknown_size_message,
+				activity.getString(R.string.connector_message_file),
+			),
+			zeroDialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		zeroDialog.cancel()
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.activeDownloadNoticeDialog)
+		assertTrue(fetched.isEmpty())
+
+		activity.onFileClicked(negativeSized)
+		ShadowLooper.idleMainLooper()
+		val negDialog = activity.activeDownloadNoticeDialog!!
+		assertEquals(
+			activity.getString(
+				R.string.connector_download_blocked_unknown_size_message,
+				activity.getString(R.string.connector_message_photo),
+			),
+			negDialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		negDialog.dismiss()
+		ShadowLooper.idleMainLooper()
+		assertTrue(fetched.isEmpty())
+	}
+
+	@Test
+	fun largeMatrixFileAboveTenMiBShowsSizeNoticeWithoutDownloadOrFetch() {
+		val fetched = mutableListOf<String>()
+		val largeSize = ConnectorFileDownloader.MAX_FILE_BYTES + 1L
+		val large = matrixFileItem("\$large", "archive.zip", largeSize)
+		val activity = attachActivityForDownloads(fakeMatrixDownloader(fetched), listOf(large))
+
+		activity.onFileClicked(large)
+		ShadowLooper.idleMainLooper()
+		val dialog = activity.activeDownloadNoticeDialog!!
+		assertTrue(dialog.isShowing)
+		assertEquals(
+			activity.getString(R.string.connector_download_blocked_title),
+			dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle)!!.text.toString(),
+		)
+		val expectedSize = ConnectorFileMetadataFormatter.formatFileSize(activity, largeSize)!!
+		assertEquals(
+			activity.getString(
+				R.string.connector_download_blocked_large_message,
+				"archive.zip",
+				expectedSize,
+			),
+			dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		val okButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertEquals(activity.getString(android.R.string.ok), okButton.text.toString())
+		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_NEGATIVE).visibility)
+		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_NEUTRAL).visibility)
+		assertTrue(fetched.isEmpty())
+
+		okButton.performClick()
+		ShadowLooper.idleMainLooper()
+		assertFalse(dialog.isShowing)
+		assertNull(activity.activeDownloadNoticeDialog)
+		assertTrue(fetched.isEmpty())
+		val state = getField<ConnectorConversationMessageListState>(activity, "messageState")
+			.messages.single()
+		assertNull(state.downloadState)
+	}
+
+	@Test
+	fun downloadBlockedNoticeIgnoresFinishingActivity() {
+		val fetched = mutableListOf<String>()
+		val large = matrixFileItem(
+			"\$gone",
+			"video.mp4",
+			ConnectorFileDownloader.MAX_FILE_BYTES + 1024L,
+		)
+		val activity = attachActivityForDownloads(fakeMatrixDownloader(fetched), listOf(large))
+
+		activity.finish()
+		activity.onFileClicked(large)
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.activeDownloadNoticeDialog)
+		assertTrue(fetched.isEmpty())
+	}
+
+	private fun matrixMessage(
+		id: String,
+		seconds: Int,
+		text: String = "msg-$id",
+		isOutgoing: Boolean = false,
+		isHighlighted: Boolean = false,
+		type: ConnectorMessageType = ConnectorMessageType.TEXT,
+	) = ConnectorMessage(
+		source = ConnectorSources.MATRIX,
+		threadId = "!room:example.org",
+		messageId = id,
+		dateSeconds = seconds,
+		isOutgoing = isOutgoing,
+		text = text,
+		sourceMessageOrder = seconds.toLong(),
+		type = type,
+		isHighlighted = isHighlighted,
+	)
+
+	private fun awaitAdapterRows(
+		adapter: ConnectorConversationAdapter,
+		predicate: (List<ConnectorConversationRow>) -> Boolean,
+	) {
+		val deadline = System.currentTimeMillis() + 5_000L
+		while (!predicate(adapter.currentList) && System.currentTimeMillis() < deadline) {
+			ShadowLooper.idleMainLooper()
+			Thread.sleep(10)
+		}
+		ShadowLooper.idleMainLooper()
+		assertTrue("Adapter rows did not commit expected state", predicate(adapter.currentList))
+	}
+
+	@Test
+	fun jumpToMentionSkipsOrdinaryMessagesAndWrapsAcrossTwoMentionsAfterRefresh() {
+		val currentMessages = mutableListOf(
+			matrixMessage("\$ord1", 1_700_000_010, "ordinary 1"),
+			matrixMessage("\$m1", 1_700_000_020, "@me first mention", isHighlighted = true),
+			matrixMessage(
+				"\$out",
+				1_700_000_030,
+				"own highlighted",
+				isOutgoing = true,
+				isHighlighted = true,
+			),
+			matrixMessage(
+				"\$del",
+				1_700_000_040,
+				"deleted highlighted",
+				isHighlighted = true,
+				type = ConnectorMessageType.DELETED,
+			),
+			matrixMessage("\$ord2", 1_700_000_050, "ordinary 2"),
+			matrixMessage("\$m2", 1_700_000_060, "@me second mention", isHighlighted = true),
+			matrixMessage("\$ord3", 1_700_000_070, "ordinary 3"),
+		)
+		val connector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(currentMessages.toList())
+		}
+		val activity = attachActivityForDownloads(connector, emptyList())
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		val list = getField<BriarRecyclerView>(activity, "list")
+		val scrolledTo = mutableListOf<Int>()
+		val recordingLayoutManager = object : LinearLayoutManager(activity) {
+			override fun scrollToPosition(position: Int) {
+				scrolledTo.add(position)
+				super.scrollToPosition(position)
+			}
+		}.apply { stackFromEnd = true }
+		list.setLayoutManager(recordingLayoutManager)
+		setField(activity, "layoutManager", recordingLayoutManager)
+
+		val menu = MenuBuilder(activity)
+		activity.onCreateOptionsMenu(menu)
+		val mentionMenuItem = (0 until menu.size())
+			.map { menu.getItem(it) }
+			.single { it.title == activity.getString(R.string.connector_jump_to_mention) }
+			as MenuItemImpl
+
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(mentionMenuItem.isVisible)
+
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == currentMessages.size
+		}
+		activity.onPrepareOptionsMenu(menu)
+		assertTrue(mentionMenuItem.isVisible)
+
+		val initialRows = adapter.currentList
+		val initialFirstIndex = initialRows.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$m1"
+		}
+		assertTrue(initialFirstIndex > 0)
+
+		// First click jumps to first loaded mention with no wrap feedback.
+		scrolledTo.clear()
+		ShadowToast.reset()
+		assertTrue(mentionMenuItem.invoke())
+		assertEquals(listOf(initialFirstIndex), scrolledTo)
+		assertNull(ShadowToast.getLatestToast())
+
+		// Refresh inserts earlier and later ordinary messages, shifting both mention positions.
+		currentMessages.add(0, matrixMessage("\$older", 1_700_000_001, "older ordinary"))
+		currentMessages.add(matrixMessage("\$newer", 1_700_000_080, "newer ordinary"))
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == currentMessages.size
+		}
+		val refreshedRows = adapter.currentList
+		val shiftedFirstIndex = refreshedRows.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$m1"
+		}
+		val shiftedSecondIndex = refreshedRows.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$m2"
+		}
+		assertEquals(initialFirstIndex + 1, shiftedFirstIndex)
+		assertTrue(shiftedSecondIndex > shiftedFirstIndex + 1)
+
+		// Second click after refresh skips ordinary/outgoing/deleted rows to reach the second mention.
+		scrolledTo.clear()
+		ShadowToast.reset()
+		assertTrue(mentionMenuItem.invoke())
+		assertEquals(listOf(shiftedSecondIndex), scrolledTo)
+		assertNull(ShadowToast.getLatestToast())
+
+		// Third click wraps back to the first loaded mention at its shifted index with wrap feedback.
+		scrolledTo.clear()
+		ShadowToast.reset()
+		assertTrue(mentionMenuItem.invoke())
+		assertEquals(listOf(shiftedFirstIndex), scrolledTo)
+		assertEquals(
+			activity.getString(R.string.connector_jump_to_mention_wrapped),
+			ShadowToast.getTextOfLatestToast(),
+		)
+	}
+
+	@Test
+	fun jumpToMentionHandlesSingleMentionRedactionTelegramAndFinishing() {
+		val currentMessages = mutableListOf(
+			matrixMessage("\$ord", 1_700_000_010, "ordinary"),
+			matrixMessage("\$only", 1_700_000_020, "@me only mention", isHighlighted = true),
+		)
+		val matrixConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(currentMessages.toList())
+		}
+		val activity = attachActivityForDownloads(matrixConnector, emptyList())
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		val menu = MenuBuilder(activity)
+		activity.onCreateOptionsMenu(menu)
+		val mentionMenuItem = (0 until menu.size())
+			.map { menu.getItem(it) }
+			.single { it.title == activity.getString(R.string.connector_jump_to_mention) }
+
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == 2
+		}
+		activity.onPrepareOptionsMenu(menu)
+		assertTrue(mentionMenuItem.isVisible)
+
+		val onlyIndex = adapter.currentList.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$only"
+		}
+		val jumps = mutableListOf<Int>()
+
+		// Single mention: first jump does not wrap; second jump wraps with feedback.
+		ShadowToast.reset()
+		val first = activity.jumpToNextMention(scrollTo = { jumps.add(it) })!!
+		assertFalse(first.wrapped)
+		assertEquals(listOf(onlyIndex), jumps)
+		assertNull(ShadowToast.getLatestToast())
+
+		ShadowToast.reset()
+		val second = activity.jumpToNextMention(scrollTo = { jumps.add(it) })!!
+		assertTrue(second.wrapped)
+		assertEquals(listOf(onlyIndex, onlyIndex), jumps)
+		assertEquals(
+			activity.getString(R.string.connector_jump_to_mention_wrapped),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		// Non-Matrix room hides the action and ignores direct mention jumps.
+		val telegramConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.TELEGRAM
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+		}
+		setField(activity, "connector", telegramConnector)
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(mentionMenuItem.isVisible)
+		assertNull(activity.jumpToNextMention(scrollTo = { jumps.add(it) }))
+
+		// Redacting the only mention hides the menu item and shows empty feedback on direct call.
+		setField(activity, "connector", matrixConnector)
+		currentMessages[1] = currentMessages[1].copy(type = ConnectorMessageType.DELETED)
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$only" && it.item.type == ConnectorMessageType.DELETED }
+		}
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(mentionMenuItem.isVisible)
+		ShadowToast.reset()
+		assertNull(activity.jumpToNextMention(scrollTo = { jumps.add(it) }))
+		assertEquals(
+			activity.getString(R.string.connector_no_loaded_mentions),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		// Finishing activity ignores mention jump without toast or scroll.
+		currentMessages[1] = matrixMessage(
+			"\$restored",
+			1_700_000_030,
+			"@me again",
+			isHighlighted = true,
+		)
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$restored" }
+		}
+		ShadowToast.reset()
+		activity.finish()
+		assertNull(activity.jumpToNextMention(scrollTo = { jumps.add(it) }))
+		assertEquals(2, jumps.size)
+		assertNull(ShadowToast.getLatestToast())
+	}
+
+	private class SyntheticMatrixReplyConnector(
+		private val currentMessages: () -> List<ConnectorMessage>,
+		var sendResult: Boolean = true,
+	) : ReadOnlyConnector,
+		ConnectorTextSender,
+		ConnectorReplySender {
+		override val source = ConnectorSources.MATRIX
+		override fun isEnabled() = true
+		override fun isAuthorized() = true
+		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+			ConnectorMessageReadResult.Success(currentMessages())
+
+		val sentTexts = mutableListOf<Pair<String, String>>()
+		val sentReplies = mutableListOf<Triple<String, String, String>>()
+
+		override fun sendText(threadId: String, text: String): Boolean {
+			sentTexts.add(threadId to text)
+			return sendResult
+		}
+
+		override fun sendReply(threadId: String, replyToMessageId: String, text: String): Boolean {
+			sentReplies.add(Triple(threadId, replyToMessageId, text))
+			return sendResult
+		}
+	}
+
+	private fun attachActivityForReplySwitching(
+		connector: SyntheticMatrixReplyConnector,
+	): Triple<ConnectorConversationActivity, View, TextView> {
+		val activity = attachActivityForDownloads(connector, emptyList())
+		val replyBar = FrameLayout(activity).apply { visibility = View.GONE }
+		val replyPreview = TextView(activity)
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		adapter.onReplyClicked = activity::selectReplyTarget
+		setField(activity, "textSender", connector)
+		setField(activity, "replySender", connector)
+		setField(activity, "replyBar", replyBar)
+		setField(activity, "replyPreview", replyPreview)
+		setField(activity, "typingIndicator", TextView(activity))
+		return Triple(activity, replyBar, replyPreview)
+	}
+
+	@Test
+	fun switchReplyTargetFromAnotherRowRetainsUnsentTextAndSendsOnlyNewTarget() {
+		val currentMessages = mutableListOf(
+			matrixMessage("\$msgA", 1_700_000_010, "First Matrix message"),
+			matrixMessage("\$msgB", 1_700_000_020, "Second Matrix message"),
+		)
+		val connector = SyntheticMatrixReplyConnector({ currentMessages.toList() })
+		val (activity, replyBar, replyPreview) = attachActivityForReplySwitching(connector)
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		val composeText = getField<EditText>(activity, "composeText")
+		val composeBar = getField<View>(activity, "composeBar")
+		composeBar.visibility = View.VISIBLE
+
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == 2
+		}
+
+		val parent = FrameLayout(activity)
+		val indexA = adapter.currentList.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$msgA"
+		}
+		val indexB = adapter.currentList.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$msgB"
+		}
+		val holderA = adapter.onCreateViewHolder(
+			parent,
+			adapter.getItemViewType(indexA),
+		) as ConnectorConversationAdapter.MessageViewHolder
+		val holderB = adapter.onCreateViewHolder(
+			parent,
+			adapter.getItemViewType(indexB),
+		) as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holderA.itemView)
+		parent.addView(holderB.itemView)
+		adapter.onBindViewHolder(holderA, indexA)
+		adapter.onBindViewHolder(holderB, indexB)
+
+		ShadowToast.reset()
+		assertTrue(holderA.itemView.performLongClick())
+		assertTrue(
+			holderA.latestPopupMenu!!.menu.performIdentifierAction(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY,
+				0,
+			),
+		)
+		assertEquals(
+			"\$msgA",
+			getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId,
+		)
+		assertEquals(View.VISIBLE, replyBar.visibility)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_replying_to, "First Matrix message"),
+			replyPreview.text.toString(),
+		)
+		assertNull(ShadowToast.getLatestToast())
+
+		composeText.setText("Draft response text")
+		composeText.setSelection(5)
+
+		ShadowToast.reset()
+		assertTrue(holderB.itemView.performLongClick())
+		assertTrue(
+			holderB.latestPopupMenu!!.menu.performIdentifierAction(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY,
+				0,
+			),
+		)
+		assertEquals(
+			"\$msgB",
+			getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId,
+		)
+		assertEquals(View.VISIBLE, replyBar.visibility)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_replying_to, "Second Matrix message"),
+			replyPreview.text.toString(),
+		)
+		assertEquals("Draft response text", composeText.text.toString())
+		assertEquals(5, composeText.selectionStart)
+		assertEquals(5, composeText.selectionEnd)
+		assertEquals(
+			activity.getString(R.string.connector_reply_target_switched),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		// Re-selecting the already active reply target keeps the draft without re-announcing a switch.
+		ShadowToast.reset()
+		assertTrue(holderB.itemView.performLongClick())
+		assertTrue(
+			holderB.latestPopupMenu!!.menu.performIdentifierAction(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY,
+				0,
+			),
+		)
+		assertEquals("Draft response text", composeText.text.toString())
+		assertNull(ShadowToast.getLatestToast())
+
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onSendClicked")
+			.apply { isAccessible = true }
+			.invoke(activity)
+		ShadowLooper.idleMainLooper()
+
+		assertEquals(
+			listOf(Triple("!room:example.org", "\$msgB", "Draft response text")),
+			connector.sentReplies,
+		)
+		assertTrue(connector.sentTexts.isEmpty())
+		assertNull(getField<ConnectorReplyTarget?>(activity, "replyTarget"))
+		assertEquals(View.GONE, replyBar.visibility)
+		assertEquals("", replyPreview.text.toString())
+		assertEquals("", composeText.text.toString())
+	}
+
+	@Test
+	fun invalidReplySwitchKeepsTargetAndRefreshReconcilesEditedOrRedactedTarget() {
+		val currentMessages = mutableListOf(
+			matrixMessage("\$msgA", 1_700_000_010, "Original A"),
+			matrixMessage("\$msgB", 1_700_000_020, "Original B"),
+			matrixMessage("\$msgC", 1_700_000_030, "Original C"),
+		)
+		val connector = SyntheticMatrixReplyConnector({ currentMessages.toList() })
+		val (activity, replyBar, replyPreview) = attachActivityForReplySwitching(connector)
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		val composeText = getField<EditText>(activity, "composeText")
+		getField<View>(activity, "composeBar").visibility = View.VISIBLE
+
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == 3
+		}
+		val loadedItems = adapter.currentList
+			.filterIsInstance<ConnectorConversationRow.Message>()
+			.map { it.item }
+		val itemA = loadedItems.single { it.connectorMessageId == "\$msgA" }
+		val itemB = loadedItems.single { it.connectorMessageId == "\$msgB" }
+		val staleItemC = loadedItems.single { it.connectorMessageId == "\$msgC" }
+
+		activity.selectReplyTarget(itemA)
+		composeText.setText("Unsent reply text")
+		ShadowToast.reset()
+		activity.selectReplyTarget(itemB)
+		assertEquals("\$msgB", getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId)
+		assertEquals(
+			activity.getString(R.string.connector_reply_target_switched),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		// Redact C in loaded state, then verify stale/invalid switch attempts keep B and draft text.
+		currentMessages[2] = currentMessages[2].copy(type = ConnectorMessageType.DELETED)
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$msgC" && it.item.type == ConnectorMessageType.DELETED }
+		}
+
+		for (invalid in listOf(
+			staleItemC,
+			itemA.copy(type = ConnectorMessageType.DELETED),
+			itemA.copy(localEchoStatus = ConnectorLocalEchoStatus.FAILED),
+			itemA.copy(connectorThreadId = "!other:example.org"),
+			itemA.copy(connectorSource = ConnectorSources.TELEGRAM),
+		)) {
+			ShadowToast.reset()
+			activity.selectReplyTarget(invalid)
+			assertEquals("\$msgB", getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId)
+			assertEquals("Unsent reply text", composeText.text.toString())
+			assertNull(ShadowToast.getLatestToast())
+		}
+
+		setField(activity, "sendInFlight", true)
+		ShadowToast.reset()
+		activity.selectReplyTarget(itemA)
+		assertEquals("\$msgB", getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId)
+		assertNull(ShadowToast.getLatestToast())
+		setField(activity, "sendInFlight", false)
+
+		// Refresh editing B and redacting old target A updates B's preview without clearing draft or toast.
+		ShadowToast.reset()
+		currentMessages[0] = currentMessages[0].copy(type = ConnectorMessageType.DELETED)
+		currentMessages[1] = currentMessages[1].copy(text = "Edited B")
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$msgB" && it.item.text == "Edited B" }
+		}
+		assertEquals("\$msgB", getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_replying_to, "Edited B"),
+			replyPreview.text.toString(),
+		)
+		assertEquals("Unsent reply text", composeText.text.toString())
+		assertNull(ShadowToast.getLatestToast())
+
+		// Refresh redacting active target B clears the reply bar while retaining unsent text.
+		currentMessages[1] = currentMessages[1].copy(type = ConnectorMessageType.DELETED)
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$msgB" && it.item.type == ConnectorMessageType.DELETED }
+		}
+		assertNull(getField<ConnectorReplyTarget?>(activity, "replyTarget"))
+		assertEquals(View.GONE, replyBar.visibility)
+		assertEquals("Unsent reply text", composeText.text.toString())
+
+		// Finishing activity ignores new reply selections.
+		val freshD = matrixMessage("\$msgD", 1_700_000_040, "Fresh D")
+		currentMessages.add(freshD)
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$msgD" }
+		}
+		val itemD = adapter.currentList
+			.filterIsInstance<ConnectorConversationRow.Message>()
+			.single { it.item.connectorMessageId == "\$msgD" }
+			.item
+		activity.finish()
+		activity.selectReplyTarget(itemD)
+		assertNull(getField<ConnectorReplyTarget?>(activity, "replyTarget"))
+	}
+
+	private fun cachedAttachmentFile(
+		activity: ConnectorConversationActivity,
+		subDirName: String,
+		fileName: String,
+		bytes: ByteArray = "safe content".toByteArray(),
+	): File {
+		val dir =
+			File(File(activity.cacheDir, ConnectorConversationActivity.ATTACHMENTS_DIR_NAME), subDirName)
+		dir.mkdirs()
+		activity.ownedDownloadDirs.add(dir)
+		return File(dir, fileName).apply { writeBytes(bytes) }
+	}
+
+	private fun registerViewerForFile(
+		activity: ConnectorConversationActivity,
+		file: File,
+		mimeType: String,
+	): android.net.Uri {
+		val authority = "${activity.packageName}.connector.fileprovider"
+		val uri = FileProvider.getUriForFile(activity, authority, file)
+		val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+			setDataAndType(uri, mimeType)
+			addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+		}
+		val resolveInfo = ResolveInfo().apply {
+			activityInfo = ActivityInfo().apply {
+				packageName = "org.example.viewer"
+				name = "org.example.viewer.OpenActivity"
+			}
+		}
+		shadowOf(activity.packageManager).addResolveInfoForIntent(viewIntent, resolveInfo)
+		return uri
+	}
+
+	@Test
+	fun downloadedFilesMenuListsOnlyAvailableLoadedMatrixFilesAndRoutesThroughSafeOpen() {
+		val fetched = mutableListOf<String>()
+		val activity = attachActivityForDownloads(fakeMatrixDownloader(fetched), emptyList())
+		val list = getField<BriarRecyclerView>(activity, "list")
+		FrameLayout(activity).apply {
+			id = android.R.id.content
+			addView(list)
+		}
+		val menu = MenuBuilder(activity)
+		activity.onCreateOptionsMenu(menu)
+		val menuItem = (0 until menu.size())
+			.map { menu.getItem(it) }
+			.single { it.title == activity.getString(R.string.connector_downloaded_files) }
+			as MenuItemImpl
+
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(menuItem.isVisible)
+
+		val notesFile = cachedAttachmentFile(activity, "mx217_a", "notes.txt")
+		val reportFile = cachedAttachmentFile(activity, "mx217_b", "report.pdf")
+		val missingFile = File(File(activity.cacheDir, "matrix_attachments"), "missing.pdf")
+		val photoFile = cachedAttachmentFile(activity, "mx217_photo", "pic.jpg")
+		val elfFile = cachedAttachmentFile(
+			activity,
+			"mx217_elf",
+			"disguised.txt",
+			byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01),
+		)
+
+		val messages = listOf(
+			matrixFileItem("\$notes", "notes.txt", 512L).copy(
+				attachment = ConnectorAttachmentMetadata("notes.txt", "text/plain", 512L, "mxc://e/1"),
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = notesFile,
+			),
+			matrixFileItem("\$idle", "idle.pdf", 256L).copy(
+				downloadState = ConnectorDownloadState.IDLE,
+			),
+			matrixFileItem("\$missing", "missing.pdf", 256L).copy(
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = missingFile,
+			),
+			matrixFileItem("\$photo", "pic.jpg", 256L, ConnectorMessageType.PHOTO).copy(
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = photoFile,
+			),
+			matrixFileItem("\$otherRoom", "other.pdf", 256L).copy(
+				connectorThreadId = "!other:example.org",
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = notesFile,
+			),
+			matrixFileItem("\$elf", "disguised.txt", 64L).copy(
+				attachment = ConnectorAttachmentMetadata("disguised.txt", "text/plain", 64L, "mxc://e/elf"),
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = elfFile,
+			),
+			matrixFileItem("\$report", "../secret/\u202ereport\n.pdf", 2048L).copy(
+				attachment = ConnectorAttachmentMetadata(
+					"../secret/\u202ereport\n.pdf",
+					"application/pdf",
+					2048L,
+					"mxc://e/2",
+				),
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = reportFile,
+			),
+		)
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = messages))
+
+		// Hidden for non-Matrix source even when messages exist.
+		val telegramConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.TELEGRAM
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+		}
+		val matrixConnector = getField<ReadOnlyConnector>(activity, "connector")
+		setField(activity, "connector", telegramConnector)
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(menuItem.isVisible)
+		setField(activity, "connector", matrixConnector)
+
+		activity.onPrepareOptionsMenu(menu)
+		assertTrue(menuItem.isVisible)
+
+		val expectedPdfUri = registerViewerForFile(activity, reportFile, "application/pdf")
+		registerViewerForFile(activity, elfFile, "text/plain")
+
+		assertTrue(menuItem.invoke())
+		ShadowLooper.idleMainLooper()
+		val dialog = activity.activeDownloadedFilesDialog!!
+		assertTrue(dialog.isShowing)
+		val listView = dialog.listView!!
+		assertEquals(3, listView.count)
+		val labels = (0 until listView.count).map { listView.adapter.getItem(it).toString() }
+		assertTrue(labels[0].startsWith("report.pdf"))
+		assertFalse(labels[0].contains(".."))
+		assertTrue(labels[1].startsWith("disguised.txt"))
+		assertTrue(labels[2].startsWith("notes.txt"))
+
+		// Selecting the safe PDF routes through FileProvider chooser without fetching.
+		shadowOf(activity).clearNextStartedActivities()
+		listView.performItemClick(listView.getChildAt(0), 0, listView.adapter.getItemId(0))
+		ShadowLooper.idleMainLooper()
+		assertFalse(dialog.isShowing)
+		assertNull(activity.activeDownloadedFilesDialog)
+		val started = shadowOf(activity).nextStartedActivity
+		assertNotNull(started)
+		assertEquals(Intent.ACTION_CHOOSER, started.action)
+		val inner = started.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+		assertEquals(Intent.ACTION_VIEW, inner.action)
+		assertEquals("application/pdf", inner.type)
+		assertEquals(expectedPdfUri, inner.data)
+		assertTrue((inner.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+		assertTrue(fetched.isEmpty())
+
+		// Selecting an ELF file disguised as text is blocked by safe open without launch or fetch.
+		shadowOf(activity).clearNextStartedActivities()
+		assertTrue(menuItem.invoke())
+		ShadowLooper.idleMainLooper()
+		val elfDialog = activity.activeDownloadedFilesDialog!!
+		val elfList = elfDialog.listView!!
+		elfList.performItemClick(elfList.getChildAt(1), 1, elfList.adapter.getItemId(1))
+		ShadowLooper.idleMainLooper()
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertTrue(fetched.isEmpty())
+
+		activity.clearOwnedDownloads()
+	}
+
+	@Test
+	fun downloadedFilesEvictedOrRedactedWhileOpenDoesNotLaunchOrFetch() {
+		val fetched = mutableListOf<String>()
+		val activity = attachActivityForDownloads(fakeMatrixDownloader(fetched), emptyList())
+		val fileA = cachedAttachmentFile(activity, "mx217_evict_a", "alpha.txt")
+		val fileB = cachedAttachmentFile(activity, "mx217_evict_b", "beta.txt")
+		registerViewerForFile(activity, fileA, "text/plain")
+		registerViewerForFile(activity, fileB, "text/plain")
+
+		val itemA = matrixFileItem("\$alpha", "alpha.txt", 128L).copy(
+			attachment = ConnectorAttachmentMetadata("alpha.txt", "text/plain", 128L, "mxc://e/a"),
+			downloadState = ConnectorDownloadState.DOWNLOADED,
+			downloadedFile = fileA,
+		)
+		val itemB = matrixFileItem("\$beta", "beta.txt", 128L).copy(
+			attachment = ConnectorAttachmentMetadata("beta.txt", "text/plain", 128L, "mxc://e/b"),
+			downloadState = ConnectorDownloadState.DOWNLOADED,
+			downloadedFile = fileB,
+		)
+		setField(
+			activity,
+			"messageState",
+			ConnectorConversationMessageListState(messages = listOf(itemA, itemB)),
+		)
+
+		activity.showDownloadedFiles()
+		ShadowLooper.idleMainLooper()
+		val dialog = activity.activeDownloadedFilesDialog!!
+		assertTrue(dialog.isShowing)
+		val listView = dialog.listView!!
+		assertEquals(2, listView.count)
+		assertTrue(listView.adapter.getItem(0).toString().startsWith("beta.txt"))
+
+		// Evict beta.txt on disk while the dialog is still open, then select it.
+		assertTrue(fileB.delete())
+		ShadowToast.reset()
+		shadowOf(activity).clearNextStartedActivities()
+		listView.performItemClick(listView.getChildAt(0), 0, listView.adapter.getItemId(0))
+		ShadowLooper.idleMainLooper()
+
+		assertFalse(dialog.isShowing)
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertTrue(fetched.isEmpty())
+		assertEquals(
+			activity.getString(R.string.connector_downloaded_file_unavailable),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		val stateAfterEvict = getField<ConnectorConversationMessageListState>(activity, "messageState")
+		val updatedB = stateAfterEvict.messages.single { it.connectorMessageId == "\$beta" }
+		assertEquals(ConnectorDownloadState.IDLE, updatedB.downloadState)
+		assertNull(updatedB.downloadedFile)
+
+		// Reopening now lists only alpha.txt; redacting alpha while open also prevents launch/fetch.
+		activity.showDownloadedFiles()
+		ShadowLooper.idleMainLooper()
+		val secondDialog = activity.activeDownloadedFilesDialog!!
+		val secondList = secondDialog.listView!!
+		assertEquals(1, secondList.count)
+		assertTrue(secondList.adapter.getItem(0).toString().startsWith("alpha.txt"))
+
+		val redactedState = markMessageDeleted(stateAfterEvict, itemA)
+		setField(activity, "messageState", redactedState)
+		ShadowToast.reset()
+		shadowOf(activity).clearNextStartedActivities()
+		secondList.performItemClick(secondList.getChildAt(0), 0, secondList.adapter.getItemId(0))
+		ShadowLooper.idleMainLooper()
+
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertTrue(fetched.isEmpty())
+		assertEquals(
+			activity.getString(R.string.connector_downloaded_file_unavailable),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		// No downloaded files left shows empty toast without opening dialog.
+		ShadowToast.reset()
+		activity.showDownloadedFiles()
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.activeDownloadedFilesDialog)
+		assertEquals(
+			activity.getString(R.string.connector_no_downloaded_files),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		assertTrue(fetched.isEmpty())
+
+		activity.clearOwnedDownloads()
 	}
 }

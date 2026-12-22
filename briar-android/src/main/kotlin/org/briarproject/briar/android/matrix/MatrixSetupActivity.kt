@@ -1,7 +1,13 @@
 package org.briarproject.briar.android.matrix
 
 import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -23,6 +29,9 @@ import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixDeviceTrustState
 import org.briarproject.briar.api.matrix.MatrixVerificationState
+import java.net.URI
+import java.net.URISyntaxException
+import java.util.Locale
 import java.util.concurrent.Executor
 import javax.inject.Inject
 
@@ -34,11 +43,13 @@ class MatrixSetupActivity : BriarActivity() {
 
 	private lateinit var model: MatrixSetupViewModel
 	private lateinit var homeserver: EditText
+	private lateinit var signInHomeserver: TextView
 	private lateinit var username: EditText
 	private lateinit var password: EditText
 	private lateinit var submit: Button
 	private lateinit var status: TextView
 	private lateinit var account: TextView
+	private lateinit var copyId: Button
 	private lateinit var connectedHomeserver: TextView
 	private lateinit var signOut: Button
 	private lateinit var roomIdentifier: EditText
@@ -64,11 +75,13 @@ class MatrixSetupActivity : BriarActivity() {
 		}
 		setContentView(R.layout.activity_matrix_setup)
 		homeserver = findViewById(R.id.matrixHomeserver)
+		signInHomeserver = findViewById(R.id.matrixSignInHomeserver)
 		username = findViewById(R.id.matrixUsername)
 		password = findViewById(R.id.matrixPassword)
 		submit = findViewById(R.id.matrixSubmit)
 		status = findViewById(R.id.matrixStatus)
 		account = findViewById(R.id.matrixAccount)
+		copyId = findViewById(R.id.matrixCopyId)
 		connectedHomeserver = findViewById(R.id.matrixConnectedHomeserver)
 		signOut = findViewById(R.id.matrixSignOut)
 		roomIdentifier = findViewById(R.id.matrixRoomIdentifier)
@@ -178,10 +191,9 @@ class MatrixSetupActivity : BriarActivity() {
 			else -> R.string.matrix_homeserver
 		}
 		status.setText(message)
-		val userId = signedInUserId(state.snapshot)
-		account.visibility = if (userId != null) View.VISIBLE else View.GONE
-		account.text = userId?.let { getString(R.string.matrix_signed_in_as, it) }.orEmpty()
+		renderAccount(account, copyId, state.snapshot)
 		renderConnectedHomeserver(connectedHomeserver, state.snapshot)
+		renderSignInHomeserver(signInHomeserver, state.snapshot)
 
 		val ready = step == MatrixSetupStep.READY
 		renderRecoveryUnavailable(recoveryUnavailable, state)
@@ -279,10 +291,100 @@ class MatrixSignOutDialogFragment : DialogFragment() {
 	}
 }
 
+internal fun renderAccount(
+	account: TextView,
+	copyId: Button,
+	snapshot: MatrixAuthSession.Snapshot?,
+) {
+	val userId = signedInUserId(snapshot)
+	account.visibility = if (userId != null) View.VISIBLE else View.GONE
+	copyId.visibility = account.visibility
+	if (userId == null) {
+		account.text = ""
+		copyId.setOnClickListener(null)
+		return
+	}
+	val context = account.context
+	account.text = context.getString(R.string.matrix_signed_in_as, userId)
+	copyId.setOnClickListener {
+		val clip = ClipData.newPlainText(copyId.text, userId)
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+			clip.description.extras = PersistableBundle().apply {
+				putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+			}
+		}
+		val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		clipboard.setPrimaryClip(clip)
+	}
+}
+
 internal fun renderConnectedHomeserver(view: TextView, snapshot: MatrixAuthSession.Snapshot?) {
 	val url = connectedHomeserverUrl(snapshot)
 	view.visibility = if (url != null) View.VISIBLE else View.GONE
 	view.text = url?.let { view.context.getString(R.string.matrix_connected_homeserver, it) }.orEmpty()
+}
+
+internal fun renderSignInHomeserver(view: TextView, snapshot: MatrixAuthSession.Snapshot?) {
+	val host = signInHomeserverHost(snapshot)
+	view.visibility = if (host != null) View.VISIBLE else View.GONE
+	view.text = host?.let { view.context.getString(R.string.matrix_sign_in_homeserver, it) }.orEmpty()
+}
+
+internal fun signInHomeserverHost(snapshot: MatrixAuthSession.Snapshot?): String? {
+	if (snapshot == null || setupStep(snapshot) != MatrixSetupStep.CREDENTIALS) return null
+	return extractHomeserverHost(snapshot.homeserverUrl)
+}
+
+internal fun extractHomeserverHost(homeserverUrl: String?): String? {
+	val trimmed = homeserverUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+	val hasExplicitScheme = trimmed.startsWith("http://", ignoreCase = true) ||
+		trimmed.startsWith("https://", ignoreCase = true)
+	val candidate = when {
+		hasExplicitScheme -> trimmed
+		trimmed.contains("://") -> return null
+		else -> "https://$trimmed"
+	}
+	val uri = try {
+		URI(candidate)
+	} catch (_: URISyntaxException) {
+		return null
+	}
+	if (!hasExplicitScheme &&
+		(
+			uri.rawUserInfo != null ||
+				(!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/") ||
+				uri.rawQuery != null ||
+				uri.rawFragment != null
+			)
+	) {
+		return null
+	}
+	val scheme = uri.scheme?.lowercase(Locale.ROOT)
+	if (scheme != "http" && scheme != "https") return null
+	val host = uri.host?.trim()?.takeIf(::isSafeHost)?.lowercase(Locale.ROOT) ?: return null
+	val port = uri.port
+	if (port != -1 && port !in 1..65535) return null
+	val defaultPort = if (scheme == "https") 443 else 80
+	return if (port == -1 || port == defaultPort) host else "$host:$port"
+}
+
+private fun isSafeHost(host: String): Boolean {
+	if (host.isEmpty()) return false
+	var index = 0
+	while (index < host.length) {
+		val cp = host.codePointAt(index)
+		index += Character.charCount(cp)
+		if (Character.isISOControl(cp) || Character.isWhitespace(cp)) return false
+		when (Character.getType(cp)) {
+			Character.FORMAT.toInt(),
+			Character.CONTROL.toInt(),
+			Character.SURROGATE.toInt(),
+			Character.PRIVATE_USE.toInt(),
+			Character.UNASSIGNED.toInt(),
+			-> return false
+		}
+	}
+	return true
 }
 
 internal fun rateLimitMessage(): Int = R.string.matrix_rate_limited

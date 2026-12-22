@@ -16,6 +16,7 @@ import org.briarproject.briar.api.connector.ConnectorThread
 
 internal object ConnectorForwardTargetPicker {
 	const val ROOM_LIMIT = 100
+	private const val PREVIEW_LIMIT = 160
 
 	fun filterTargets(threads: List<ConnectorThread>, sourceRoomId: String): List<ConnectorThread> =
 		threads.filter {
@@ -158,22 +159,29 @@ internal object ConnectorForwardTargetPicker {
 		return dialog
 	}
 
+	private fun preview(text: String): String {
+		if (text.length <= PREVIEW_LIMIT) return text
+		if (text.codePointCount(0, text.length) <= PREVIEW_LIMIT) return text
+		return text.substring(0, text.offsetByCodePoints(0, PREVIEW_LIMIT)) + "…"
+	}
+
 	fun showConfirmDialog(
 		context: Context,
 		target: ConnectorThread,
 		onConfirm: () -> Unit,
 		onCancel: (() -> Unit)? = null,
+		messageText: String? = null,
 	): AlertDialog {
 		var handled = false
-		val targetName = confirmName(target)
+		val question = context.getString(R.string.connector_forward_confirm_message, confirmName(target))
 		return AlertDialog.Builder(context, R.style.BriarDialogTheme)
 			.setTitle(R.string.connector_conversation_forward)
-			.setMessage(
-				context.getString(R.string.connector_forward_confirm_message, targetName),
-			)
+			.setMessage(if (messageText == null) question else "$question\n\n${preview(messageText)}")
 			.setPositiveButton(R.string.connector_conversation_forward) { _, _ ->
-				handled = true
-				onConfirm()
+				if (!handled) {
+					handled = true
+					onConfirm()
+				}
 			}
 			.setNegativeButton(R.string.cancel) { _, _ ->
 				if (!handled) {

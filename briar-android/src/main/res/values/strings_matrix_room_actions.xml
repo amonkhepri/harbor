@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_room_members_filter">Filter loaded members by name or ID</string>
+	<string name="connector_room_members_matches">Loaded members only\n%1$s</string>
+	<string name="connector_room_members_no_matches">No matching loaded members.</string>
+	<string name="connector_room_member_with_id">%1$s (%2$s)</string>
+	<string name="connector_jump_to_day">Jump to date</string>
+	<string name="connector_no_loaded_messages_on_day">No messages loaded for this date.</string>
+	<string name="connector_jump_to_mention">Next mention</string>
+	<string name="connector_jump_to_mention_wrapped">Wrapped to first loaded mention.</string>
+	<string name="connector_no_loaded_mentions">No loaded mentions.</string>
+	<string name="connector_edit_original_label">Original message</string>
+	<string name="connector_edit_proposed_label">Edited message</string>
+	<string name="connector_room_details">Room details</string>
+	<string name="connector_room_alias">Canonical alias: %1$s</string>
+	<string name="connector_download_blocked_title">Cannot download file</string>
+	<string name="connector_download_blocked_large_message">%1$s (%2$s) is larger than 10 MiB and cannot be downloaded.</string>
+	<string name="connector_download_blocked_unknown_size_message">%1$s (size unknown) cannot be downloaded.</string>
+	<string name="connector_reply_target_switched">Switched reply target.</string>
+	<string name="connector_downloaded_files">Downloaded files</string>
+	<string name="connector_no_downloaded_files">No downloaded files available.</string>
+	<string name="connector_downloaded_file_unavailable">Downloaded file is no longer available.</string>
+</resources>

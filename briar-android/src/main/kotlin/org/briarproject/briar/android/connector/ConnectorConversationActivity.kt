@@ -1,12 +1,15 @@
 package org.briarproject.briar.android.connector
 
+import android.app.DatePickerDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -19,8 +22,12 @@ import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.ActivityResult
@@ -53,12 +60,14 @@ import org.briarproject.briar.android.util.ActivityLaunchers.OpenImageDocumentAd
 import org.briarproject.briar.android.util.BriarSnackbarBuilder
 import org.briarproject.briar.android.util.UiUtils.launchActivityToOpenFile
 import org.briarproject.briar.android.view.BriarRecyclerView
+import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorFileSender
 import org.briarproject.briar.api.connector.ConnectorThumbnailLoader
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.util.Calendar
 import java.util.Collections
 import java.util.Locale
 import java.util.UUID
@@ -117,6 +126,92 @@ internal fun replyTargetRowIndex(
 		target.localEchoStatus == null &&
 		target.type != ConnectorMessageType.DELETED
 }
+
+internal fun loadedDayPicker(
+	context: android.content.Context,
+	rows: () -> List<ConnectorConversationRow>,
+	scrollTo: (Int) -> Unit,
+): DatePickerDialog? {
+	val days = rows().filterIsInstance<ConnectorConversationRow.DaySeparator>()
+	if (days.isEmpty()) return null
+	val earliest = days.minOf { it.dayStartMillis }
+	val latest = days.maxOf { it.dayStartMillis }
+	val date = Calendar.getInstance().apply { timeInMillis = latest }
+	return DatePickerDialog(
+		context,
+		{ _, year, month, day ->
+			date.clear()
+			date.set(year, month, day)
+			// History may have been prepended while the picker was open.
+			val current = rows()
+			val divider = current.indexOf(ConnectorConversationRow.DaySeparator(date.timeInMillis))
+			val position = if (divider < 0) {
+				null
+			} else {
+				(divider + 1 until current.size).firstOrNull {
+					current[it] is ConnectorConversationRow.Message
+				}
+			}
+			if (position == null) {
+				Toast.makeText(context, R.string.connector_no_loaded_messages_on_day, Toast.LENGTH_SHORT).show()
+			} else {
+				scrollTo(position)
+			}
+		},
+		date.get(Calendar.YEAR),
+		date.get(Calendar.MONTH),
+		date.get(Calendar.DAY_OF_MONTH),
+	).apply {
+		datePicker.minDate = earliest
+		datePicker.maxDate = latest
+	}
+}
+
+internal fun isLoadedMention(item: ConnectorConversationMessageItem): Boolean =
+	item.isHighlighted &&
+		!item.isOutgoing &&
+		item.type != ConnectorMessageType.DELETED &&
+		item.localEchoStatus == null
+
+internal data class LoadedMentionTarget(
+	val stableId: String,
+	val rowIndex: Int,
+	val wrapped: Boolean,
+)
+
+internal fun nextLoadedMention(
+	rows: List<ConnectorConversationRow>,
+	currentMentionId: String?,
+): LoadedMentionTarget? {
+	val mentions = rows.mapIndexedNotNull { index, row ->
+		val item = (row as? ConnectorConversationRow.Message)?.item
+		if (item != null && isLoadedMention(item)) item.stableId to index else null
+	}
+	if (mentions.isEmpty()) return null
+	val currentIndex = if (currentMentionId == null) {
+		-1
+	} else {
+		mentions.indexOfFirst { (id, _) -> id == currentMentionId }
+	}
+	val wrapped = currentIndex >= 0 && currentIndex + 1 >= mentions.size
+	val nextIndex = if (currentIndex < 0 || wrapped) 0 else currentIndex + 1
+	val (stableId, rowIndex) = mentions[nextIndex]
+	return LoadedMentionTarget(stableId, rowIndex, wrapped)
+}
+
+internal fun loadedDownloadedFiles(
+	messages: List<ConnectorConversationMessageItem>,
+	threadId: String,
+): List<ConnectorConversationMessageItem> = messages
+	.asReversed()
+	.filter { item ->
+		item.connectorSource == ConnectorSources.MATRIX &&
+			item.connectorThreadId == threadId &&
+			item.localEchoStatus == null &&
+			item.type == ConnectorMessageType.FILE &&
+			item.downloadState == ConnectorDownloadState.DOWNLOADED &&
+			item.downloadedFile?.isFile == true
+	}
 
 internal fun shouldShowJumpToLatest(lastVisibleItemPosition: Int, itemCount: Int): Boolean {
 	if (itemCount <= 0 || lastVisibleItemPosition < 0) return false
@@ -192,6 +287,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		internal const val ATTACHMENTS_DIR_NAME = "matrix_attachments"
 		internal const val DEFAULT_MIME_TYPE = "application/octet-stream"
 		private val activeProcessDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
+
+		internal fun isDownloadSizeBlocked(sizeBytes: Long?): Boolean =
+			sizeBytes == null || sizeBytes <= 0L || sizeBytes > ConnectorFileDownloader.MAX_FILE_BYTES
 
 		private val EXECUTABLE_EXTENSIONS = setOf(
 			"apk", "dex", "so", "sh", "exe", "bat", "bin", "jar", "class", "cmd", "vbs",
@@ -343,6 +441,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_UNREAD_ANCHOR = "unreadAnchor"
 		private const val STATE_REPLY_TO_ID = "replyToId"
 		private const val STATE_REPLY_PREVIEW = "replyPreview"
+		private const val STATE_LAST_MENTION_ID = "lastMentionId"
 
 		private fun emptyTextForState(state: ConnectorConversationAvailabilityState): Int = when (state) {
 			LOADING ->
@@ -406,6 +505,30 @@ class ConnectorConversationActivity : BriarActivity() {
 				.putExtra(Intent.EXTRA_TEXT, "https://matrix.to/#/${Uri.encode(target)}")
 		}
 
+		internal fun bindFindInputs(
+			findBar: View,
+			findQuery: EditText,
+			findSender: EditText?,
+			findWholeWord: CompoundButton? = null,
+			findLinksOnly: CompoundButton? = null,
+			onChanged: () -> Unit,
+		) {
+			val findWatcher = object : TextWatcher {
+				override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+				override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+				override fun afterTextChanged(s: Editable?) {
+					if (findBar.visibility == View.VISIBLE) onChanged()
+				}
+			}
+			findQuery.addTextChangedListener(findWatcher)
+			findSender?.addTextChangedListener(findWatcher)
+			val checkedChangeListener = CompoundButton.OnCheckedChangeListener { _, _ ->
+				if (findBar.visibility == View.VISIBLE) onChanged()
+			}
+			findWholeWord?.setOnCheckedChangeListener(checkedChangeListener)
+			findLinksOnly?.setOnCheckedChangeListener(checkedChangeListener)
+		}
+
 		internal fun bindTopic(
 			actionBar: ActionBar?,
 			topic: String?,
@@ -425,7 +548,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			null -> null
 		}
 
-		internal fun topicSubtitle(topic: String?): String? {
+		private fun normalizeHeaderText(topic: String?): String? {
 			val text = StringBuilder()
 			var index = 0
 			while (topic != null && index < topic.length) {
@@ -440,8 +563,11 @@ class ConnectorConversationActivity : BriarActivity() {
 						text.appendCodePoint(point)
 				}
 			}
-			val normalized = text.toString().trim()
-			if (normalized.isEmpty()) return null
+			return text.toString().trim().takeIf { it.isNotEmpty() }
+		}
+
+		internal fun topicSubtitle(topic: String?): String? {
+			val normalized = normalizeHeaderText(topic) ?: return null
 			return if (normalized.codePointCount(0, normalized.length) > 120) {
 				normalized.substring(0, normalized.offsetByCodePoints(0, 119)).trimEnd() + "…"
 			} else {
@@ -531,6 +657,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	)
 	private lateinit var sourceName: String
 	private var threadId = ""
+	private var roomDetailsDialog: AlertDialog? = null
+	internal var activeDownloadNoticeDialog: AlertDialog? = null
 	private var roomAlias: String? = null
 	private lateinit var composeBar: View
 	private lateinit var composeText: EditText
@@ -542,6 +670,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var imageUpload: ConnectorImageUploadState
 	private lateinit var findBar: View
 	private lateinit var findQuery: EditText
+	private var findSender: EditText? = null
+	private var findWholeWord: CheckBox? = null
+	private var findLinksOnly: CheckBox? = null
 	private lateinit var findCount: TextView
 	private lateinit var findPrevious: ImageButton
 	private lateinit var findNext: ImageButton
@@ -618,6 +749,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		threadId = intent.getStringExtra(THREAD_ID) ?: ""
 		unreadCaptured = state?.getBoolean(STATE_UNREAD_CAPTURED) == true
 		unreadAnchorId = state?.getString(STATE_UNREAD_ANCHOR)
+		lastMentionId = state?.getString(STATE_LAST_MENTION_ID)
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
 		imageUpload.restore(state?.getString(STATE_PENDING_IMAGE))
 		connector = connectorRegistry.connectors.firstOrNull { it.source.id == sourceId }
@@ -679,16 +811,22 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		findBar = findViewById(R.id.connectorConversationFindBar)
 		findQuery = findViewById(R.id.connectorConversationFindQuery)
+		findSender = findViewById(R.id.connectorConversationFindSender)
+		findWholeWord = findViewById(R.id.connectorConversationFindWholeWord)
+		findLinksOnly = findViewById(R.id.connectorConversationFindLinksOnly)
 		findCount = findViewById(R.id.connectorConversationFindCount)
 		findPrevious = findViewById(R.id.connectorConversationFindPrevious)
 		findNext = findViewById(R.id.connectorConversationFindNext)
 		findOlder = findViewById(R.id.connectorConversationFindOlder)
 		findOlder.setOnClickListener { searchOlder() }
-		findQuery.addTextChangedListener(object : TextWatcher {
-			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-			override fun afterTextChanged(s: Editable?) = onFindQueryChanged(s?.toString().orEmpty())
-		})
+		bindFindInputs(
+			findBar,
+			findQuery,
+			findSender,
+			findWholeWord,
+			findLinksOnly,
+			::onFindQueryChanged,
+		)
 		findPrevious.setOnClickListener { navigateFind(forward = false) }
 		findNext.setOnClickListener { navigateFind(forward = true) }
 		// EditText restores its own typed text across recreation by default; restore the find
@@ -736,6 +874,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		sendButton.setOnClickListener { onSendClicked() }
 		replyBar = findViewById(R.id.connectorConversationReplyBar)
 		replyPreview = findViewById(R.id.connectorConversationReplyPreview)
+		replyPreview?.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
 		findViewById<View>(R.id.connectorConversationReplyCancel).setOnClickListener {
 			if (!sendInFlight) setReplyTarget(null)
 		}
@@ -856,13 +995,18 @@ class ConnectorConversationActivity : BriarActivity() {
 			setReplyTarget(null)
 			stopRoomObserver()
 			stopTypingObserver()
+			dayPicker?.dismiss()
+			dayPicker = null
+			lastMentionId = null
 			activeMembersDialog?.dismiss()
 			activeMembersDialog = null
 			activeForwardDialog?.dismiss()
 			activeForwardDialog = null
-			findBar.visibility = View.GONE
-			findQuery.setText("")
-			searchState = ConnectorConversationSearchState()
+			activeDownloadNoticeDialog?.dismiss()
+			activeDownloadNoticeDialog = null
+			activeDownloadedFilesDialog?.dismiss()
+			activeDownloadedFilesDialog = null
+			closeFind()
 			synchronized(unreadAnchorLock) {
 				loadOwner.invalidate()
 				unreadCaptured = false
@@ -874,6 +1018,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			olderRows = emptyList()
 			threadId = newThreadId
 			roomAlias = null
+			supportActionBar?.subtitle = null
+			bindRoomDetails(null, null)
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
 			restoreDraft(null)
 			configureDecryptionRetry()
@@ -912,9 +1058,52 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private var jumpToDayItem: MenuItem? = null
+	private var jumpToMentionItem: MenuItem? = null
+	private var downloadedFilesItem: MenuItem? = null
+	private var dayPicker: DatePickerDialog? = null
+	private var lastMentionId: String? = null
+	internal var activeDownloadedFilesDialog: AlertDialog? = null
+
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		menuInflater.inflate(R.menu.connector_conversation_actions, menu)
+		jumpToDayItem = menu.add(R.string.connector_jump_to_day).setOnMenuItemClickListener {
+			dayPicker = loadedDayPicker(this, { adapter.currentList }) { list.scrollToPosition(it) }
+			dayPicker?.show()
+			true
+		}
+		jumpToMentionItem = menu.add(R.string.connector_jump_to_mention).setOnMenuItemClickListener {
+			jumpToNextMention()
+			true
+		}
+		downloadedFilesItem = menu.add(R.string.connector_downloaded_files)
+			.setOnMenuItemClickListener {
+				showDownloadedFiles()
+				true
+			}
 		return super.onCreateOptionsMenu(menu)
+	}
+
+	internal fun jumpToNextMention(
+		rows: List<ConnectorConversationRow> = adapter.currentList,
+		scrollTo: (Int) -> Unit = { if (::list.isInitialized) list.scrollToPosition(it) },
+	): LoadedMentionTarget? {
+		if (isFinishing || isDestroyed || connector?.source?.id != ConnectorSources.MATRIX_ID) {
+			return null
+		}
+		val target = nextLoadedMention(rows, lastMentionId)
+		if (target == null) {
+			lastMentionId = null
+			Toast.makeText(this, R.string.connector_no_loaded_mentions, Toast.LENGTH_SHORT).show()
+			return null
+		}
+		lastMentionId = target.stableId
+		scrollTo(target.rowIndex)
+		if (target.wrapped) {
+			Toast.makeText(this, R.string.connector_jump_to_mention_wrapped, Toast.LENGTH_SHORT)
+				.show()
+		}
+		return target
 	}
 
 	override fun onSaveInstanceState(outState: Bundle) {
@@ -926,6 +1115,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		outState.putBoolean(STATE_FIND_VISIBLE, findBar.visibility == View.VISIBLE)
 		outState.putBoolean(STATE_UNREAD_CAPTURED, unreadCaptured)
 		outState.putString(STATE_UNREAD_ANCHOR, unreadAnchorId)
+		outState.putString(STATE_LAST_MENTION_ID, lastMentionId)
 		replyTarget?.let {
 			outState.putString(STATE_REPLY_TO_ID, it.messageId)
 			outState.putString(STATE_REPLY_PREVIEW, it.preview)
@@ -1044,6 +1234,14 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 		menu.findItem(R.id.action_find_connector_conversation)?.isVisible =
 			shouldShowFindAction(connector?.source?.id)
+		jumpToDayItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			messageState.messages.any { it.dateMillis > 0 }
+		jumpToMentionItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			messageState.messages.any(::isLoadedMention)
+		downloadedFilesItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			connector?.isEnabled() == true &&
+			hasValidThreadId(threadId) &&
+			loadedDownloadedFiles(messageState.messages, threadId).isNotEmpty()
 		return super.onPrepareOptionsMenu(menu)
 	}
 
@@ -1097,9 +1295,31 @@ class ConnectorConversationActivity : BriarActivity() {
 		connector?.isAuthorized() == true &&
 		hasValidThreadId(threadId)
 
-	internal fun formatRoomMembers(page: ConnectorRoomMembers.MemberPage): String {
+	internal fun bindMemberFilter(
+		input: EditText,
+		page: ConnectorRoomMembers.MemberPage,
+		render: (String) -> Unit,
+	) {
+		render(formatRoomMembers(page, ""))
+		if (page.members.isEmpty()) return
+		input.visibility = View.VISIBLE
+		input.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				render(formatRoomMembers(page, s?.toString().orEmpty().trim()))
+			}
+		})
+	}
+
+	private fun formatRoomMembers(page: ConnectorRoomMembers.MemberPage, query: String): String {
 		if (page.members.isEmpty()) return getString(R.string.connector_room_members_empty)
-		val sorted = page.members.sortedWith(
+		val matches = page.members.filter {
+			it.label.contains(query, ignoreCase = true) || it.userId.contains(query, ignoreCase = true)
+		}
+		if (matches.isEmpty()) return getString(R.string.connector_room_members_no_matches)
+		val labels = matches.groupingBy { it.label.lowercase(Locale.ROOT) }.eachCount()
+		val sorted = matches.sortedWith(
 			compareBy<ConnectorRoomMembers.Member>(
 				{ if (it.membership == ConnectorRoomMembers.Membership.JOINED) 0 else 1 },
 				{ it.label.lowercase(Locale.ROOT) },
@@ -1107,16 +1327,43 @@ class ConnectorConversationActivity : BriarActivity() {
 			),
 		)
 		val lines = sorted.joinToString("\n") { member ->
+			val duplicate = labels.getValue(member.label.lowercase(Locale.ROOT)) > 1
+			val label = if (member.label != member.userId && (duplicate || query.isNotEmpty())) {
+				getString(R.string.connector_room_member_with_id, member.label, member.userId)
+			} else {
+				member.label
+			}
 			when (member.membership) {
-				ConnectorRoomMembers.Membership.JOINED -> member.label
+				ConnectorRoomMembers.Membership.JOINED -> label
 				ConnectorRoomMembers.Membership.INVITED ->
-					getString(R.string.connector_room_member_invited, member.label)
+					getString(R.string.connector_room_member_invited, label)
 			}
 		}
+		if (query.isNotEmpty()) return getString(R.string.connector_room_members_matches, lines)
 		return if (page.hasMore) {
 			"$lines\n\n${getString(R.string.connector_room_members_truncated, page.members.size)}"
 		} else {
 			lines
+		}
+	}
+
+	internal class MemberListView(context: Context) : LinearLayout(context) {
+		val filter = EditText(context).apply {
+			setHint(R.string.connector_room_members_filter)
+			isSingleLine = true
+			isSaveEnabled = false
+			visibility = View.GONE
+		}
+		val results = TextView(context).apply { id = android.R.id.text1 }
+		val scroll = ScrollView(context)
+
+		init {
+			orientation = VERTICAL
+			val margin = (24 * resources.displayMetrics.density).toInt()
+			setPadding(margin, margin / 2, margin, 0)
+			addView(filter, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+			scroll.addView(results)
+			addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 		}
 	}
 
@@ -1134,9 +1381,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		val prepared = active.prepareRoomMembers(room) ?: return
 		val cancelled = AtomicBoolean(false)
 		val requestId = AtomicLong(0)
-		val dialog = AlertDialog.Builder(this)
+		val builder = AlertDialog.Builder(this)
+		val content = MemberListView(builder.context)
+		val dialog = builder
+			.setView(content)
 			.setTitle(R.string.connector_room_members)
-			.setMessage(R.string.connector_room_members_loading)
 			.setPositiveButton(R.string.connector_room_members_retry, null)
 			.setNegativeButton(android.R.string.cancel, null)
 			.create()
@@ -1152,7 +1401,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			val retryButton = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
 			retryButton?.visibility = View.GONE
 			retryButton?.isEnabled = false
-			dialog.setMessage(getString(R.string.connector_room_members_loading))
+			content.results.setText(R.string.connector_room_members_loading)
 			fun complete(page: ConnectorRoomMembers.MemberPage?) {
 				runOnUiThread {
 					if (cancelled.get() ||
@@ -1168,11 +1417,14 @@ class ConnectorConversationActivity : BriarActivity() {
 						return@runOnUiThread
 					}
 					if (page == null) {
-						dialog.setMessage(getString(R.string.connector_room_members_failed))
+						content.results.setText(R.string.connector_room_members_failed)
 						retryButton?.visibility = View.VISIBLE
 						retryButton?.isEnabled = true
 					} else {
-						dialog.setMessage(formatRoomMembers(page))
+						bindMemberFilter(content.filter, page) {
+							content.results.text = it
+							content.scroll.scrollTo(0, 0)
+						}
 						retryButton?.visibility = View.GONE
 						retryButton?.isEnabled = false
 					}
@@ -1299,16 +1551,23 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	override fun onDestroy() {
+		roomDetailsDialog?.dismiss()
 		olderGeneration++
 		stopRoomObserver()
 		stopTypingObserver()
 		retryCoalescer.cancel()
 		resetActiveDownloads()
 		clearOwnedDownloads()
+		dayPicker?.dismiss()
+		dayPicker = null
 		activeMembersDialog?.dismiss()
 		activeMembersDialog = null
 		activeForwardDialog?.dismiss()
 		activeForwardDialog = null
+		activeDownloadNoticeDialog?.dismiss()
+		activeDownloadNoticeDialog = null
+		activeDownloadedFilesDialog?.dismiss()
+		activeDownloadedFilesDialog = null
 		forwardFailedSnackbar?.dismiss()
 		forwardFailedSnackbar = null
 		saveFileSnackbar?.dismiss()
@@ -1652,6 +1911,39 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	internal fun bindRoomDetails(topic: String?, canonicalAlias: String?) {
+		val header = findViewById<View>(androidx.appcompat.R.id.action_bar) ?: return
+		val alias = normalizeHeaderText(canonicalAlias)
+		val description = topic?.replace("\r\n", "\n")?.replace('\r', '\n')
+			?.replace(Regex("[\\p{Cc}\\p{Cf}\\p{Cs}&&[^\\n\\t]]"), "")
+			?.trim()?.takeIf { it.isNotEmpty() }
+		val message = listOfNotNull(
+			alias?.let { getString(R.string.connector_room_alias, it) },
+			description,
+		).joinToString("\n\n")
+		if (message.isEmpty()) {
+			roomDetailsDialog?.dismiss()
+			roomDetailsDialog = null
+			header.setOnClickListener(null)
+			header.isClickable = false
+			return
+		}
+		roomDetailsDialog?.setMessage(message)
+		header.setOnClickListener {
+			if (isFinishing || isDestroyed) return@setOnClickListener
+			if (roomDetailsDialog?.isShowing == true) return@setOnClickListener
+			val dialog = AlertDialog.Builder(this)
+				.setTitle(R.string.connector_room_details)
+				.setMessage(message)
+				.setPositiveButton(android.R.string.ok, null)
+				.show()
+			roomDetailsDialog = dialog
+			dialog.setOnDismissListener {
+				if (roomDetailsDialog === dialog) roomDetailsDialog = null
+			}
+		}
+	}
+
 	private fun showMessages(
 		loadGeneration: Long,
 		state: ConnectorConversationMessageListState,
@@ -1665,6 +1957,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			try {
 				if (!loadOwner.owns(loadGeneration)) return@runOnUiThread
 				if (availabilityState == EMPTY) roomAlias = canonicalAlias
+				if (connector?.source?.id == ConnectorSources.MATRIX_ID) {
+					bindRoomDetails(topic, canonicalAlias)
+				}
 				bindTopic(
 					supportActionBar,
 					topic,
@@ -1914,12 +2209,20 @@ class ConnectorConversationActivity : BriarActivity() {
 				.show()
 		}
 		updateFindUi()
+		reconcileReplyTarget(state.messages)
 		invalidateOptionsMenu()
 		updateComposeBarVisibility()
 	}
 
-	private fun onFindQueryChanged(query: String) {
-		searchState = searchState.withQuery(query, messageState.messages)
+	private fun onFindQueryChanged() {
+		val isMatrix = connector?.source?.id == ConnectorSources.MATRIX_ID
+		searchState = searchState.withQuery(
+			findQuery.text.toString(),
+			messageState.messages,
+			if (isMatrix) findSender?.text?.toString().orEmpty().trim() else "",
+			isMatrix && findWholeWord?.isChecked == true,
+			isMatrix && findLinksOnly?.isChecked == true,
+		)
 		updateFindUi()
 		scrollToSelectedMatch()
 	}
@@ -1930,14 +2233,23 @@ class ConnectorConversationActivity : BriarActivity() {
 		scrollToSelectedMatch()
 	}
 
+	private fun closeFind() {
+		// Hide first so none of the input resets search with a partially cleared filter.
+		findBar.visibility = View.GONE
+		searchState = ConnectorConversationSearchState()
+		findQuery.setText("")
+		findSender?.setText("")
+		findWholeWord?.isChecked = false
+		findLinksOnly?.isChecked = false
+		updateFindUi()
+	}
+
 	private fun toggleFind() {
 		if (findBar.visibility == View.VISIBLE) {
-			findBar.visibility = View.GONE
-			findQuery.setText("")
-			searchState = ConnectorConversationSearchState()
-			updateFindUi()
+			closeFind()
 		} else {
 			findBar.visibility = View.VISIBLE
+			updateFindUi()
 			findQuery.requestFocus()
 		}
 	}
@@ -2002,6 +2314,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun updateFindUi() {
+		val isMatrix = connector?.source?.id == ConnectorSources.MATRIX_ID
+		findSender?.visibility = if (isMatrix) View.VISIBLE else View.GONE
+		findWholeWord?.visibility = if (isMatrix) View.VISIBLE else View.GONE
+		findLinksOnly?.visibility = if (isMatrix) View.VISIBLE else View.GONE
 		findCount.text = when {
 			!searchState.isActive -> ""
 			searchState.matchCount == 0 -> getString(R.string.connector_conversation_find_no_matches)
@@ -2129,10 +2445,73 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun onReplyClicked(item: ConnectorConversationMessageItem) {
-		if (replySender == null || sendInFlight || composeBar.visibility != View.VISIBLE) return
-		if (item.connectorThreadId != threadId || !ConnectorReplyTarget.canReplyTo(item)) return
-		setReplyTarget(ConnectorReplyTarget.from(item, resources))
-		composeText.requestFocus()
+		selectReplyTarget(item)
+	}
+
+	internal fun selectReplyTarget(item: ConnectorConversationMessageItem) {
+		if (isFinishing || isDestroyed) return
+		if (!::composeBar.isInitialized || !::composeText.isInitialized) return
+		val activeConnector = connector ?: return
+		if (replySender == null ||
+			sendInFlight ||
+			composeBar.visibility != View.VISIBLE ||
+			!activeConnector.isEnabled() ||
+			!activeConnector.isAuthorized()
+		) {
+			return
+		}
+		if (item.connectorSource != activeConnector.source ||
+			item.connectorThreadId != threadId ||
+			!ConnectorReplyTarget.canReplyTo(item)
+		) {
+			return
+		}
+		val resolved = messageState.messages.firstOrNull {
+			it.localEchoStatus == null &&
+				it.connectorSource == item.connectorSource &&
+				it.connectorThreadId == item.connectorThreadId &&
+				it.connectorMessageId == item.connectorMessageId
+		} ?: item
+		if (!ConnectorReplyTarget.canReplyTo(resolved)) return
+		val previous = replyTarget
+		val next = ConnectorReplyTarget.from(resolved, resources)
+		val switched = previous != null && previous.messageId != next.messageId
+		val selectionStart = composeText.selectionStart
+		val selectionEnd = composeText.selectionEnd
+		setReplyTarget(next)
+		if (!composeText.hasFocus()) {
+			composeText.requestFocus()
+		}
+		val length = composeText.text?.length ?: 0
+		if (selectionStart in 0..length &&
+			selectionEnd in 0..length &&
+			(composeText.selectionStart != selectionStart || composeText.selectionEnd != selectionEnd)
+		) {
+			composeText.setSelection(selectionStart, selectionEnd)
+		}
+		if (switched) {
+			Toast.makeText(this, R.string.connector_reply_target_switched, Toast.LENGTH_SHORT).show()
+		}
+	}
+
+	private fun reconcileReplyTarget(messages: List<ConnectorConversationMessageItem>) {
+		if (sendInFlight) return
+		val currentTarget = replyTarget ?: return
+		val activeSource = connector?.source ?: return
+		val loaded = messages.firstOrNull {
+			it.localEchoStatus == null &&
+				it.connectorSource == activeSource &&
+				it.connectorThreadId == threadId &&
+				it.connectorMessageId == currentTarget.messageId
+		} ?: return
+		if (!ConnectorReplyTarget.canReplyTo(loaded)) {
+			setReplyTarget(null)
+		} else {
+			val updated = ConnectorReplyTarget.from(loaded, resources)
+			if (updated != currentTarget) {
+				setReplyTarget(updated)
+			}
+		}
 	}
 
 	internal fun setReplyTarget(target: ConnectorReplyTarget?) {
@@ -2474,6 +2853,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeForwardDialog = ConnectorForwardTargetPicker.showConfirmDialog(
 			this,
 			target,
+			messageText = item.text,
 			onConfirm = {
 				sendForwardedMessage(item.text, sender, target.threadId)
 			},
@@ -2588,9 +2968,21 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	// The local row changes only after the provider accepted the edit; failures keep the original.
-	internal fun confirmEditMessage(targetThreadId: String, connectorMessageId: String, text: String) {
+	internal fun confirmEditMessage(
+		targetThreadId: String,
+		connectorMessageId: String,
+		text: String,
+		originalText: String? = null,
+	) {
 		val editor = connector as? ConnectorMessageEditor ?: return
 		if (text.isBlank()) return
+		val baseline = originalText ?: messageState.messages.firstOrNull {
+			it.connectorThreadId == targetThreadId &&
+				it.connectorMessageId == connectorMessageId &&
+				it.localEchoStatus == null &&
+				it.type == ConnectorMessageType.TEXT
+		}?.text
+		if (baseline != null && !canSubmitMessageEdit(baseline, text)) return
 		try {
 			ioExecutor.execute {
 				val success = editor.editTextMessage(targetThreadId, connectorMessageId, text)
@@ -2755,17 +3147,57 @@ class ConnectorConversationActivity : BriarActivity() {
 		val activeDownloader = connector as? ConnectorFileDownloader ?: return
 		val attachment = item.attachment ?: return
 
-		val declaredSize = attachment.size
-		if (declaredSize == null ||
-			declaredSize <= 0L ||
-			declaredSize > ConnectorFileDownloader.MAX_FILE_BYTES
-		) {
-			submitMessageState(
-				messageState.updateDownloadState(echoId, ConnectorDownloadState.FAILED, null),
-			)
+		if (isDownloadSizeBlocked(attachment.size)) {
+			showDownloadBlockedDialog(item, attachment)
 			return
 		}
+		startFileDownload(item, attachment, activeDownloader)
+	}
 
+	private fun showDownloadBlockedDialog(
+		item: ConnectorConversationMessageItem,
+		attachment: ConnectorAttachmentMetadata,
+	) {
+		if (isFinishing || isDestroyed) return
+		val fallbackName = getString(
+			if (item.type == ConnectorMessageType.PHOTO) {
+				R.string.connector_message_photo
+			} else {
+				R.string.connector_message_file
+			},
+		)
+		val safeName = ConnectorFileMetadataFormatter.sanitizeFileName(
+			attachment.fileName,
+			fallbackName,
+		)
+		val formattedSize = ConnectorFileMetadataFormatter.formatFileSize(this, attachment.size)
+		val notice = if (formattedSize != null) {
+			getString(R.string.connector_download_blocked_large_message, safeName, formattedSize)
+		} else {
+			getString(R.string.connector_download_blocked_unknown_size_message, safeName)
+		}
+		activeDownloadNoticeDialog?.dismiss()
+		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_download_blocked_title)
+			.setMessage(notice)
+			.setPositiveButton(android.R.string.ok, null)
+			.create()
+		dialog.setOnDismissListener {
+			if (activeDownloadNoticeDialog === dialog) {
+				activeDownloadNoticeDialog = null
+			}
+		}
+		activeDownloadNoticeDialog = dialog
+		dialog.show()
+	}
+
+	private fun startFileDownload(
+		item: ConnectorConversationMessageItem,
+		attachment: ConnectorAttachmentMetadata,
+		activeDownloader: ConnectorFileDownloader,
+	) {
+		val echoId = item.stableId
+		val isImage = item.type == ConnectorMessageType.PHOTO
 		val cancelFlag = AtomicBoolean(false)
 		activeDownloads[echoId] = cancelFlag
 		submitMessageState(
@@ -2851,6 +3283,91 @@ class ConnectorConversationActivity : BriarActivity() {
 				)
 			}
 		}
+	}
+
+	internal fun showDownloadedFiles() {
+		if (isFinishing || isDestroyed) return
+		val owner = connector ?: return
+		if (owner.source.id != ConnectorSources.MATRIX_ID ||
+			!owner.isEnabled() ||
+			!hasValidThreadId(threadId)
+		) {
+			return
+		}
+		val room = threadId
+		val items = loadedDownloadedFiles(messageState.messages, room)
+		if (items.isEmpty()) {
+			Toast.makeText(this, R.string.connector_no_downloaded_files, Toast.LENGTH_SHORT).show()
+			return
+		}
+		val labels = Array(items.size) { index -> formatDownloadedFileLabel(items[index]) }
+		activeDownloadedFilesDialog?.dismiss()
+		var handled = false
+		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_downloaded_files)
+			.setItems(labels) { dialogInterface, which ->
+				if (handled) return@setItems
+				handled = true
+				dialogInterface.dismiss()
+				items.getOrNull(which)?.let { selected ->
+					openLoadedDownloadedFile(selected, room, owner)
+				}
+			}
+			.setNegativeButton(R.string.cancel, null)
+			.create()
+		dialog.setOnDismissListener {
+			if (activeDownloadedFilesDialog === dialog) {
+				activeDownloadedFilesDialog = null
+			}
+		}
+		activeDownloadedFilesDialog = dialog
+		dialog.show()
+	}
+
+	private fun formatDownloadedFileLabel(item: ConnectorConversationMessageItem): String {
+		val name = ConnectorFileMetadataFormatter.sanitizeFileName(
+			item.attachment?.fileName,
+			getString(R.string.connector_message_file),
+		)
+		val mime = ConnectorFileMetadataFormatter.sanitizeMimeType(item.attachment?.mimeType)
+		val size = ConnectorFileMetadataFormatter.formatFileSize(
+			this,
+			item.attachment?.size?.takeIf { it > 0L } ?: item.downloadedFile?.length(),
+		)
+		val details = ConnectorFileMetadataFormatter.formatFileDetails(resources, mime, size)
+		return if (details.isNotEmpty()) {
+			getString(R.string.connector_file_details, name, details)
+		} else {
+			name
+		}
+	}
+
+	private fun openLoadedDownloadedFile(
+		selected: ConnectorConversationMessageItem,
+		room: String,
+		owner: ReadOnlyConnector,
+	) {
+		if (isFinishing || isDestroyed || connector !== owner || threadId != room) return
+		val current = messageState.messages.firstOrNull {
+			it.stableId == selected.stableId &&
+				it.connectorSource == ConnectorSources.MATRIX &&
+				it.connectorThreadId == room &&
+				it.localEchoStatus == null &&
+				it.type == ConnectorMessageType.FILE &&
+				it.downloadState == ConnectorDownloadState.DOWNLOADED &&
+				it.downloadedFile == selected.downloadedFile
+		}
+		val file = current?.downloadedFile
+		if (current == null || file == null || !file.isFile) {
+			if (current != null) clearMissingCachedDownload(current.stableId)
+			Toast.makeText(
+				this,
+				R.string.connector_downloaded_file_unavailable,
+				Toast.LENGTH_SHORT,
+			).show()
+			return
+		}
+		openDownloadedFile(file, current.attachment?.mimeType, current.stableId)
 	}
 
 	/** MX-056: images open in-app rather than through external viewers. */
@@ -3106,6 +3623,9 @@ internal fun markMessageDeleted(
 	return state.copy(messages = messages)
 }
 
+internal fun canSubmitMessageEdit(originalText: String, proposedText: String): Boolean =
+	proposedText.isNotBlank() && proposedText != originalText
+
 class ConnectorEditMessageDialogFragment : DialogFragment() {
 	companion object {
 		const val TAG = "ConnectorEditMessageDialogFragment"
@@ -3126,30 +3646,142 @@ class ConnectorEditMessageDialogFragment : DialogFragment() {
 		}
 	}
 
+	private var originalText = ""
+	private var proposedInput: EditText? = null
+	private var handled = false
+
 	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
 		val activity = requireActivity() as ConnectorConversationActivity
 		val args = requireArguments()
 		val threadId = args.getString(ARG_THREAD_ID)!!
 		val messageId = args.getString(ARG_MESSAGE_ID)!!
-		// A stable id lets the dialog restore in-progress text after rotation.
-		val input = EditText(activity).apply {
-			id = android.R.id.edit
-			setText(args.getString(ARG_TEXT))
-		}
+		originalText = args.getString(ARG_TEXT).orEmpty()
+		handled = false
 		val builder = AlertDialog.Builder(activity, R.style.BriarDialogTheme)
+		val dialogContext = builder.context
+		val density = dialogContext.resources.displayMetrics.density
+		val horizontalPadding = (24 * density).toInt()
+		val verticalSpacing = (12 * density).toInt()
+		val originalLabel = TextView(dialogContext).apply {
+			setText(R.string.connector_edit_original_label)
+			setTypeface(typeface, Typeface.BOLD)
+		}
+		val originalView = TextView(dialogContext).apply {
+			id = android.R.id.text1
+			text = originalText
+		}
+		val proposedLabel = TextView(dialogContext).apply {
+			setText(R.string.connector_edit_proposed_label)
+			setTypeface(typeface, Typeface.BOLD)
+			labelFor = android.R.id.edit
+		}
+		// A stable id lets the dialog restore in-progress text after rotation.
+		val input = EditText(dialogContext).apply {
+			id = android.R.id.edit
+			setText(originalText)
+			setSelection(originalText.length)
+		}
+		proposedInput = input
+		val content = LinearLayout(dialogContext).apply {
+			orientation = LinearLayout.VERTICAL
+			setPadding(horizontalPadding, verticalSpacing, horizontalPadding, 0)
+			addView(
+				originalLabel,
+				LinearLayout.LayoutParams(
+					LinearLayout.LayoutParams.MATCH_PARENT,
+					LinearLayout.LayoutParams.WRAP_CONTENT,
+				),
+			)
+			addView(
+				originalView,
+				LinearLayout.LayoutParams(
+					LinearLayout.LayoutParams.MATCH_PARENT,
+					LinearLayout.LayoutParams.WRAP_CONTENT,
+				).apply { topMargin = verticalSpacing / 3 },
+			)
+			addView(
+				proposedLabel,
+				LinearLayout.LayoutParams(
+					LinearLayout.LayoutParams.MATCH_PARENT,
+					LinearLayout.LayoutParams.WRAP_CONTENT,
+				).apply { topMargin = verticalSpacing },
+			)
+			addView(
+				input,
+				LinearLayout.LayoutParams(
+					LinearLayout.LayoutParams.MATCH_PARENT,
+					LinearLayout.LayoutParams.WRAP_CONTENT,
+				),
+			)
+		}
+		val scroll = ScrollView(dialogContext).apply { addView(content) }
+		builder
 			.setTitle(R.string.connector_conversation_edit)
-			.setView(input)
-			.setPositiveButton(R.string.connector_conversation_edit_save) { _, _ ->
-				activity.confirmEditMessage(threadId, messageId, input.text.toString())
-			}
+			.setView(scroll)
+			.setPositiveButton(R.string.connector_conversation_edit_save, null)
 			.setNegativeButton(R.string.cancel, null)
 		if (activity.canDeleteMessages()) {
 			builder.setNeutralButton(R.string.delete) { _, _ ->
-				activity.showDeleteConfirmation(threadId, messageId)
+				if (!handled) {
+					handled = true
+					activity.showDeleteConfirmation(threadId, messageId)
+				}
 			}
 		}
-		return builder
-			.create()
+		val dialog = builder.create()
+		input.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				updateSaveButton(dialog)
+			}
+		})
+		dialog.setOnShowListener { bindPositiveButton(dialog, activity, threadId, messageId) }
+		return dialog
+	}
+
+	override fun onStart() {
+		super.onStart()
+		val alert = dialog as? AlertDialog ?: return
+		val activity = activity as? ConnectorConversationActivity ?: return
+		val args = arguments ?: return
+		val threadId = args.getString(ARG_THREAD_ID) ?: return
+		val messageId = args.getString(ARG_MESSAGE_ID) ?: return
+		bindPositiveButton(alert, activity, threadId, messageId)
+	}
+
+	override fun onDestroyView() {
+		proposedInput = null
+		super.onDestroyView()
+	}
+
+	private fun bindPositiveButton(
+		dialog: AlertDialog,
+		activity: ConnectorConversationActivity,
+		threadId: String,
+		messageId: String,
+	) {
+		val saveButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE) ?: return
+		updateSaveButton(dialog)
+		saveButton.setOnClickListener {
+			val proposed = proposedInput?.text?.toString().orEmpty()
+			if (!handled &&
+				!activity.isFinishing &&
+				!activity.isDestroyed &&
+				canSubmitMessageEdit(originalText, proposed)
+			) {
+				handled = true
+				activity.confirmEditMessage(threadId, messageId, proposed, originalText)
+				dialog.dismiss()
+			}
+		}
+	}
+
+	private fun updateSaveButton(dialog: AlertDialog) {
+		val proposed = proposedInput?.text?.toString().orEmpty()
+		dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.isEnabled =
+			!handled &&
+			canSubmitMessageEdit(originalText, proposed)
 	}
 }
 

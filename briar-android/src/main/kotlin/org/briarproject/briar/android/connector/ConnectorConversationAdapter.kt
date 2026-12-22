@@ -1,13 +1,22 @@
 package org.briarproject.briar.android.connector
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.os.Build
+import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
@@ -44,7 +53,32 @@ internal class ConnectorConversationAdapter(
 	var onForwardClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onSaveCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onDecryptClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+	var onLinkLongClicked: ((String) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
+
+	private val expandedEventKeys = LinkedHashSet<Pair<String, String>>()
+
+	private fun isExpanded(item: ConnectorConversationMessageItem): Boolean {
+		val key = expandKey(item) ?: return false
+		return key in expandedEventKeys
+	}
+
+	private fun toggleExpanded(item: ConnectorConversationMessageItem): Boolean {
+		val key = expandKey(item) ?: return false
+		return if (expandedEventKeys.remove(key)) {
+			false
+		} else {
+			if (expandedEventKeys.size >= MAX_EXPANDED_EVENTS) {
+				val oldest = expandedEventKeys.iterator()
+				if (oldest.hasNext()) {
+					oldest.next()
+					oldest.remove()
+				}
+			}
+			expandedEventKeys.add(key)
+			true
+		}
+	}
 
 	override fun getItemViewType(position: Int): Int = when (getItem(position)) {
 		is ConnectorConversationRow.Message -> VIEW_TYPE_MESSAGE
@@ -75,6 +109,7 @@ internal class ConnectorConversationAdapter(
 			onSaveCopyClicked,
 		).apply {
 			onLinkClicked = this@ConnectorConversationAdapter.onLinkClicked
+			onLinkLongClicked = this@ConnectorConversationAdapter.onLinkLongClicked
 		}
 	}
 
@@ -86,10 +121,12 @@ internal class ConnectorConversationAdapter(
 				it.editsOwnText = editsOwnText
 				it.onReplyPreviewClicked = onReplyPreviewClicked
 				it.onLinkClicked = onLinkClicked
+				it.onLinkLongClicked = onLinkLongClicked
 				it.onCopyClicked = onCopyClicked
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
-				it.bind(row.item)
+				it.onExpandToggleClicked = ::toggleExpanded
+				it.bind(row.item, isExpanded(row.item))
 				val retry = holder.itemView.findViewById<View>(R.id.connectorDecryptRetry)
 				retry.visibility = if (row.item.type == ConnectorMessageType.UNDECRYPTABLE &&
 					!row.item.decryptionSessionId.isNullOrBlank() &&
@@ -159,11 +196,16 @@ internal class ConnectorConversationAdapter(
 		var onReplyPreviewClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
+		var onLinkLongClicked: ((String) -> Unit)? = null
+		internal var onExpandToggleClicked: ((ConnectorConversationMessageItem) -> Boolean)? = null
 		private val sender: TextView =
 			itemView.findViewById(R.id.connectorMessageSender)
 		private val replyPreview: TextView = itemView.findViewById(R.id.connectorReplyPreview)
 		private val text: TextView =
 			itemView.findViewById(R.id.connectorMessageText)
+		private val expandToggle: Button =
+			itemView.findViewById(R.id.connectorMessageExpandToggle)
+		private var isMessageExpanded: Boolean = false
 		private val defaultTypeface: Typeface? = text.typeface
 		private val defaultTextColors = text.textColors
 		private val secondaryTextColors = itemView.context.obtainStyledAttributes(
@@ -207,6 +249,7 @@ internal class ConnectorConversationAdapter(
 			boundThreadId = null
 			boundMessageId = null
 			onLinkClicked = null
+			onLinkLongClicked = null
 			thumbnail.setImageDrawable(null)
 			thumbnail.visibility = View.GONE
 			sender.text = ""
@@ -223,9 +266,17 @@ internal class ConnectorConversationAdapter(
 			fileLayout.isLongClickable = false
 			text.typeface = defaultTypeface
 			text.setTextColor(defaultTextColors)
+			onExpandToggleClicked = null
+			isMessageExpanded = false
+			text.maxLines = Int.MAX_VALUE
+			text.ellipsize = null
+			expandToggle.setOnClickListener(null)
+			expandToggle.isClickable = false
+			expandToggle.text = ""
+			expandToggle.visibility = View.GONE
 		}
 
-		fun bind(item: ConnectorConversationMessageItem) {
+		fun bind(item: ConnectorConversationMessageItem, isExpanded: Boolean = false) {
 			val reply = item.replyReference
 			replyPreview.text = reply?.preview ?: itemView.context.getString(
 				R.string.connector_reply_original_unavailable,
@@ -342,30 +393,12 @@ internal class ConnectorConversationAdapter(
 				replyText
 			}
 			val showChips = item.connectorSource == ConnectorSources.MATRIX &&
-				item.reactions.any { it.senderIds.isNotEmpty() }
+				item.reactions.any { it.senderIds.isNotEmpty() || it.isOwn }
 			reactionChips.removeAllViews()
 			reactionChips.visibility = if (showChips) View.VISIBLE else View.GONE
 			if (showChips) {
 				item.reactions.forEach { reaction ->
-					val chip = TextView(itemView.context)
-					chip.text = text.resources.getString(
-						R.string.connector_message_reaction_summary,
-						reaction.key,
-						reaction.count,
-					)
-					val touchTarget = (48 * text.resources.displayMetrics.density).toInt()
-					chip.minHeight = touchTarget
-					chip.minWidth = touchTarget
-					chip.gravity = Gravity.CENTER
-					val padding = touchTarget / 6
-					chip.setPadding(padding, 0, padding, 0)
-					if (reaction.senderIds.isNotEmpty()) {
-						chip.setOnLongClickListener {
-							showReactionSenders(reaction)
-							true
-						}
-					}
-					reactionChips.addView(chip)
+					reactionChips.addView(buildReactionChip(reaction))
 				}
 			}
 			val allReactions = if (item.reactions.isEmpty()) {
@@ -519,13 +552,30 @@ internal class ConnectorConversationAdapter(
 				defaultTypeface
 			}
 			if (item.type == ConnectorMessageType.TEXT) {
-				ConnectorMessageLinks.linkify(text, onLinkClicked)
+				ConnectorMessageLinks.linkify(
+					text,
+					onLinkClicked,
+					onLinkLongClicked ?: ::showLinkInspectionDialog,
+				)
 			} else {
 				text.movementMethod = null
 				text.isFocusable = false
 				text.isClickable = false
 				text.isLongClickable = false
 				text.setOnLongClickListener(null)
+			}
+			val collapsible = isCollapsibleBody(item)
+			isMessageExpanded = collapsible && isExpanded
+			applyBodyExpansion(collapsible, isMessageExpanded)
+			if (collapsible) {
+				expandToggle.setOnClickListener {
+					val expanded = onExpandToggleClicked?.invoke(item) ?: !isMessageExpanded
+					isMessageExpanded = expanded
+					applyBodyExpansion(collapsible = true, expanded = expanded)
+				}
+			} else {
+				expandToggle.setOnClickListener(null)
+				expandToggle.isClickable = false
 			}
 			direction.setText(
 				when (item.localEchoStatus) {
@@ -619,6 +669,112 @@ internal class ConnectorConversationAdapter(
 					canSaveCopy -> onSaveCopyClicked?.invoke(item)
 				}
 				actionCount > 0
+			}
+		}
+
+		private fun applyBodyExpansion(collapsible: Boolean, expanded: Boolean) {
+			if (!collapsible) {
+				text.maxLines = Int.MAX_VALUE
+				text.ellipsize = null
+				expandToggle.text = ""
+				expandToggle.visibility = View.GONE
+				return
+			}
+			if (expanded) {
+				text.maxLines = Int.MAX_VALUE
+				text.ellipsize = null
+				expandToggle.setText(R.string.connector_message_show_less)
+			} else {
+				text.maxLines = COLLAPSED_MAX_LINES
+				text.ellipsize = TextUtils.TruncateAt.END
+				expandToggle.setText(R.string.connector_message_show_more)
+			}
+			expandToggle.visibility = View.VISIBLE
+		}
+
+		private fun showLinkInspectionDialog(url: String) {
+			val activity = findActivity(itemView.context)
+			if (activity != null && (activity.isFinishing || activity.isDestroyed)) return
+			val dialog = AlertDialog.Builder(itemView.context, R.style.BriarDialogTheme)
+				.setTitle(R.string.connector_link_inspect_title)
+				.setMessage(url)
+				.setPositiveButton(R.string.connector_link_inspect_copy) { _, _ ->
+					copyLinkToClipboard(itemView.context, url)
+				}
+				.setNegativeButton(R.string.close, null)
+				.show()
+			dialog.findViewById<TextView>(android.R.id.message)?.apply {
+				typeface = Typeface.MONOSPACE
+				setTextIsSelectable(true)
+			}
+		}
+
+		private fun buildReactionChip(reaction: ConnectorReactionSummary): TextView {
+			val context = itemView.context
+			val resources = text.resources
+			val density = resources.displayMetrics.density
+			val touchTarget = (48 * density).toInt()
+			val horizontalInset = (4 * density).toInt()
+			val verticalInset = (6 * density).toInt()
+			val horizontalPadding = (touchTarget / 6) + horizontalInset
+			val verticalPadding = verticalInset + (4 * density).toInt()
+			val accentColor = ContextCompat.getColor(context, R.color.briar_accent)
+			val pill = GradientDrawable().apply {
+				shape = GradientDrawable.RECTANGLE
+				cornerRadius = 16f * density
+				if (reaction.isOwn) {
+					setColor(ColorUtils.setAlphaComponent(accentColor, 40))
+					setStroke(maxOf(1, (1.5f * density).toInt()), accentColor)
+				} else {
+					setColor(android.graphics.Color.TRANSPARENT)
+					setStroke(
+						maxOf(1, density.toInt()),
+						ContextCompat.getColor(context, R.color.msg_stroke),
+					)
+				}
+			}
+			return TextView(context).apply {
+				text = resources.getString(
+					R.string.connector_message_reaction_summary,
+					reaction.key,
+					reaction.count,
+				)
+				isSelected = reaction.isOwn
+				ViewCompat.setStateDescription(
+					this,
+					if (reaction.isOwn) {
+						resources.getString(R.string.connector_reaction_own_state)
+					} else {
+						null
+					},
+				)
+				if (reaction.isOwn) {
+					setTextColor(accentColor)
+				} else {
+					setTextColor(defaultTextColors)
+				}
+				typeface = if (reaction.isOwn) {
+					Typeface.create(defaultTypeface, Typeface.BOLD)
+				} else {
+					defaultTypeface
+				}
+				background = InsetDrawable(
+					pill,
+					horizontalInset,
+					verticalInset,
+					horizontalInset,
+					verticalInset,
+				)
+				minHeight = touchTarget
+				minWidth = touchTarget
+				gravity = Gravity.CENTER
+				setPadding(horizontalPadding, verticalPadding, horizontalPadding, verticalPadding)
+				if (reaction.senderIds.isNotEmpty()) {
+					setOnLongClickListener {
+						showReactionSenders(reaction)
+						true
+					}
+				}
 			}
 		}
 
@@ -743,9 +899,66 @@ internal class ConnectorConversationAdapter(
 		}
 	}
 
-	private companion object {
-		const val VIEW_TYPE_MESSAGE = 0
-		const val VIEW_TYPE_DAY_SEPARATOR = 1
+	internal companion object {
+		private const val VIEW_TYPE_MESSAGE = 0
+		private const val VIEW_TYPE_DAY_SEPARATOR = 1
+		private const val MAX_EXPANDED_EVENTS = 200
+		const val COLLAPSED_MAX_LINES = 8
+		const val COLLAPSE_CHAR_THRESHOLD = 480
+
+		private fun findActivity(context: Context): Activity? {
+			var ctx: Context? = context
+			while (ctx is ContextWrapper) {
+				if (ctx is Activity) return ctx
+				ctx = ctx.baseContext
+			}
+			return null
+		}
+
+		internal fun copyLinkToClipboard(
+			context: Context,
+			url: String,
+			sdkInt: Int = Build.VERSION.SDK_INT,
+		) {
+			val clipboard =
+				context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+			clipboard.setPrimaryClip(ClipData.newPlainText(null, url))
+			if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+				Toast.makeText(
+					context,
+					R.string.connector_link_copied_toast,
+					Toast.LENGTH_SHORT,
+				).show()
+			}
+		}
+
+		internal fun expandKey(item: ConnectorConversationMessageItem): Pair<String, String>? {
+			if (item.connectorSource != ConnectorSources.MATRIX ||
+				item.type != ConnectorMessageType.TEXT ||
+				item.connectorMessageId.isBlank()
+			) {
+				return null
+			}
+			return item.connectorThreadId to item.connectorMessageId
+		}
+
+		internal fun isCollapsibleBody(item: ConnectorConversationMessageItem): Boolean {
+			if (expandKey(item) == null) return false
+			return isLongBody(item.text)
+		}
+
+		internal fun isLongBody(text: CharSequence): Boolean {
+			if (text.length > COLLAPSE_CHAR_THRESHOLD) return true
+			var lines = 1
+			for (i in 0 until text.length) {
+				val c = text[i]
+				if (c == '\n' || (c == '\r' && (i + 1 >= text.length || text[i + 1] != '\n'))) {
+					lines++
+					if (lines > COLLAPSED_MAX_LINES) return true
+				}
+			}
+			return false
+		}
 	}
 }
 
