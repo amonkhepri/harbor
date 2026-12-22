@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.text.TextUtils
+import android.text.format.DateFormat
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -36,6 +37,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorSources
+import java.util.Date
 import java.util.Locale
 
 internal class ConnectorConversationAdapter(
@@ -58,6 +60,14 @@ internal class ConnectorConversationAdapter(
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
 
 	private val expandedEventKeys = LinkedHashSet<Pair<String, String>>()
+
+	/** Session-only: Matrix rows show their localized time of day instead of a relative date. */
+	var showExactTimes: Boolean = false
+		set(value) {
+			if (field == value) return
+			field = value
+			notifyItemRangeChanged(0, itemCount)
+		}
 
 	private fun isExpanded(item: ConnectorConversationMessageItem): Boolean {
 		val key = expandKey(item) ?: return false
@@ -129,7 +139,7 @@ internal class ConnectorConversationAdapter(
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.onExpandToggleClicked = ::toggleExpanded
-				it.bind(row.item, isExpanded(row.item))
+				it.bind(row.item, isExpanded(row.item), showExactTimes)
 				val retry = holder.itemView.findViewById<View>(R.id.connectorDecryptRetry)
 				retry.visibility = if (row.item.type == ConnectorMessageType.UNDECRYPTABLE &&
 					!row.item.decryptionSessionId.isNullOrBlank() &&
@@ -280,7 +290,11 @@ internal class ConnectorConversationAdapter(
 			expandToggle.visibility = View.GONE
 		}
 
-		fun bind(item: ConnectorConversationMessageItem, isExpanded: Boolean = false) {
+		fun bind(
+			item: ConnectorConversationMessageItem,
+			isExpanded: Boolean = false,
+			showExactTime: Boolean = false,
+		) {
 			val reply = item.replyReference
 			replyPreview.text = reply?.preview ?: itemView.context.getString(
 				R.string.connector_reply_original_unavailable,
@@ -599,7 +613,12 @@ internal class ConnectorConversationAdapter(
 				},
 			)
 			date.visibility = if (item.dateMillis > 0) View.VISIBLE else View.GONE
-			date.text = if (item.dateMillis > 0) formatDate(date.context, item.dateMillis) else ""
+			date.text = when {
+				item.dateMillis <= 0 -> ""
+				showExactTime && item.connectorSource == ConnectorSources.MATRIX ->
+					DateFormat.getTimeFormat(date.context).format(Date(item.dateMillis))
+				else -> formatDate(date.context, item.dateMillis)
+			}
 			if (item.connectorSource == ConnectorSources.MATRIX && item.dateMillis > 0) {
 				date.setOnClickListener {
 					val locale =
