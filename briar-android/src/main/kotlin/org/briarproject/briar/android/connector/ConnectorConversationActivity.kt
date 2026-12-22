@@ -213,6 +213,28 @@ internal fun loadedDownloadedFiles(
 			item.downloadedFile?.isFile == true
 	}
 
+private val QUOTE_LINE_BREAK = Regex("\\r\\n|[\\r\\n\\u0085\\u2028\\u2029]")
+
+internal fun canCopyAsQuote(item: ConnectorConversationMessageItem): Boolean =
+	item.connectorSource == ConnectorSources.MATRIX &&
+		!item.isOutgoing &&
+		item.localEchoStatus == null &&
+		item.type == ConnectorMessageType.TEXT &&
+		item.text.isNotBlank()
+
+internal fun formatPlainQuotation(item: ConnectorConversationMessageItem): String? {
+	if (!canCopyAsQuote(item)) return null
+	val author = ConnectorConversationActivity.normalizeHeaderText(item.sender)
+	val quotedLines = item.text
+		.split(QUOTE_LINE_BREAK)
+		.map { line -> if (line.isEmpty()) ">" else "> $line" }
+	return if (author != null) {
+		(listOf("> $author:") + quotedLines).joinToString("\n")
+	} else {
+		quotedLines.joinToString("\n")
+	}
+}
+
 internal fun shouldShowJumpToLatest(lastVisibleItemPosition: Int, itemCount: Int): Boolean {
 	if (itemCount <= 0 || lastVisibleItemPosition < 0) return false
 	return lastVisibleItemPosition < itemCount - 1
@@ -548,7 +570,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			null -> null
 		}
 
-		private fun normalizeHeaderText(topic: String?): String? {
+		internal fun normalizeHeaderText(topic: String?): String? {
 			val text = StringBuilder()
 			var index = 0
 			while (topic != null && index < topic.length) {
@@ -768,6 +790,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		adapter.onSaveCopyClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onSaveCopyClicked else null
+		adapter.onCopyQuoteClicked =
+			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyQuoteClicked else null
 		imageSender = connector as? ConnectorImageSender
 		fileSender = connector as? ConnectorFileSender
 		readMarker = connector as? ConnectorReadMarker
@@ -1038,6 +1062,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			adapter.onSaveCopyClicked =
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onSaveCopyClicked else null
+			adapter.onCopyQuoteClicked =
+				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyQuoteClicked else null
 			imageSender = connector as? ConnectorImageSender
 			fileSender = connector as? ConnectorFileSender
 			readMarker = connector as? ConnectorReadMarker
@@ -2755,6 +2781,43 @@ class ConnectorConversationActivity : BriarActivity() {
 			Toast.makeText(
 				this,
 				R.string.connector_conversation_text_copied_toast,
+				Toast.LENGTH_SHORT,
+			).show()
+		}
+	}
+
+	internal fun onCopyQuoteClicked(
+		item: ConnectorConversationMessageItem,
+		sdkInt: Int = Build.VERSION.SDK_INT,
+	) {
+		if (isFinishing || isDestroyed) return
+		val activeConnector = connector
+		if (activeConnector != null &&
+			(
+				activeConnector.source.id != ConnectorSources.MATRIX_ID ||
+					item.connectorSource != activeConnector.source
+				)
+		) {
+			return
+		}
+		if (threadId.isNotEmpty() && item.connectorThreadId != threadId) return
+		val resolved = if (item.connectorMessageId.isNotBlank()) {
+			messageState.messages.firstOrNull {
+				it.localEchoStatus == null &&
+					it.connectorSource == item.connectorSource &&
+					it.connectorThreadId == item.connectorThreadId &&
+					it.connectorMessageId == item.connectorMessageId
+			} ?: item
+		} else {
+			item
+		}
+		val quote = formatPlainQuotation(resolved) ?: return
+		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, quote))
+		if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+			Toast.makeText(
+				this,
+				R.string.connector_quote_copied_toast,
 				Toast.LENGTH_SHORT,
 			).show()
 		}

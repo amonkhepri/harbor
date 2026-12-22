@@ -54,6 +54,7 @@ internal class ConnectorConversationAdapter(
 	var onSaveCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onDecryptClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onLinkLongClicked: ((String) -> Unit)? = null,
+	var onCopyQuoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
 
 	private val expandedEventKeys = LinkedHashSet<Pair<String, String>>()
@@ -110,6 +111,7 @@ internal class ConnectorConversationAdapter(
 		).apply {
 			onLinkClicked = this@ConnectorConversationAdapter.onLinkClicked
 			onLinkLongClicked = this@ConnectorConversationAdapter.onLinkLongClicked
+			onCopyQuoteClicked = this@ConnectorConversationAdapter.onCopyQuoteClicked
 		}
 	}
 
@@ -123,6 +125,7 @@ internal class ConnectorConversationAdapter(
 				it.onLinkClicked = onLinkClicked
 				it.onLinkLongClicked = onLinkLongClicked
 				it.onCopyClicked = onCopyClicked
+				it.onCopyQuoteClicked = onCopyQuoteClicked
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.onExpandToggleClicked = ::toggleExpanded
@@ -194,6 +197,7 @@ internal class ConnectorConversationAdapter(
 			this(itemView, onDeleteClicked, null, null, null, null, false, null, null, null, null)
 
 		var onReplyPreviewClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onCopyQuoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		var onLinkLongClicked: ((String) -> Unit)? = null
@@ -638,6 +642,7 @@ internal class ConnectorConversationAdapter(
 					item.type != ConnectorMessageType.DELETED &&
 					item.connectorMessageId.isNotBlank()
 				val canCopy = onCopyClicked != null && item.type == ConnectorMessageType.TEXT
+				val canCopyQuote = onCopyQuoteClicked != null && canCopyAsQuote(item)
 				val canForward = onForwardClicked != null && item.type == ConnectorMessageType.TEXT
 				val canSaveCopy = onSaveCopyClicked != null &&
 					(item.type == ConnectorMessageType.FILE || item.type == ConnectorMessageType.PHOTO) &&
@@ -648,6 +653,7 @@ internal class ConnectorConversationAdapter(
 						(if (canReply) 1 else 0) +
 						(if (canReact) 1 else 0) +
 						(if (canCopy) 1 else 0) +
+						(if (canCopyQuote) 1 else 0) +
 						(if (canForward) 1 else 0) +
 						(if (canSaveCopy) 1 else 0)
 				when {
@@ -660,11 +666,13 @@ internal class ConnectorConversationAdapter(
 							canCopy,
 							canForward,
 							canSaveCopy,
+							canCopyQuote,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
 					canReact -> onReactClicked?.invoke(item)
 					canCopy -> onCopyClicked?.invoke(item)
+					canCopyQuote -> onCopyQuoteClicked?.invoke(item)
 					canForward -> onForwardClicked?.invoke(item)
 					canSaveCopy -> onSaveCopyClicked?.invoke(item)
 				}
@@ -804,6 +812,7 @@ internal class ConnectorConversationAdapter(
 			canCopy: Boolean = false,
 			canForward: Boolean = false,
 			canSaveCopy: Boolean = false,
+			canCopyQuote: Boolean = false,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -816,16 +825,24 @@ internal class ConnectorConversationAdapter(
 			if (canCopy) {
 				popup.menu.add(Menu.NONE, ACTION_COPY, 2, R.string.connector_conversation_copy_text)
 			}
+			if (canCopyQuote) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_COPY_QUOTE,
+					3,
+					R.string.connector_conversation_copy_quote,
+				)
+			}
 			if (canForward) {
 				popup.menu.add(
 					Menu.NONE,
 					ACTION_FORWARD,
-					3,
+					4,
 					R.string.connector_conversation_forward,
 				)
 			}
 			if (canSaveCopy) {
-				popup.menu.add(Menu.NONE, ACTION_SAVE_COPY, 4, R.string.connector_file_save_copy)
+				popup.menu.add(Menu.NONE, ACTION_SAVE_COPY, 5, R.string.connector_file_save_copy)
 			}
 			if (canDelete) {
 				val ownAction = if (editsOwnText && item.type == ConnectorMessageType.TEXT) {
@@ -833,13 +850,14 @@ internal class ConnectorConversationAdapter(
 				} else {
 					R.string.delete
 				}
-				popup.menu.add(Menu.NONE, ACTION_OWN, 5, ownAction)
+				popup.menu.add(Menu.NONE, ACTION_OWN, 6, ownAction)
 			}
 			popup.setOnMenuItemClickListener { menuItem ->
 				when (menuItem.itemId) {
 					ACTION_REACT -> onReactClicked?.invoke(item)
 					ACTION_REPLY -> onReplyClicked?.invoke(item)
 					ACTION_COPY -> onCopyClicked?.invoke(item)
+					ACTION_COPY_QUOTE -> onCopyQuoteClicked?.invoke(item)
 					ACTION_FORWARD -> onForwardClicked?.invoke(item)
 					ACTION_SAVE_COPY -> onSaveCopyClicked?.invoke(item)
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
@@ -857,6 +875,7 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_COPY = 4
 			const val ACTION_FORWARD = 5
 			const val ACTION_SAVE_COPY = 6
+			const val ACTION_COPY_QUOTE = 7
 		}
 	}
 

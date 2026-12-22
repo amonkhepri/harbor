@@ -20,4 +20,6 @@
 	<string name="connector_downloaded_files">Downloaded files</string>
 	<string name="connector_no_downloaded_files">No downloaded files available.</string>
 	<string name="connector_downloaded_file_unavailable">Downloaded file is no longer available.</string>
+	<string name="connector_conversation_copy_quote">Copy as quote</string>
+	<string name="connector_quote_copied_toast">Quote copied</string>
 </resources>

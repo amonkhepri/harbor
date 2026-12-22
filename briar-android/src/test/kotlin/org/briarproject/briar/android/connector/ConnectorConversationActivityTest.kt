@@ -1751,4 +1751,225 @@ class ConnectorConversationActivityTest {
 
 		activity.clearOwnedDownloads()
 	}
+
+	@Test
+	fun copyQuoteFormatsVisibleAuthorAndMultilinePrefixesOnReceivedMatrixTextOnly() {
+		val currentMessages = listOf(
+			matrixMessage(
+				"\$incoming",
+				1_700_000_010,
+				"First line\r\n\r\n> Prior quote\nLine four\u2028Line five",
+			).copy(sender = "Alice\nFake\u202e"),
+			matrixMessage("\$outgoing", 1_700_000_020, "My own reply").copy(
+				isOutgoing = true,
+				sender = "Me",
+			),
+			matrixMessage(
+				"\$deleted",
+				1_700_000_030,
+				"Redacted body",
+				type = ConnectorMessageType.DELETED,
+			).copy(sender = "Alice"),
+			matrixMessage(
+				"\$photo",
+				1_700_000_040,
+				"Photo caption",
+				type = ConnectorMessageType.PHOTO,
+			).copy(sender = "Alice"),
+		)
+		val connector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(currentMessages)
+		}
+		val activity = attachActivityForDownloads(connector, emptyList())
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		adapter.onCopyQuoteClicked = { activity.onCopyQuoteClicked(it) }
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == currentMessages.size
+		}
+
+		fun bindHolder(messageId: String): ConnectorConversationAdapter.MessageViewHolder {
+			val index = adapter.currentList.indexOfFirst {
+				(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == messageId
+			}
+			val parent = FrameLayout(activity)
+			val holder = adapter.onCreateViewHolder(
+				parent,
+				adapter.getItemViewType(index),
+			) as ConnectorConversationAdapter.MessageViewHolder
+			parent.addView(holder.itemView)
+			adapter.onBindViewHolder(holder, index)
+			return holder
+		}
+
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		ShadowLog.clear()
+		ShadowToast.reset()
+		val incomingHolder = bindHolder("\$incoming")
+		assertTrue(incomingHolder.itemView.performLongClick())
+		val incomingMenu = incomingHolder.latestPopupMenu!!.menu
+		val quoteAction = incomingMenu.findItem(
+			ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY_QUOTE,
+		)
+		assertNotNull(quoteAction)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_copy_quote),
+			quoteAction.title,
+		)
+		assertTrue(
+			incomingMenu.performIdentifierAction(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY_QUOTE,
+				0,
+			),
+		)
+
+		val expectedQuote = "> Alice Fake:\n> First line\n>\n> > Prior quote\n> Line four\n> Line five"
+		assertEquals(expectedQuote, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+		val loggedSecret = ShadowLog.getLogs().any {
+			it.msg.contains("First line") || it.msg.contains("Alice Fake")
+		}
+		assertFalse("Quoted message content must not be logged", loggedSecret)
+
+		// Outgoing, redacted, and non-text rows must not offer Copy as quote.
+		for (id in listOf("\$outgoing", "\$deleted", "\$photo")) {
+			val holder = bindHolder(id)
+			holder.latestPopupMenu = null
+			holder.itemView.performLongClick()
+			assertNull(
+				holder.latestPopupMenu?.menu?.findItem(
+					ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY_QUOTE,
+				),
+			)
+		}
+	}
+
+	@Test
+	fun copyQuoteHandlesAuthorlessBodySdkToastAndEditedReloadedTarget() {
+		val currentMessages = mutableListOf(
+			matrixMessage("\$authorless", 1_700_000_010, "Line A\nLine B").copy(sender = " \u202e\n"),
+			matrixMessage("\$editable", 1_700_000_020, "Original body").copy(sender = "Bob"),
+		)
+		val connector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(currentMessages.toList())
+		}
+		val activity = attachActivityForDownloads(connector, emptyList())
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == 2
+		}
+		val loadedItems = adapter.currentList
+			.filterIsInstance<ConnectorConversationRow.Message>()
+			.map { it.item }
+		val authorless = loadedItems.single { it.connectorMessageId == "\$authorless" }
+		val staleEditable = loadedItems.single { it.connectorMessageId == "\$editable" }
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+		ShadowToast.reset()
+		activity.onCopyQuoteClicked(authorless, sdkInt = 32)
+		assertEquals("> Line A\n> Line B", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+		assertEquals(
+			activity.getString(R.string.connector_quote_copied_toast),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		// Edit target in loaded state, then verify stale menu click quotes updated text and skips API 33+ toast.
+		currentMessages[1] = currentMessages[1].copy(text = "Edited line 1\nEdited line 2")
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$editable" && it.item.text.startsWith("Edited") }
+		}
+		ShadowToast.reset()
+		activity.onCopyQuoteClicked(staleEditable, sdkInt = 33)
+		assertEquals(
+			"> Bob:\n> Edited line 1\n> Edited line 2",
+			clipboard.primaryClip?.getItemAt(0)?.text?.toString(),
+		)
+		assertNull(ShadowToast.getLatestToast())
+	}
+
+	@Test
+	fun copyQuoteRejectsRedactedAndInvalidTargetsWithoutChangingClipboard() {
+		val currentMessages = mutableListOf(
+			matrixMessage("\$target", 1_700_000_010, "Secret text").copy(sender = "Alice"),
+		)
+		val connector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(currentMessages.toList())
+		}
+		val activity = attachActivityForDownloads(connector, emptyList())
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == 1
+		}
+		val staleTarget = adapter.currentList
+			.filterIsInstance<ConnectorConversationRow.Message>()
+			.single()
+			.item
+
+		// Redact target after the menu snapshot was captured.
+		currentMessages[0] = currentMessages[0].copy(type = ConnectorMessageType.DELETED)
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any {
+					it.item.connectorMessageId == "\$target" && it.item.type == ConnectorMessageType.DELETED
+				}
+		}
+
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "sentinel"))
+
+		val freshBase = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "!room:example.org",
+			connectorMessageId = "\$other",
+			dateMillis = 1_700_000_020_000L,
+			isOutgoing = false,
+			text = "Fresh text",
+			type = ConnectorMessageType.TEXT,
+			sender = "Alice",
+		)
+		val invalidTargets = listOf(
+			staleTarget,
+			freshBase.copy(type = ConnectorMessageType.DELETED),
+			freshBase.copy(type = ConnectorMessageType.PHOTO),
+			freshBase.copy(type = ConnectorMessageType.FILE),
+			freshBase.copy(type = ConnectorMessageType.UNDECRYPTABLE),
+			freshBase.copy(isOutgoing = true),
+			freshBase.copy(localEchoStatus = ConnectorLocalEchoStatus.PENDING),
+			freshBase.copy(text = "   \n  "),
+			freshBase.copy(connectorThreadId = "!other:example.org"),
+			freshBase.copy(connectorSource = ConnectorSources.TELEGRAM),
+		)
+		for (invalid in invalidTargets) {
+			ShadowToast.reset()
+			activity.onCopyQuoteClicked(invalid, sdkInt = 32)
+			assertEquals("sentinel", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+			assertNull(ShadowToast.getLatestToast())
+		}
+
+		// Finishing activity ignores valid targets without changing clipboard.
+		activity.finish()
+		ShadowToast.reset()
+		activity.onCopyQuoteClicked(freshBase, sdkInt = 32)
+		assertEquals("sentinel", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+		assertNull(ShadowToast.getLatestToast())
+	}
 }
