@@ -5,4 +5,5 @@
 	<string name="connector_link_inspect_title">Inspect link</string>
 	<string name="connector_link_inspect_copy">Copy link</string>
 	<string name="connector_link_copied_toast">Link copied</string>
+	<string name="connector_reaction_own_state">You reacted</string>
 </resources>

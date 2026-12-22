@@ -19,7 +19,10 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.ContextCompat
 import androidx.core.os.ConfigurationCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.recyclerview.widget.RecyclerView
 import java.time.Duration
@@ -2423,5 +2426,161 @@ class ConnectorConversationAdapterTest {
 			Duration.ofMillis(ViewConfiguration.getLongPressTimeout().toLong() + 100),
 		)
 		assertNull("Rebind must cancel stale pending link inspection", ShadowDialog.getLatestDialog())
+	}
+
+	@Test
+	fun ownedAndRemoteReactionChipsOfEqualCountStayDistinctAfterRecycling() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		activity.setContentView(parent)
+		val adapter = ConnectorConversationAdapter()
+		val accentColor = ContextCompat.getColor(activity, R.color.briar_accent)
+		val ownState = activity.getString(R.string.connector_reaction_own_state)
+
+		val firstItem = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$first",
+			1_000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+			reactions = listOf(
+				ConnectorReactionSummary(
+					"👍",
+					2,
+					isOwn = true,
+					senderIds = listOf("@me:example.org", "@bob:example.org"),
+				),
+				ConnectorReactionSummary(
+					"❤️",
+					2,
+					isOwn = false,
+					senderIds = listOf("@alice:example.org", "@bob:example.org"),
+				),
+			),
+		)
+		val reversedItem = firstItem.copy(
+			connectorMessageId = "\$second",
+			dateMillis = 2_000L,
+			reactions = listOf(
+				ConnectorReactionSummary(
+					"👍",
+					2,
+					isOwn = false,
+					senderIds = listOf("@alice:example.org", "@bob:example.org"),
+				),
+				ConnectorReactionSummary(
+					"❤️",
+					2,
+					isOwn = true,
+					senderIds = listOf("@me:example.org", "@bob:example.org"),
+				),
+			),
+		)
+		val ownWithoutSendersItem = firstItem.copy(
+			connectorMessageId = "\$third",
+			dateMillis = 3_000L,
+			reactions = listOf(
+				ConnectorReactionSummary("🎉", 1, isOwn = true),
+				ConnectorReactionSummary("🔥", 1, isOwn = false),
+			),
+		)
+
+		fun submitRowsAndAwait(rows: List<ConnectorConversationRow>) {
+			val committed = AtomicBoolean(false)
+			adapter.submitList(rows) { committed.set(true) }
+			val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+			while (!committed.get() && System.nanoTime() < deadline) {
+				shadowOf(Looper.getMainLooper()).idle()
+				if (!committed.get()) Thread.sleep(10)
+			}
+			assertTrue("submitList did not commit in time", committed.get())
+		}
+
+		submitRowsAndAwait(
+			listOf(
+				ConnectorConversationRow.Message(firstItem),
+				ConnectorConversationRow.Message(reversedItem),
+				ConnectorConversationRow.Message(ownWithoutSendersItem),
+			),
+		)
+
+		val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(0))
+			as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holder.itemView)
+		val chips = holder.itemView.findViewById<ViewGroup>(R.id.connectorReactionChips)
+		val defaultTextColor =
+			holder.itemView.findViewById<TextView>(R.id.connectorMessageText).currentTextColor
+
+		fun assertOwnedChip(chip: TextView, expectedText: String) {
+			assertEquals(expectedText, chip.text.toString())
+			assertTrue(chip.isSelected)
+			assertEquals(ownState, ViewCompat.getStateDescription(chip)?.toString())
+			val node = AccessibilityNodeInfoCompat.wrap(chip.createAccessibilityNodeInfo())
+			assertTrue(node.isSelected)
+			assertEquals(ownState, node.stateDescription?.toString())
+			assertEquals(accentColor, chip.currentTextColor)
+			assertEquals(Typeface.BOLD, chip.typeface?.style)
+			assertNotNull(chip.background)
+		}
+
+		fun assertRemoteChip(chip: TextView, expectedText: String) {
+			assertEquals(expectedText, chip.text.toString())
+			assertFalse(chip.isSelected)
+			assertNull(ViewCompat.getStateDescription(chip))
+			val node = AccessibilityNodeInfoCompat.wrap(chip.createAccessibilityNodeInfo())
+			assertFalse(node.isSelected)
+			assertNull(node.stateDescription)
+			assertEquals(defaultTextColor, chip.currentTextColor)
+			assertTrue(chip.currentTextColor != accentColor)
+			assertEquals(Typeface.NORMAL, chip.typeface?.style ?: Typeface.NORMAL)
+			assertNotNull(chip.background)
+		}
+
+		adapter.onBindViewHolder(holder, 0)
+		assertEquals(View.VISIBLE, chips.visibility)
+		assertEquals(2, chips.childCount)
+		assertOwnedChip(chips.getChildAt(0) as TextView, "👍 2")
+		assertRemoteChip(chips.getChildAt(1) as TextView, "❤️ 2")
+
+		adapter.onViewRecycled(holder)
+		assertEquals(0, chips.childCount)
+		assertEquals(View.GONE, chips.visibility)
+
+		adapter.onBindViewHolder(holder, 1)
+		assertEquals(View.VISIBLE, chips.visibility)
+		assertEquals(2, chips.childCount)
+		assertRemoteChip(chips.getChildAt(0) as TextView, "👍 2")
+		assertOwnedChip(chips.getChildAt(1) as TextView, "❤️ 2")
+
+		adapter.onViewRecycled(holder)
+		adapter.onBindViewHolder(holder, 2)
+		assertEquals(View.VISIBLE, chips.visibility)
+		assertEquals(2, chips.childCount)
+		val ownWithoutSendersChip = chips.getChildAt(0) as TextView
+		val remoteWithoutSendersChip = chips.getChildAt(1) as TextView
+		assertOwnedChip(ownWithoutSendersChip, "🎉 1")
+		assertFalse(ownWithoutSendersChip.isLongClickable)
+		assertRemoteChip(remoteWithoutSendersChip, "🔥 1")
+		assertFalse(remoteWithoutSendersChip.isLongClickable)
+
+		val changedRanges = mutableListOf<Pair<Int, Int>>()
+		adapter.registerAdapterDataObserver(
+			object : RecyclerView.AdapterDataObserver() {
+				override fun onItemRangeChanged(positionStart: Int, itemCount: Int) {
+					changedRanges.add(positionStart to itemCount)
+				}
+			},
+		)
+		val toggledItem = firstItem.copy(
+			reactions = firstItem.reactions.mapIndexed { index, summary ->
+				if (index == 0) summary.copy(isOwn = false) else summary
+			},
+		)
+		submitRowsAndAwait(listOf(ConnectorConversationRow.Message(firstItem)))
+		changedRanges.clear()
+		submitRowsAndAwait(listOf(ConnectorConversationRow.Message(toggledItem)))
+		assertEquals(listOf(0 to 1), changedRanges)
 	}
 }

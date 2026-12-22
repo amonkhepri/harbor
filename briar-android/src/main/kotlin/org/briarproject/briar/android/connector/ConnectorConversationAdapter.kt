@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.text.TextUtils
 import android.util.AttributeSet
@@ -391,30 +393,12 @@ internal class ConnectorConversationAdapter(
 				replyText
 			}
 			val showChips = item.connectorSource == ConnectorSources.MATRIX &&
-				item.reactions.any { it.senderIds.isNotEmpty() }
+				item.reactions.any { it.senderIds.isNotEmpty() || it.isOwn }
 			reactionChips.removeAllViews()
 			reactionChips.visibility = if (showChips) View.VISIBLE else View.GONE
 			if (showChips) {
 				item.reactions.forEach { reaction ->
-					val chip = TextView(itemView.context)
-					chip.text = text.resources.getString(
-						R.string.connector_message_reaction_summary,
-						reaction.key,
-						reaction.count,
-					)
-					val touchTarget = (48 * text.resources.displayMetrics.density).toInt()
-					chip.minHeight = touchTarget
-					chip.minWidth = touchTarget
-					chip.gravity = Gravity.CENTER
-					val padding = touchTarget / 6
-					chip.setPadding(padding, 0, padding, 0)
-					if (reaction.senderIds.isNotEmpty()) {
-						chip.setOnLongClickListener {
-							showReactionSenders(reaction)
-							true
-						}
-					}
-					reactionChips.addView(chip)
+					reactionChips.addView(buildReactionChip(reaction))
 				}
 			}
 			val allReactions = if (item.reactions.isEmpty()) {
@@ -722,6 +706,75 @@ internal class ConnectorConversationAdapter(
 			dialog.findViewById<TextView>(android.R.id.message)?.apply {
 				typeface = Typeface.MONOSPACE
 				setTextIsSelectable(true)
+			}
+		}
+
+		private fun buildReactionChip(reaction: ConnectorReactionSummary): TextView {
+			val context = itemView.context
+			val resources = text.resources
+			val density = resources.displayMetrics.density
+			val touchTarget = (48 * density).toInt()
+			val horizontalInset = (4 * density).toInt()
+			val verticalInset = (6 * density).toInt()
+			val horizontalPadding = (touchTarget / 6) + horizontalInset
+			val verticalPadding = verticalInset + (4 * density).toInt()
+			val accentColor = ContextCompat.getColor(context, R.color.briar_accent)
+			val pill = GradientDrawable().apply {
+				shape = GradientDrawable.RECTANGLE
+				cornerRadius = 16f * density
+				if (reaction.isOwn) {
+					setColor(ColorUtils.setAlphaComponent(accentColor, 40))
+					setStroke(maxOf(1, (1.5f * density).toInt()), accentColor)
+				} else {
+					setColor(android.graphics.Color.TRANSPARENT)
+					setStroke(
+						maxOf(1, density.toInt()),
+						ContextCompat.getColor(context, R.color.msg_stroke),
+					)
+				}
+			}
+			return TextView(context).apply {
+				text = resources.getString(
+					R.string.connector_message_reaction_summary,
+					reaction.key,
+					reaction.count,
+				)
+				isSelected = reaction.isOwn
+				ViewCompat.setStateDescription(
+					this,
+					if (reaction.isOwn) {
+						resources.getString(R.string.connector_reaction_own_state)
+					} else {
+						null
+					},
+				)
+				if (reaction.isOwn) {
+					setTextColor(accentColor)
+				} else {
+					setTextColor(defaultTextColors)
+				}
+				typeface = if (reaction.isOwn) {
+					Typeface.create(defaultTypeface, Typeface.BOLD)
+				} else {
+					defaultTypeface
+				}
+				background = InsetDrawable(
+					pill,
+					horizontalInset,
+					verticalInset,
+					horizontalInset,
+					verticalInset,
+				)
+				minHeight = touchTarget
+				minWidth = touchTarget
+				gravity = Gravity.CENTER
+				setPadding(horizontalPadding, verticalPadding, horizontalPadding, verticalPadding)
+				if (reaction.senderIds.isNotEmpty()) {
+					setOnLongClickListener {
+						showReactionSenders(reaction)
+						true
+					}
+				}
 			}
 		}
 
