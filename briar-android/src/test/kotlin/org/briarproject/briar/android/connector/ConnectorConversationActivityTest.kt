@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.app.Application
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.DialogInterface
@@ -11,6 +12,7 @@ import android.content.pm.ResolveInfo
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.CheckedTextView
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -33,8 +35,10 @@ import org.briarproject.briar.api.connector.ConnectorMessageEditor
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReplySender
+import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.INVITED
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOINED
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorSource
@@ -363,7 +367,7 @@ class ConnectorConversationActivityTest {
 			List(50) { Member("@member$it:example.org", null, JOINED) },
 			hasMore = true,
 		)
-		activity.bindMemberFilter(content.filter, page) { content.results.text = it }
+		activity.bindMemberFilter(content, page)
 		val density = content.resources.displayMetrics.density
 		content.measure(
 			View.MeasureSpec.makeMeasureSpec((320 * density).toInt(), View.MeasureSpec.EXACTLY),
@@ -380,7 +384,7 @@ class ConnectorConversationActivityTest {
 	@Test
 	fun filtersLoadedMembersByNameAndFullIdAndClearsEmptyResult() {
 		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
-		val input = EditText(RuntimeEnvironment.getApplication())
+		val content = ConnectorConversationActivity.MemberListView(RuntimeEnvironment.getApplication())
 		val page = MemberPage(
 			listOf(
 				Member("@a:one.example", "Alex", JOINED),
@@ -389,23 +393,166 @@ class ConnectorConversationActivityTest {
 			),
 			hasMore = true,
 		)
-		var result = ""
-		activity.bindMemberFilter(input, page) { result = it }
-		val original = result
+		activity.bindMemberFilter(content, page)
+		val original = content.renderedText()
 		assertTrue(original.contains("Alex (@a:one.example)"))
 		assertTrue(original.contains("Alex (@b:two.example)"))
 
-		input.setText(" aLeX ")
+		content.filter.setText(" aLeX ")
 		assertEquals(
 			"Loaded members only\nAlex (@a:one.example)\nAlex (@b:two.example)",
-			result,
+			content.renderedText(),
 		)
-		input.setText("@b:two.example")
-		assertEquals("Loaded members only\nAlex (@b:two.example)", result)
-		input.setText("nobody")
-		assertEquals("No matching loaded members.", result)
-		input.text.clear()
-		assertEquals(original, result)
+		content.filter.setText("@b:two.example")
+		assertEquals("Loaded members only\nAlex (@b:two.example)", content.renderedText())
+		content.filter.setText("nobody")
+		assertEquals("No matching loaded members.", content.renderedText())
+		content.filter.text.clear()
+		assertEquals(original, content.renderedText())
+	}
+
+	@Test
+	fun copiesOnlySelectedFilteredMemberCanonicalMatrixId() {
+		var sessionCurrent = true
+		val page = MemberPage(
+			listOf(
+				Member("@alex.smith:one.example", "Alex Smith", JOINED),
+				Member("@alex.smyth:two.example", "Alex Smyth", JOINED),
+				Member("@bob:one.example", "Bob", JOINED),
+				Member("@carol:three.example", "Carol", INVITED),
+			),
+			hasMore = false,
+		)
+		val connector = object : ReadOnlyConnector, ConnectorRoomMembers {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+
+			override fun prepareRoomMembers(threadId: String) =
+				object : ConnectorRoomMembers.PreparedMembers {
+					override fun isCurrent() = sessionCurrent
+					override fun loadMembers(limit: Int) = page
+				}
+		}
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		setField(activity, "threadId", "!room:example.org")
+		setField(activity, "connector", connector)
+		activity.ioExecutor = Executor { it.run() }
+
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "sentinel"))
+		ShadowLog.clear()
+		ShadowToast.reset()
+
+		activity.showRoomMembers()
+		shadowOf(activity.mainLooper).idle()
+		val dialog = activity.activeMembersDialog!!
+		val content = ConnectorConversationActivity.MemberListView.findIn(dialog)!!
+		val copyButton = dialog.getButton(DialogInterface.BUTTON_NEUTRAL)
+		assertEquals(View.VISIBLE, copyButton.visibility)
+		assertEquals(
+			activity.getString(R.string.connector_room_member_copy_id),
+			copyButton.text.toString(),
+		)
+		assertFalse(copyButton.isEnabled)
+
+		content.filter.setText("Alex")
+		assertEquals(2, content.memberRows.childCount)
+		val firstRow = content.memberRows.getChildAt(0) as CheckedTextView
+		val secondRow = content.memberRows.getChildAt(1) as CheckedTextView
+		assertEquals("Alex Smith (@alex.smith:one.example)", firstRow.text.toString())
+		assertEquals("Alex Smyth (@alex.smyth:two.example)", secondRow.text.toString())
+		assertFalse(copyButton.isEnabled)
+
+		// Selecting a member enables explicit copy without touching the clipboard.
+		secondRow.performClick()
+		assertFalse(firstRow.isChecked)
+		assertTrue(secondRow.isChecked)
+		assertTrue(copyButton.isEnabled)
+		assertEquals("sentinel", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+		copyButton.performClick()
+		val clip = requireNotNull(clipboard.primaryClip)
+		assertEquals(1, clip.itemCount)
+		assertEquals("@alex.smyth:two.example", clip.getItemAt(0).text.toString())
+		assertEquals(
+			activity.getString(R.string.connector_room_member_id_copied),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		assertFalse(
+			"Member name or Matrix ID must not be logged",
+			ShadowLog.getLogs().any {
+				it.msg.contains("Alex") || it.msg.contains("@alex.smyth:two.example")
+			},
+		)
+
+		// Filtering out the selected member clears selection and disables copy.
+		content.filter.setText("Smith")
+		assertEquals(1, content.memberRows.childCount)
+		assertNull(content.selectedMember)
+		assertFalse(copyButton.isEnabled)
+		copyButton.performClick()
+		assertEquals("@alex.smyth:two.example", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+		// Invited member row copies only the canonical Matrix ID without the "(Invited)" label.
+		content.filter.setText("Carol")
+		assertEquals(1, content.memberRows.childCount)
+		val invitedRow = content.memberRows.getChildAt(0) as CheckedTextView
+		assertEquals("Carol (@carol:three.example) (Invited)", invitedRow.text.toString())
+		invitedRow.performClick()
+		copyButton.performClick()
+		assertEquals("@carol:three.example", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+		// Session invalidation dismisses the dialog without touching the clipboard.
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "sentinel"))
+		sessionCurrent = false
+		copyButton.performClick()
+		assertFalse(dialog.isShowing)
+		assertEquals("sentinel", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+	}
+
+	@Test
+	@Config(sdk = [28])
+	fun copyRoomMemberIdEnforcesCanonicalIdSensitiveClipAndSdkToast() {
+		fun connectorFor(source: ConnectorSource) = object : ReadOnlyConnector {
+			override val source = source
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+		}
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		setField(activity, "connector", connectorFor(ConnectorSources.MATRIX))
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "sentinel"))
+
+		ShadowToast.reset()
+		assertTrue(activity.copyRoomMemberId("@alice.test:example.org:8448", sdkInt = 32))
+		val clip = requireNotNull(clipboard.primaryClip)
+		assertEquals("@alice.test:example.org:8448", clip.getItemAt(0).text.toString())
+		assertTrue(clip.description.extras!!.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE))
+		assertEquals(
+			activity.getString(R.string.connector_room_member_id_copied),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		ShadowToast.reset()
+		assertTrue(activity.copyRoomMemberId("@bob:example.org", sdkInt = 33))
+		assertEquals("@bob:example.org", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+		assertNull(ShadowToast.getLatestToast())
+
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "sentinel"))
+		for (invalid in listOf("", "Alice", "@:example.org", "@alice:", "@a:b\nspoof", "@a:\u202eb")) {
+			assertFalse(activity.copyRoomMemberId(invalid))
+		}
+		setField(activity, "connector", connectorFor(ConnectorSources.TELEGRAM))
+		assertFalse(activity.copyRoomMemberId("@alice:example.org"))
+		assertEquals("sentinel", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
 	}
 
 	@Test

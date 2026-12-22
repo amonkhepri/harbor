@@ -88,6 +88,7 @@ class ConnectorRoomMembersTest {
 			memberText(dialog),
 		)
 		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_POSITIVE).visibility)
+		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_NEUTRAL).visibility)
 
 		pending.removeAt(0).run()
 		shadowOf(activity.mainLooper).idle()
@@ -103,6 +104,9 @@ class ConnectorRoomMembersTest {
 		)
 		assertEquals(ConnectorConversationActivity.ROOM_MEMBERS_PAGE_SIZE, connector.lastLimit)
 		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_POSITIVE).visibility)
+		val copyButton = dialog.getButton(DialogInterface.BUTTON_NEUTRAL)
+		assertEquals(View.VISIBLE, copyButton.visibility)
+		assertFalse(copyButton.isEnabled)
 	}
 
 	@Test
@@ -366,7 +370,7 @@ class ConnectorRoomMembersTest {
 	}
 
 	private fun memberText(dialog: androidx.appcompat.app.AlertDialog): String =
-		dialog.findViewById<TextView>(android.R.id.text1)!!.text.toString()
+		ConnectorConversationActivity.MemberListView.findIn(dialog)!!.renderedText()
 
 	private fun messageText(dialog: androidx.appcompat.app.AlertDialog): String =
 		dialog.findViewById<TextView>(android.R.id.message)!!.text.toString()
