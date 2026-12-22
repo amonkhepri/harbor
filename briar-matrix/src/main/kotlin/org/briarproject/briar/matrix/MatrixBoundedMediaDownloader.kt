@@ -26,8 +26,10 @@ import javax.crypto.spec.SecretKeySpec
  * writing to disk. This helper instead streams directly from the logged-in homeserver's
  * authenticated media endpoint (`/_matrix/client/v1/media/download/{serverName}/{mediaId}`, with a
  * single 404 fallback to `/_matrix/media/v3/download/{serverName}/{mediaId}`), rejecting arbitrary
- * URLs (strict `mxc://` sources only), refusing redirects, pre-checking `Content-Length`, and
- * aborting mid-stream once [maxBytes] is exceeded without leaving partial files behind.
+ * URLs (strict `mxc://` sources only), safely following a bounded number of `307`/`308` redirects
+ * per MSC3916 (without HTTPS downgrade or forwarding `Authorization`), pre-checking
+ * `Content-Length`, and aborting mid-stream once [maxBytes] is exceeded without leaving partial
+ * files behind.
  *
  * Supports both plaintext and Matrix `v2` (`AES-256-CTR` + `SHA-256`) encrypted attachments
  * without buffering the full body in memory.
@@ -38,6 +40,10 @@ internal object MatrixBoundedMediaDownloader {
 	private const val MAX_ERROR_BODY_BYTES = 4 * 1024
 	private const val MAX_JSON_LENGTH = 32 * 1024
 	private const val MAX_JSON_DEPTH = 16
+	private const val MAX_REDIRECT_HOPS = 5
+	private const val MAX_LOCATION_LENGTH = 8 * 1024
+	private const val HTTP_TEMPORARY_REDIRECT = 307
+	private const val HTTP_PERMANENT_REDIRECT = 308
 	private const val CANCEL_POLL_INTERVAL_MS = 50L
 	private const val DEFAULT_IO_TIMEOUT_MS = 30_000L
 	private const val DEFAULT_TOTAL_TIMEOUT_MS = 300_000L
@@ -277,6 +283,7 @@ internal object MatrixBoundedMediaDownloader {
 	private enum class SingleFetchOutcome {
 		SUCCESS,
 		NOT_FOUND,
+		REDIRECT_TARGET_NOT_FOUND,
 		OVERSIZE,
 		LOGGED_OUT,
 		CANCELLED,
@@ -285,7 +292,7 @@ internal object MatrixBoundedMediaDownloader {
 
 		fun toFailureOrNull(): DownloadResult.Failure? = when (this) {
 			SUCCESS -> null
-			NOT_FOUND -> DownloadResult.Failure(FailureCause.NOT_FOUND)
+			NOT_FOUND, REDIRECT_TARGET_NOT_FOUND -> DownloadResult.Failure(FailureCause.NOT_FOUND)
 			OVERSIZE -> DownloadResult.Failure(FailureCause.OVERSIZE)
 			LOGGED_OUT -> DownloadResult.Failure(FailureCause.LOGGED_OUT)
 			CANCELLED -> DownloadResult.Failure(FailureCause.CANCELLED)
@@ -306,74 +313,205 @@ internal object MatrixBoundedMediaDownloader {
 		ioTimeoutMs: Long,
 		onSessionExpired: () -> Unit,
 	): SingleFetchOutcome {
-		checkAbort(isCurrent, isCancelled, deadlineMs)
-		val timeoutInt = ioTimeoutMs.coerceIn(1_000L, 60_000L).toInt()
-		val connection = (url.openConnection() as? HttpURLConnection)
-			?: return SingleFetchOutcome.NETWORK_ERROR
-		activeConnection.set(connection)
-		try {
-			connection.requestMethod = "GET"
-			connection.instanceFollowRedirects = false
-			connection.useCaches = false
-			connection.connectTimeout = timeoutInt
-			connection.readTimeout = timeoutInt
-			connection.setRequestProperty("Authorization", "Bearer $accessToken")
-			connection.setRequestProperty("Accept-Encoding", "identity")
-			connection.setRequestProperty("Connection", "close")
-
+		var currentUrl = url
+		var hop = 0
+		while (true) {
 			checkAbort(isCurrent, isCancelled, deadlineMs)
-			val statusCode = connection.responseCode
-			checkAbort(isCurrent, isCancelled, deadlineMs)
-
-			when (statusCode) {
-				HttpURLConnection.HTTP_OK -> Unit
-				HttpURLConnection.HTTP_NOT_FOUND -> return SingleFetchOutcome.NOT_FOUND
-				HttpURLConnection.HTTP_UNAUTHORIZED -> {
-					val body = readBoundedErrorText(connection)
-					if (isCurrent() && isExpiredTokenBody(body)) {
-						onSessionExpired()
-						return SingleFetchOutcome.LOGGED_OUT
-					}
-					return SingleFetchOutcome.NETWORK_ERROR
-				}
-				else -> return SingleFetchOutcome.NETWORK_ERROR
+			val remainingMs = deadlineMs - System.currentTimeMillis()
+			if (remainingMs <= 0L) {
+				throw IOException("Media download timed out")
 			}
-
-			val declaredContentLength = parseValidatedContentLength(connection)
+			val boundedIoTimeoutMs = ioTimeoutMs.coerceIn(1_000L, 60_000L)
+			val timeoutInt = minOf(boundedIoTimeoutMs, remainingMs).coerceAtLeast(1L).toInt()
+			val connection = (currentUrl.openConnection() as? HttpURLConnection)
 				?: return SingleFetchOutcome.NETWORK_ERROR
-			if (declaredContentLength > maxBytes) {
-				connection.disconnect()
-				return SingleFetchOutcome.OVERSIZE
-			}
-			val isChunked = connection.getHeaderField("Transfer-Encoding")
-				?.lowercase()
-				?.contains("chunked") == true
-			val expectedLength = if (isChunked) null else declaredContentLength.takeIf { it >= 0L }
+			activeConnection.set(connection)
+			val nextRedirectUrl: URL? = try {
+				connection.requestMethod = "GET"
+				connection.instanceFollowRedirects = false
+				connection.useCaches = false
+				connection.connectTimeout = timeoutInt
+				connection.readTimeout = timeoutInt
+				if (hop == 0) {
+					connection.setRequestProperty("Authorization", "Bearer $accessToken")
+				}
+				connection.setRequestProperty("Accept-Encoding", "identity")
+				connection.setRequestProperty("Connection", "close")
 
-			streamToFile(
-				connection = connection,
-				tempFile = tempFile,
-				maxBytes = maxBytes,
-				expectedLength = expectedLength,
-				encrypted = encrypted,
-				isCurrent = isCurrent,
-				isCancelled = isCancelled,
-				deadlineMs = deadlineMs,
-			)
-			return SingleFetchOutcome.SUCCESS
-		} catch (e: AbortedCancelledException) {
-			connection.disconnect()
-			throw e
-		} catch (e: AbortedLoggedOutException) {
-			connection.disconnect()
-			throw e
-		} catch (e: AbortedOversizeException) {
-			connection.disconnect()
-			throw e
-		} finally {
-			activeConnection.compareAndSet(connection, null)
-			runCatching { connection.disconnect() }
+				checkAbort(isCurrent, isCancelled, deadlineMs)
+				val statusCode = connection.responseCode
+				checkAbort(isCurrent, isCancelled, deadlineMs)
+
+				when (statusCode) {
+					HttpURLConnection.HTTP_OK -> {
+						val declaredContentLength = parseValidatedContentLength(connection)
+							?: return SingleFetchOutcome.NETWORK_ERROR
+						if (declaredContentLength > maxBytes) {
+							connection.disconnect()
+							return SingleFetchOutcome.OVERSIZE
+						}
+						val isChunked = connection.getHeaderField("Transfer-Encoding")
+							?.lowercase()
+							?.contains("chunked") == true
+						val expectedLength =
+							if (isChunked) null else declaredContentLength.takeIf { it >= 0L }
+
+						streamToFile(
+							connection = connection,
+							tempFile = tempFile,
+							maxBytes = maxBytes,
+							expectedLength = expectedLength,
+							encrypted = encrypted,
+							isCurrent = isCurrent,
+							isCancelled = isCancelled,
+							deadlineMs = deadlineMs,
+						)
+						return SingleFetchOutcome.SUCCESS
+					}
+					HTTP_TEMPORARY_REDIRECT, HTTP_PERMANENT_REDIRECT -> {
+						if (hop >= MAX_REDIRECT_HOPS) {
+							return SingleFetchOutcome.NETWORK_ERROR
+						}
+						val rawLocation = extractSingleLocationHeader(connection)
+							?: return SingleFetchOutcome.NETWORK_ERROR
+						resolveRedirectTarget(currentUrl, rawLocation)
+							?: return SingleFetchOutcome.NETWORK_ERROR
+					}
+					HttpURLConnection.HTTP_NOT_FOUND -> {
+						return if (hop == 0) {
+							SingleFetchOutcome.NOT_FOUND
+						} else {
+							SingleFetchOutcome.REDIRECT_TARGET_NOT_FOUND
+						}
+					}
+					HttpURLConnection.HTTP_UNAUTHORIZED -> {
+						if (hop == 0) {
+							val body = readBoundedErrorText(connection)
+							if (isCurrent() && isExpiredTokenBody(body)) {
+								onSessionExpired()
+								return SingleFetchOutcome.LOGGED_OUT
+							}
+						}
+						return SingleFetchOutcome.NETWORK_ERROR
+					}
+					else -> return SingleFetchOutcome.NETWORK_ERROR
+				}
+			} catch (e: AbortedCancelledException) {
+				connection.disconnect()
+				throw e
+			} catch (e: AbortedLoggedOutException) {
+				connection.disconnect()
+				throw e
+			} catch (e: AbortedOversizeException) {
+				connection.disconnect()
+				throw e
+			} finally {
+				activeConnection.compareAndSet(connection, null)
+				runCatching { connection.disconnect() }
+			}
+
+			currentUrl = nextRedirectUrl ?: return SingleFetchOutcome.NETWORK_ERROR
+			hop++
 		}
+	}
+
+	private fun extractSingleLocationHeader(connection: HttpURLConnection): String? {
+		var found: String? = null
+		var count = 0
+		for ((name, headerValues) in connection.headerFields) {
+			if (name != null && name.equals("Location", ignoreCase = true)) {
+				for (raw in headerValues) {
+					count++
+					if (count > 1) return null
+					found = raw.trim()
+				}
+			}
+		}
+		if (count == 0) {
+			found = connection.getHeaderField("Location")?.trim()
+		}
+		return found?.takeIf { it.isNotEmpty() }
+	}
+
+	/**
+	 * Resolves a `307`/`308` redirect `Location` against [currentUrl].
+	 *
+	 * Requires `https` on all remote redirect targets and never permits downgrading from `https`
+	 * to `http`. Local loopback `http` -> loopback `http` is permitted only when [currentUrl] is
+	 * already a loopback `http` URL (for local development/test servers).
+	 */
+	internal fun resolveRedirectTarget(currentUrl: URL, rawLocation: String?): URL? {
+		val trimmed = rawLocation?.trim() ?: return null
+		if (trimmed.isEmpty() || trimmed.length > MAX_LOCATION_LENGTH || trimmed.startsWith("#")) {
+			return null
+		}
+		for (ch in trimmed) {
+			if (ch.code <= 0x20 || ch.code >= 0x7F) return null
+		}
+		val currentUri = try {
+			currentUrl.toURI()
+		} catch (_: Exception) {
+			return null
+		}
+		val currentScheme = currentUri.scheme?.lowercase() ?: return null
+		val currentHost = currentUri.host?.takeIf { it.isNotBlank() } ?: return null
+		val currentAuthority = currentUri.rawAuthority?.takeIf { it.isNotBlank() } ?: return null
+		val baseUri = if (currentUri.rawPath.isNullOrEmpty()) {
+			try {
+				URI("$currentScheme://$currentAuthority/")
+			} catch (_: Exception) {
+				return null
+			}
+		} else {
+			currentUri
+		}
+
+		val resolvedUri = try {
+			if (trimmed.startsWith("?")) {
+				val baseNoQuery = baseUri.toASCIIString().substringBefore('#').substringBefore('?')
+				URI(baseNoQuery + trimmed)
+			} else {
+				baseUri.resolve(URI(trimmed))
+			}
+		} catch (_: Exception) {
+			return null
+		}
+
+		val targetScheme = resolvedUri.scheme?.lowercase() ?: return null
+		val targetHost = resolvedUri.host?.takeIf { it.isNotBlank() } ?: return null
+		if (resolvedUri.rawUserInfo != null || resolvedUri.rawAuthority?.contains('@') == true) {
+			return null
+		}
+		if (resolvedUri.port != -1 && resolvedUri.port !in 1..65535) {
+			return null
+		}
+
+		val schemeAllowed = when (targetScheme) {
+			"https" -> true
+			"http" -> currentScheme == "http" &&
+				isLoopbackHost(currentHost) &&
+				isLoopbackHost(targetHost)
+			else -> false
+		}
+		if (!schemeAllowed) return null
+
+		val cleanUrlString = resolvedUri.toASCIIString().substringBefore('#')
+		val targetUrl = try {
+			URL(cleanUrlString)
+		} catch (_: Exception) {
+			return null
+		}
+		if (!targetUrl.protocol.equals(targetScheme, ignoreCase = true)) return null
+		if (!targetUrl.host.equals(targetHost, ignoreCase = true)) return null
+		return targetUrl
+	}
+
+	private fun isLoopbackHost(host: String): Boolean {
+		val normalized = host.lowercase()
+		return normalized == "127.0.0.1" ||
+			normalized == "localhost" ||
+			normalized == "::1" ||
+			normalized == "[::1]"
 	}
 
 	private fun streamToFile(

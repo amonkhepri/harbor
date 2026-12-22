@@ -10,6 +10,7 @@ import org.briarproject.briar.api.matrix.MatrixAuthState
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -21,6 +22,7 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
@@ -640,6 +642,469 @@ class MatrixFileDownloadTest {
 			val result = client.downloadFile(attachment, tempDir)
 			assertEquals(DownloadResult.Failure(FailureCause.NETWORK_ERROR), result)
 			assertEquals(0, redirectTarget.requestCount.get())
+			assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+		} finally {
+			redirectTarget.close()
+		}
+	}
+
+	@Test
+	fun temporaryAndPermanentRedirectsFollowWithoutLeakingAuthorizationHeader() {
+		val redirectTarget = FakeMatrixMediaServer().also {
+			it.start()
+			it.setStaticBody("redirected media payload".toByteArray())
+		}
+		try {
+			val client = loggedInClient()
+			// Multi-hop: 308 relative Location on homeserver -> 307 cross-origin CDN URL with query
+			mediaServer.handler = { req, out ->
+				if (req.methodAndPath.startsWith("GET /_matrix/client/v1/media/download/")) {
+					out.write(
+						(
+							"HTTP/1.1 308 Permanent Redirect\r\n" +
+								"Location: /signed/step1\r\n" +
+								"Content-Length: 0\r\n" +
+								"Connection: close\r\n\r\n"
+							).toByteArray(),
+					)
+				} else if (req.methodAndPath == "GET /signed/step1") {
+					out.write(
+						(
+							"HTTP/1.1 307 Temporary Redirect\r\n" +
+								"Location: ${redirectTarget.baseUrl}/cdn/blob?X-Amz-Signature=abc%2B123\r\n" +
+								"Content-Length: 0\r\n" +
+								"Connection: close\r\n\r\n"
+							).toByteArray(),
+					)
+				} else {
+					out.write(
+						"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(),
+					)
+				}
+				out.flush()
+			}
+
+			val attachment = ConnectorAttachmentMetadata(
+				fileName = "cdn_file.pdf",
+				mimeType = "application/pdf",
+				size = 24L,
+				uri = "mxc://example.org/cdn123",
+			)
+
+			val result = client.downloadFile(attachment, tempDir)
+			assertTrue("Expected success but got $result", result is DownloadResult.Success)
+			val file = (result as DownloadResult.Success).file
+			assertEquals("redirected media payload", file.readText())
+
+			assertEquals(2, mediaServer.recordedRequests.size)
+			assertEquals(
+				"Bearer fake-access-token",
+				mediaServer.recordedRequests[0].headers["authorization"],
+			)
+			assertEquals("GET /signed/step1", mediaServer.recordedRequests[1].methodAndPath)
+			assertFalse(
+				"Authorization header must not be sent on relative redirect hop",
+				mediaServer.recordedRequests[1].headers.containsKey("authorization"),
+			)
+
+			val targetReq = redirectTarget.recordedRequests.single()
+			assertEquals("GET /cdn/blob?X-Amz-Signature=abc%2B123", targetReq.methodAndPath)
+			assertFalse(
+				"Authorization header must not be sent to cross-origin redirect target",
+				targetReq.headers.containsKey("authorization"),
+			)
+			assertEquals("identity", targetReq.headers["accept-encoding"])
+		} finally {
+			redirectTarget.close()
+		}
+	}
+
+	@Test
+	fun redirectedDownloadEnforcesContentLengthAndStreamingCapWithoutPartialFile() {
+		val redirectTarget = FakeMatrixMediaServer().also { it.start() }
+		try {
+			val client = loggedInClient()
+			mediaServer.handler = { _, out ->
+				out.write(
+					(
+						"HTTP/1.1 307 Temporary Redirect\r\n" +
+							"Location: ${redirectTarget.baseUrl}/oversize\r\n" +
+							"Content-Length: 0\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				out.flush()
+			}
+
+			// 1. Redirect target declares Content-Length > MAX_FILE_BYTES
+			val declaredOversize = ConnectorFileDownloader.MAX_FILE_BYTES + 1024L
+			redirectTarget.handler = { _, out ->
+				out.write(
+					(
+						"HTTP/1.1 200 OK\r\n" +
+							"Content-Length: $declaredOversize\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				out.flush()
+			}
+			val clAttachment = ConnectorAttachmentMetadata(
+				fileName = "redir_cl_oversize.bin",
+				size = 100L,
+				uri = "mxc://example.org/redir_cl_oversize",
+			)
+			assertEquals(
+				DownloadResult.Failure(FailureCause.OVERSIZE),
+				client.downloadFile(clAttachment, tempDir),
+			)
+			assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+
+			// 2. Redirect target streams understated chunked body exceeding MAX_FILE_BYTES
+			val totalPlannedBytes = ConnectorFileDownloader.MAX_FILE_BYTES * 3L
+			val serverBytesWritten = AtomicLong(0L)
+			val serverWriteFailed = CountDownLatch(1)
+			redirectTarget.handler = { _, out ->
+				out.write(
+					(
+						"HTTP/1.1 200 OK\r\n" +
+							"Transfer-Encoding: chunked\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				out.flush()
+				val chunk = ByteArray(64 * 1024) { 0x55 }
+				try {
+					while (serverBytesWritten.get() < totalPlannedBytes) {
+						writeChunk(out, chunk)
+						serverBytesWritten.addAndGet(chunk.size.toLong())
+					}
+					out.write("0\r\n\r\n".toByteArray())
+					out.flush()
+				} catch (_: Exception) {
+					serverWriteFailed.countDown()
+				}
+			}
+			val chunkedAttachment = ConnectorAttachmentMetadata(
+				fileName = "redir_chunked_oversize.bin",
+				size = 100L,
+				uri = "mxc://example.org/redir_chunked_oversize",
+			)
+			assertEquals(
+				DownloadResult.Failure(FailureCause.OVERSIZE),
+				client.downloadFile(chunkedAttachment, tempDir),
+			)
+			assertTrue(
+				"Redirect target should observe abort before sending full 30 MiB",
+				serverWriteFailed.await(5, TimeUnit.SECONDS),
+			)
+			assertTrue(serverBytesWritten.get() < totalPlannedBytes)
+			assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+		} finally {
+			redirectTarget.close()
+		}
+	}
+
+	@Test
+	fun redirectedEncryptedAttachmentDecryptsAndRejectsTamperedCiphertext() {
+		val redirectTarget = FakeMatrixMediaServer().also { it.start() }
+		try {
+			val client = loggedInClient()
+			val plaintext = "redirected encrypted attachment body".toByteArray()
+			val key = ByteArray(32) { (it + 7).toByte() }
+			val iv = ByteArray(16) { if (it < 8) (it + 3).toByte() else 0 }
+			val cipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+				init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+			}
+			val ciphertext = cipher.doFinal(plaintext)
+			val sha256 = MessageDigest.getInstance("SHA-256").digest(ciphertext)
+
+			val keyB64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(key)
+			val ivB64 = Base64.getEncoder().withoutPadding().encodeToString(iv)
+			val shaB64 = Base64.getEncoder().withoutPadding().encodeToString(sha256)
+			val encryptedJson =
+				"""{"url":"mxc://example.org/enc_redir","file":{"url":"mxc://example.org/enc_redir",""" +
+					""""key":{"kty":"oct","key_ops":["encrypt","decrypt"],"alg":"A256CTR",""" +
+					""""k":"$keyB64Url","ext":true},"iv":"$ivB64",""" +
+					""""hashes":{"sha256":"$shaB64"},"v":"v2"}}"""
+
+			mediaServer.handler = { _, out ->
+				out.write(
+					(
+						"HTTP/1.1 307 Temporary Redirect\r\n" +
+							"Location: ${redirectTarget.baseUrl}/encrypted_blob\r\n" +
+							"Content-Length: 0\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				out.flush()
+			}
+			redirectTarget.setStaticBody(ciphertext)
+
+			val attachment = ConnectorAttachmentMetadata(
+				fileName = "redir_secret.txt",
+				mimeType = "text/plain",
+				size = plaintext.size.toLong(),
+				uri = "mxc://example.org/enc_redir",
+				mediaSourceJson = encryptedJson,
+			)
+
+			val okResult = client.downloadFile(attachment, tempDir)
+			assertTrue(okResult is DownloadResult.Success)
+			val file = (okResult as DownloadResult.Success).file
+			assertEquals("redirected encrypted attachment body", file.readText())
+			assertFalse(redirectTarget.recordedRequests.last().headers.containsKey("authorization"))
+			file.delete()
+
+			val tampered = ciphertext.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+			redirectTarget.setStaticBody(tampered)
+			assertEquals(
+				DownloadResult.Failure(FailureCause.NETWORK_ERROR),
+				client.downloadFile(attachment, tempDir),
+			)
+			assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+		} finally {
+			redirectTarget.close()
+		}
+	}
+
+	@Test
+	fun redirectLoopExceedingMaxHopsFailsClosedWithoutPartialFile() {
+		val client = loggedInClient()
+		val hopCounter = AtomicInteger(0)
+		mediaServer.handler = { _, out ->
+			val next = hopCounter.incrementAndGet()
+			out.write(
+				(
+					"HTTP/1.1 307 Temporary Redirect\r\n" +
+						"Location: /hop/$next\r\n" +
+						"Content-Length: 0\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			out.flush()
+		}
+
+		val attachment = ConnectorAttachmentMetadata(
+			fileName = "loop.bin",
+			size = 10L,
+			uri = "mxc://example.org/loop",
+		)
+		assertEquals(
+			DownloadResult.Failure(FailureCause.NETWORK_ERROR),
+			client.downloadFile(attachment, tempDir),
+		)
+		assertEquals(6, mediaServer.requestCount.get())
+		assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+	}
+
+	@Test
+	fun redirectTarget401DoesNotExpireSessionAnd404DoesNotFallbackToLegacy() {
+		val redirectTarget = FakeMatrixMediaServer().also { it.start() }
+		try {
+			val client = loggedInClient()
+			val expiredNotified = AtomicBoolean(false)
+			client.setOnSessionExpiredListener { expiredNotified.set(true) }
+
+			mediaServer.handler = { _, out ->
+				out.write(
+					(
+						"HTTP/1.1 307 Temporary Redirect\r\n" +
+							"Location: ${redirectTarget.baseUrl}/target\r\n" +
+							"Content-Length: 0\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				out.flush()
+			}
+			redirectTarget.handler = { _, out ->
+				val body = """{"errcode":"M_UNKNOWN_TOKEN","error":"Expired presigned URL"}""".toByteArray()
+				out.write(
+					(
+						"HTTP/1.1 401 Unauthorized\r\n" +
+							"Content-Length: ${body.size}\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				out.write(body)
+				out.flush()
+			}
+
+			val attachment = ConnectorAttachmentMetadata(
+				fileName = "target401.bin",
+				size = 10L,
+				uri = "mxc://example.org/target401",
+			)
+			assertEquals(
+				DownloadResult.Failure(FailureCause.NETWORK_ERROR),
+				client.downloadFile(attachment, tempDir),
+			)
+			assertFalse("401 from redirect target must not expire Matrix session", expiredNotified.get())
+
+			mediaServer.recordedRequests.clear()
+			redirectTarget.handler = { _, out ->
+				out.write(
+					"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(),
+				)
+				out.flush()
+			}
+			assertEquals(
+				DownloadResult.Failure(FailureCause.NOT_FOUND),
+				client.downloadFile(attachment, tempDir),
+			)
+			assertEquals(
+				"404 from redirect target must not fall back to legacy endpoint",
+				1,
+				mediaServer.recordedRequests.size,
+			)
+		} finally {
+			redirectTarget.close()
+		}
+	}
+
+	@Test
+	fun redirectResolutionRequiresHttpsAndRejectsDowngradesAndMalformedLocations() {
+		val httpsBase = URL("https://matrix.example.org/_matrix/client/v1/media/download/example.org/abc")
+		assertEquals(
+			"https://cdn.example.net/blobs/abc?sig=a%2Bb",
+			invokeResolveRedirectTarget(
+				httpsBase,
+				"https://cdn.example.net/blobs/abc?sig=a%2Bb",
+			)?.toString(),
+		)
+		assertEquals(
+			"https://matrix.example.org/signed/abc?token=1",
+			invokeResolveRedirectTarget(
+				httpsBase,
+				"/signed/abc?token=1",
+			)?.toString(),
+		)
+		assertEquals(
+			"https://cdn.example.net/blobs/abc",
+			invokeResolveRedirectTarget(
+				httpsBase,
+				"//cdn.example.net/blobs/abc",
+			)?.toString(),
+		)
+		assertEquals(
+			"https://matrix.example.org/_matrix/client/v1/media/download/example.org/abc?sig=1",
+			invokeResolveRedirectTarget(
+				httpsBase,
+				"?sig=1",
+			)?.toString(),
+		)
+		assertEquals(
+			"https://cdn.example.net/blobs/abc",
+			invokeResolveRedirectTarget(
+				httpsBase,
+				"https://cdn.example.net/blobs/abc#ignored",
+			)?.toString(),
+		)
+		assertEquals(
+			"https://cdn.example.net/blob123",
+			invokeResolveRedirectTarget(
+				URL("https://cdn.example.net"),
+				"blob123",
+			)?.toString(),
+		)
+
+		// Reject HTTPS downgrades, non-HTTPS schemes, userinfo, and malformed targets
+		assertNull(invokeResolveRedirectTarget(httpsBase, "http://cdn.example.net/blob"))
+		assertNull(invokeResolveRedirectTarget(httpsBase, "http://127.0.0.1:8080/blob"))
+		assertNull(invokeResolveRedirectTarget(httpsBase, "file:///etc/passwd"))
+		assertNull(invokeResolveRedirectTarget(httpsBase, "ftp://cdn.example.net/blob"))
+		assertNull(invokeResolveRedirectTarget(httpsBase, "https://user:pass@cdn.example.net/blob"))
+		assertNull(invokeResolveRedirectTarget(httpsBase, "#onlyfrag"))
+		assertNull(invokeResolveRedirectTarget(httpsBase, ""))
+		assertNull(invokeResolveRedirectTarget(httpsBase, null))
+
+		// Reject non-loopback HTTP redirects
+		val remoteHttpBase = URL("http://homeserver.example/_matrix/client/v1/media/download/example.org/abc")
+		assertNull(invokeResolveRedirectTarget(remoteHttpBase, "http://cdn.example/blob"))
+		val loopbackHttpBase = URL("http://127.0.0.1:8080/_matrix/client/v1/media/download/example.org/abc")
+		assertNull(invokeResolveRedirectTarget(loopbackHttpBase, "http://evil.example/blob"))
+
+		// End-to-end: 307 to disallowed non-loopback HTTP fails closed with NETWORK_ERROR
+		val client = loggedInClient()
+		mediaServer.handler = { _, out ->
+			out.write(
+				(
+					"HTTP/1.1 307 Temporary Redirect\r\n" +
+						"Location: http://evil.example/payload\r\n" +
+						"Content-Length: 0\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			out.flush()
+		}
+		val attachment = ConnectorAttachmentMetadata(
+			fileName = "downgrade.bin",
+			size = 10L,
+			uri = "mxc://example.org/downgrade",
+		)
+		assertEquals(
+			DownloadResult.Failure(FailureCause.NETWORK_ERROR),
+			client.downloadFile(attachment, tempDir),
+		)
+		assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+	}
+
+	private fun invokeResolveRedirectTarget(currentUrl: URL, location: String?): URL? {
+		val clazz = Class.forName("org.briarproject.briar.matrix.MatrixBoundedMediaDownloader")
+		val instance = clazz.getField("INSTANCE").get(null)
+		val method = clazz.declaredMethods.single { it.name.startsWith("resolveRedirectTarget") }
+			.apply { isAccessible = true }
+		return method.invoke(instance, currentUrl, location) as URL?
+	}
+
+	@Test
+	fun cancellationDuringRedirectedDownloadAbortsAndLeavesNoPartialFile() {
+		val redirectTarget = FakeMatrixMediaServer().also { it.start() }
+		try {
+			val client = loggedInClient()
+			val cancelFlag = AtomicBoolean(false)
+			val requestArrived = CountDownLatch(1)
+			val cancelSet = CountDownLatch(1)
+
+			mediaServer.handler = { _, out ->
+				out.write(
+					(
+						"HTTP/1.1 307 Temporary Redirect\r\n" +
+							"Location: ${redirectTarget.baseUrl}/slow_blob\r\n" +
+							"Content-Length: 0\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				out.flush()
+			}
+			redirectTarget.handler = { _, out ->
+				out.write(
+					(
+						"HTTP/1.1 200 OK\r\n" +
+							"Transfer-Encoding: chunked\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				writeChunk(out, "partial redirected chunk".toByteArray())
+				requestArrived.countDown()
+				cancelSet.await(5, TimeUnit.SECONDS)
+				Thread.sleep(500)
+			}
+
+			val cancelThread = Thread {
+				if (requestArrived.await(5, TimeUnit.SECONDS)) {
+					cancelFlag.set(true)
+					cancelSet.countDown()
+				}
+			}.apply { start() }
+
+			val attachment = ConnectorAttachmentMetadata(
+				fileName = "redir_cancel.pdf",
+				size = 100L,
+				uri = "mxc://example.org/redir_cancel",
+			)
+			val result = client.downloadFile(attachment, tempDir, isCancelled = { cancelFlag.get() })
+			cancelThread.join(5_000)
+			assertEquals(DownloadResult.Failure(FailureCause.CANCELLED), result)
 			assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
 		} finally {
 			redirectTarget.close()
