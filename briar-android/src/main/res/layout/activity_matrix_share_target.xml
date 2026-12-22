@@ -57,6 +57,24 @@
 		android:prompt="@string/matrix_share_server_filter"
 		android:saveEnabled="false"
 		android:visibility="gone" />
+	<TextView
+		android:id="@+id/matrixShareRoomCount"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginStart="16dp"
+		android:layout_marginEnd="16dp"
+		android:layout_marginTop="4dp"
+		android:accessibilityLiveRegion="polite"
+		android:visibility="gone" />
+	<TextView
+		android:id="@+id/matrixShareRoomLimitNote"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginStart="16dp"
+		android:layout_marginEnd="16dp"
+		android:layout_marginTop="2dp"
+		android:layout_marginBottom="4dp"
+		android:visibility="gone" />
 	<ListView
 		android:id="@+id/matrixShareRooms"
 		android:layout_width="match_parent"
