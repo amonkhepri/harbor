@@ -30,6 +30,14 @@
 			android:inputType="textPersonName"
 			android:visibility="gone"
 			android:maxLines="1" />
+		<EditText
+			android:id="@+id/connectorConversationFindAttachmentSuffix"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:hint="@string/connector_conversation_find_attachment_suffix_hint"
+			android:inputType="textNoSuggestions"
+			android:visibility="gone"
+			android:maxLines="1" />
 		<CheckBox
 			android:id="@+id/connectorConversationFindWholeWord"
 			android:layout_width="wrap_content"

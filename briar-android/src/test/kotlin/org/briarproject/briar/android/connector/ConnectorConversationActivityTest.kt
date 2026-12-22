@@ -822,6 +822,77 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun findAttachmentExtensionMatchesOnlyLoadedFileLabelSuffixAndResetsOnClose() {
+		fun fileMessage(id: String, seconds: Int, fileName: String) =
+			matrixMessage(id, seconds, "", type = ConnectorMessageType.FILE).copy(
+				attachment = ConnectorAttachmentMetadata(
+					fileName = fileName,
+					mimeType = "application/octet-stream",
+					size = 10L,
+					uri = "mxc://example.org/file",
+				),
+			)
+		val messages = listOf(
+			fileMessage("\$upper", 1_700_000_010, "a.PDF"),
+			fileMessage("\$zip", 1_700_000_020, "a.pdf.zip"),
+			matrixMessage("\$text", 1_700_000_030, "see the pdf in a.pdf"),
+			fileMessage("\$bare", 1_700_000_040, "notpdf"),
+		)
+		val matrixConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(messages)
+		}
+		val activity = attachActivityForDownloads(matrixConnector, emptyList())
+		val layout = activity.layoutInflater.inflate(R.layout.activity_connector_conversation, null)
+		val suffix =
+			layout.findViewById<EditText>(R.id.connectorConversationFindAttachmentSuffix)
+		setField(activity, "findAttachmentSuffix", suffix)
+		val findBar = getField<View>(activity, "findBar")
+		val findQuery = getField<EditText>(activity, "findQuery")
+		val onFindChanged = ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onFindQueryChanged")
+			.apply { isAccessible = true }
+		ConnectorConversationActivity.bindFindInputs(
+			findBar,
+			findQuery,
+			null,
+			findAttachmentSuffix = suffix,
+		) { onFindChanged.invoke(activity) }
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == messages.size
+		}
+		assertEquals(View.VISIBLE, suffix.visibility)
+		fun assertMatches(vararg ids: String) = assertEquals(
+			ids.map { "matrix:!room:example.org:\$$it" },
+			getField<ConnectorConversationSearchState>(activity, "searchState").matchIds,
+		)
+
+		findBar.visibility = View.VISIBLE
+		suffix.setText(".pdf")
+		assertMatches("upper")
+		suffix.setText("pdf")
+		assertMatches("upper")
+		findQuery.setText("a.")
+		assertMatches("upper")
+		suffix.setText("")
+		assertMatches("upper", "zip", "text")
+
+		suffix.setText("zip")
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("closeFind")
+			.apply { isAccessible = true }
+			.invoke(activity)
+		assertEquals("", suffix.text.toString())
+		assertMatches()
+	}
+
+	@Test
 	fun findDateRangeNarrowsLoadedMatrixQueryAndResets() {
 		fun dayStart(day: Int) = ConnectorSearchDate(2025, Calendar.MARCH, day).toDayStartMillis()
 		fun fakeConnector(src: ConnectorSource, msgs: List<ConnectorMessage>) =

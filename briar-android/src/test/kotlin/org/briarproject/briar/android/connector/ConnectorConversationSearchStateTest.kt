@@ -288,6 +288,33 @@ class ConnectorConversationSearchStateTest {
 	}
 
 	@Test
+	fun attachmentExtensionSurvivesRefreshAndDateResetAndIgnoresBareDot() {
+		fun file(id: String, fileName: String) = item(id, "").copy(
+			type = ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(
+				fileName = fileName,
+				mimeType = null,
+				size = null,
+				uri = "mxc://example.org/$id",
+			),
+		)
+		val report = file("1", "report.pdf")
+		val archive = file("2", "report.pdf.zip")
+		val state = ConnectorConversationSearchState().withQuery(
+			"",
+			listOf(report, archive),
+			attachmentSuffix = " .PDF ",
+		)
+
+		val later = file("3", "later.Pdf")
+		val messages = listOf(report, archive, later, item("4", "notes.pdf"))
+		val expected = listOf(report.stableId, later.stableId)
+		assertEquals(expected, state.withMessages(messages).matchIds)
+		assertEquals(expected, state.withoutDateRange(messages).matchIds)
+		assertEquals(false, state.withQuery("", messages, attachmentSuffix = ".").isActive)
+	}
+
+	@Test
 	fun wholeWordModeHandlesUnicodeBoundariesAndLiteralMetacharacters() {
 		val cyrillic = item("1", "«Кот»")
 		val cyrillicSub = item("2", "котик")
