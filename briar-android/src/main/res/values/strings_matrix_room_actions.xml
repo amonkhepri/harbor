@@ -10,4 +10,7 @@
 	<string name="connector_edit_proposed_label">Edited message</string>
 	<string name="connector_room_details">Room details</string>
 	<string name="connector_room_alias">Canonical alias: %1$s</string>
+	<string name="connector_download_blocked_title">Cannot download file</string>
+	<string name="connector_download_blocked_large_message">%1$s (%2$s) is larger than 10 MiB and cannot be downloaded.</string>
+	<string name="connector_download_blocked_unknown_size_message">%1$s (size unknown) cannot be downloaded.</string>
 </resources>

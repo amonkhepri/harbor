@@ -60,6 +60,7 @@ import org.briarproject.briar.android.util.ActivityLaunchers.OpenImageDocumentAd
 import org.briarproject.briar.android.util.BriarSnackbarBuilder
 import org.briarproject.briar.android.util.UiUtils.launchActivityToOpenFile
 import org.briarproject.briar.android.view.BriarRecyclerView
+import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorFileSender
 import org.briarproject.briar.api.connector.ConnectorThumbnailLoader
@@ -240,6 +241,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		internal const val ATTACHMENTS_DIR_NAME = "matrix_attachments"
 		internal const val DEFAULT_MIME_TYPE = "application/octet-stream"
 		private val activeProcessDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
+
+		internal fun isDownloadSizeBlocked(sizeBytes: Long?): Boolean =
+			sizeBytes == null || sizeBytes <= 0L || sizeBytes > ConnectorFileDownloader.MAX_FILE_BYTES
 
 		private val EXECUTABLE_EXTENSIONS = setOf(
 			"apk", "dex", "so", "sh", "exe", "bat", "bin", "jar", "class", "cmd", "vbs",
@@ -604,6 +608,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var sourceName: String
 	private var threadId = ""
 	private var roomDetailsDialog: AlertDialog? = null
+	internal var activeDownloadNoticeDialog: AlertDialog? = null
 	private var roomAlias: String? = null
 	private lateinit var composeBar: View
 	private lateinit var composeText: EditText
@@ -935,6 +940,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeMembersDialog = null
 			activeForwardDialog?.dismiss()
 			activeForwardDialog = null
+			activeDownloadNoticeDialog?.dismiss()
+			activeDownloadNoticeDialog = null
 			closeFind()
 			synchronized(unreadAnchorLock) {
 				loadOwner.invalidate()
@@ -1451,6 +1458,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeMembersDialog = null
 		activeForwardDialog?.dismiss()
 		activeForwardDialog = null
+		activeDownloadNoticeDialog?.dismiss()
+		activeDownloadNoticeDialog = null
 		forwardFailedSnackbar?.dismiss()
 		forwardFailedSnackbar = null
 		saveFileSnackbar?.dismiss()
@@ -2963,17 +2972,57 @@ class ConnectorConversationActivity : BriarActivity() {
 		val activeDownloader = connector as? ConnectorFileDownloader ?: return
 		val attachment = item.attachment ?: return
 
-		val declaredSize = attachment.size
-		if (declaredSize == null ||
-			declaredSize <= 0L ||
-			declaredSize > ConnectorFileDownloader.MAX_FILE_BYTES
-		) {
-			submitMessageState(
-				messageState.updateDownloadState(echoId, ConnectorDownloadState.FAILED, null),
-			)
+		if (isDownloadSizeBlocked(attachment.size)) {
+			showDownloadBlockedDialog(item, attachment)
 			return
 		}
+		startFileDownload(item, attachment, activeDownloader)
+	}
 
+	private fun showDownloadBlockedDialog(
+		item: ConnectorConversationMessageItem,
+		attachment: ConnectorAttachmentMetadata,
+	) {
+		if (isFinishing || isDestroyed) return
+		val fallbackName = getString(
+			if (item.type == ConnectorMessageType.PHOTO) {
+				R.string.connector_message_photo
+			} else {
+				R.string.connector_message_file
+			},
+		)
+		val safeName = ConnectorFileMetadataFormatter.sanitizeFileName(
+			attachment.fileName,
+			fallbackName,
+		)
+		val formattedSize = ConnectorFileMetadataFormatter.formatFileSize(this, attachment.size)
+		val notice = if (formattedSize != null) {
+			getString(R.string.connector_download_blocked_large_message, safeName, formattedSize)
+		} else {
+			getString(R.string.connector_download_blocked_unknown_size_message, safeName)
+		}
+		activeDownloadNoticeDialog?.dismiss()
+		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_download_blocked_title)
+			.setMessage(notice)
+			.setPositiveButton(android.R.string.ok, null)
+			.create()
+		dialog.setOnDismissListener {
+			if (activeDownloadNoticeDialog === dialog) {
+				activeDownloadNoticeDialog = null
+			}
+		}
+		activeDownloadNoticeDialog = dialog
+		dialog.show()
+	}
+
+	private fun startFileDownload(
+		item: ConnectorConversationMessageItem,
+		attachment: ConnectorAttachmentMetadata,
+		activeDownloader: ConnectorFileDownloader,
+	) {
+		val echoId = item.stableId
+		val isImage = item.type == ConnectorMessageType.PHOTO
 		val cancelFlag = AtomicBoolean(false)
 		activeDownloads[echoId] = cancelFlag
 		submitMessageState(
