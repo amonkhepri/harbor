@@ -29,6 +29,9 @@ import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixDeviceTrustState
 import org.briarproject.briar.api.matrix.MatrixVerificationState
+import java.net.URI
+import java.net.URISyntaxException
+import java.util.Locale
 import java.util.concurrent.Executor
 import javax.inject.Inject
 
@@ -40,6 +43,7 @@ class MatrixSetupActivity : BriarActivity() {
 
 	private lateinit var model: MatrixSetupViewModel
 	private lateinit var homeserver: EditText
+	private lateinit var signInHomeserver: TextView
 	private lateinit var username: EditText
 	private lateinit var password: EditText
 	private lateinit var submit: Button
@@ -71,6 +75,7 @@ class MatrixSetupActivity : BriarActivity() {
 		}
 		setContentView(R.layout.activity_matrix_setup)
 		homeserver = findViewById(R.id.matrixHomeserver)
+		signInHomeserver = findViewById(R.id.matrixSignInHomeserver)
 		username = findViewById(R.id.matrixUsername)
 		password = findViewById(R.id.matrixPassword)
 		submit = findViewById(R.id.matrixSubmit)
@@ -188,6 +193,7 @@ class MatrixSetupActivity : BriarActivity() {
 		status.setText(message)
 		renderAccount(account, copyId, state.snapshot)
 		renderConnectedHomeserver(connectedHomeserver, state.snapshot)
+		renderSignInHomeserver(signInHomeserver, state.snapshot)
 
 		val ready = step == MatrixSetupStep.READY
 		renderRecoveryUnavailable(recoveryUnavailable, state)
@@ -316,6 +322,69 @@ internal fun renderConnectedHomeserver(view: TextView, snapshot: MatrixAuthSessi
 	val url = connectedHomeserverUrl(snapshot)
 	view.visibility = if (url != null) View.VISIBLE else View.GONE
 	view.text = url?.let { view.context.getString(R.string.matrix_connected_homeserver, it) }.orEmpty()
+}
+
+internal fun renderSignInHomeserver(view: TextView, snapshot: MatrixAuthSession.Snapshot?) {
+	val host = signInHomeserverHost(snapshot)
+	view.visibility = if (host != null) View.VISIBLE else View.GONE
+	view.text = host?.let { view.context.getString(R.string.matrix_sign_in_homeserver, it) }.orEmpty()
+}
+
+internal fun signInHomeserverHost(snapshot: MatrixAuthSession.Snapshot?): String? {
+	if (snapshot == null || setupStep(snapshot) != MatrixSetupStep.CREDENTIALS) return null
+	return extractHomeserverHost(snapshot.homeserverUrl)
+}
+
+internal fun extractHomeserverHost(homeserverUrl: String?): String? {
+	val trimmed = homeserverUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+	val hasExplicitScheme = trimmed.startsWith("http://", ignoreCase = true) ||
+		trimmed.startsWith("https://", ignoreCase = true)
+	val candidate = when {
+		hasExplicitScheme -> trimmed
+		trimmed.contains("://") -> return null
+		else -> "https://$trimmed"
+	}
+	val uri = try {
+		URI(candidate)
+	} catch (_: URISyntaxException) {
+		return null
+	}
+	if (!hasExplicitScheme &&
+		(
+			uri.rawUserInfo != null ||
+				(!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/") ||
+				uri.rawQuery != null ||
+				uri.rawFragment != null
+			)
+	) {
+		return null
+	}
+	val scheme = uri.scheme?.lowercase(Locale.ROOT)
+	if (scheme != "http" && scheme != "https") return null
+	val host = uri.host?.trim()?.takeIf(::isSafeHost)?.lowercase(Locale.ROOT) ?: return null
+	val port = uri.port
+	if (port != -1 && port !in 1..65535) return null
+	val defaultPort = if (scheme == "https") 443 else 80
+	return if (port == -1 || port == defaultPort) host else "$host:$port"
+}
+
+private fun isSafeHost(host: String): Boolean {
+	if (host.isEmpty()) return false
+	var index = 0
+	while (index < host.length) {
+		val cp = host.codePointAt(index)
+		index += Character.charCount(cp)
+		if (Character.isISOControl(cp) || Character.isWhitespace(cp)) return false
+		when (Character.getType(cp)) {
+			Character.FORMAT.toInt(),
+			Character.CONTROL.toInt(),
+			Character.SURROGATE.toInt(),
+			Character.PRIVATE_USE.toInt(),
+			Character.UNASSIGNED.toInt(),
+			-> return false
+		}
+	}
+	return true
 }
 
 internal fun rateLimitMessage(): Int = R.string.matrix_rate_limited
