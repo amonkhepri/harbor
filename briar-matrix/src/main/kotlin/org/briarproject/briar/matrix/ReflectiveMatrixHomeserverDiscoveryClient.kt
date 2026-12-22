@@ -163,6 +163,20 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	private val activeAttachmentRoots = java.util.Collections.newSetFromMap(
 		java.util.concurrent.ConcurrentHashMap<File, Boolean>(),
 	)
+	private val activeDownloadAborts = java.util.Collections.newSetFromMap(
+		java.util.concurrent.ConcurrentHashMap<() -> Unit, Boolean>(),
+	)
+
+	private fun abortActiveDownloads() {
+		val hooks = synchronized(activeDownloadAborts) {
+			val copy = ArrayList(activeDownloadAborts)
+			activeDownloadAborts.clear()
+			copy
+		}
+		for (hook in hooks) {
+			runCatching { hook() }
+		}
+	}
 
 	override fun prepareRoomMembers(roomId: String): ConnectorRoomMembers.PreparedMembers? {
 		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
@@ -776,6 +790,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		cancelRoomSubscriptions(detached)
 		cancelTypingSubscriptions(detachedTyping)
 		cancelVerificationSessions(detachedVerification)
+		abortActiveDownloads()
 		val previous = loginClient
 		loginClient = null
 		activeStore = null
@@ -3715,6 +3730,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			return DownloadResult.Failure(FailureCause.NOT_FOUND)
 		}
 
+		val (homeserverUrl, accessToken) = readSessionMediaCredentials(client)
+			?: return DownloadResult.Failure(FailureCause.LOGGED_OUT)
+
 		if (!destinationDir.exists()) destinationDir.mkdirs()
 		val attachmentsRoot: File = if (destinationDir.name == "matrix_attachments") {
 			destinationDir
@@ -3741,287 +3759,45 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			} catch (ignored: Exception) {}
 		}
 
-		var mediaSource: Any? = null
-		var handle: Any? = null
-		var downloadedFile: File? = null
-		val stagingDir = File(destinationDir, ".staging_${UUID.randomUUID()}")
-		stagingDir.mkdirs()
-
-		return try {
-			val mediaSourceClass = Class.forName(MEDIA_SOURCE_CLASS_NAME)
-			mediaSource = createMediaSource(mediaSourceClass, mediaSourceJson, mediaUrl)
-				?: return DownloadResult.Failure(FailureCause.NOT_FOUND)
-
-			if (isCancelled()) return DownloadResult.Failure(FailureCause.CANCELLED)
-
-			val safeFileName = sanitizeAttachmentFileName(attachment.fileName)
-			val rawHandle = invokeMediaDownload(
-				client = client,
-				mediaSourceClass = mediaSourceClass,
-				mediaSource = mediaSource,
-				fileName = safeFileName,
-				mimeType = attachment.mimeType ?: "application/octet-stream",
-				stagingDir = stagingDir,
-				generation = generation,
-				isCancelled = isCancelled,
-			)
-			handle = rawHandle
-
-			val isCurrent = synchronized(lifecycleLock) { activeGeneration === generation }
-			if (!isCurrent) {
-				cleanUpHandleAndFile(handle, null, stagingDir)
-				return DownloadResult.Failure(FailureCause.LOGGED_OUT)
-			}
-
-			if (isCancelled()) {
-				cleanUpHandleAndFile(handle, null, stagingDir)
-				return DownloadResult.Failure(FailureCause.CANCELLED)
-			}
-
-			val pathMethod = rawHandle.javaClass.getMethod("path")
-			val path = pathMethod.invoke(rawHandle) as? String
-			if (path == null) {
-				cleanUpHandleAndFile(handle, null, stagingDir)
-				return DownloadResult.Failure(FailureCause.NETWORK_ERROR)
-			}
-
-			val tempFile = File(path)
-			val canonicalDestPath = destinationDir.canonicalPath
-			val destPrefix = if (canonicalDestPath.endsWith(File.separator)) {
-				canonicalDestPath
-			} else {
-				canonicalDestPath + File.separator
-			}
-
-			val canonicalTempPath = tempFile.canonicalPath
-			if (!canonicalTempPath.startsWith(destPrefix)) {
-				cleanUpHandleAndFile(handle, null, stagingDir)
-				return DownloadResult.Failure(FailureCause.NETWORK_ERROR)
-			}
-
-			if (isCancelled()) {
-				cleanUpHandleAndFile(handle, null, stagingDir)
-				return DownloadResult.Failure(FailureCause.CANCELLED)
-			}
-
-			if (!tempFile.exists()) {
-				cleanUpHandleAndFile(handle, null, stagingDir)
-				return DownloadResult.Failure(FailureCause.NETWORK_ERROR)
-			}
-
-			if (tempFile.length() > ConnectorFileDownloader.MAX_FILE_BYTES) {
-				cleanUpHandleAndFile(handle, null, stagingDir)
-				return DownloadResult.Failure(FailureCause.OVERSIZE)
-			}
-
-			val targetFile = File(destinationDir, "${UUID.randomUUID()}_$safeFileName")
-			val canonicalTargetPath = targetFile.canonicalPath
-			if (!canonicalTargetPath.startsWith(destPrefix)) {
-				cleanUpHandleAndFile(handle, null, stagingDir)
-				return DownloadResult.Failure(FailureCause.NETWORK_ERROR)
-			}
-
-			val persistMethod = rawHandle.javaClass.methods.firstOrNull {
-				it.name == "persist" && it.parameterTypes.size == 1
-			}
-			val persisted = (persistMethod?.invoke(rawHandle, targetFile.absolutePath) as? Boolean) == true
-			if (!persisted || !targetFile.exists()) {
-				cleanUpHandleAndFile(handle, targetFile, stagingDir)
-				return DownloadResult.Failure(FailureCause.NETWORK_ERROR)
-			}
-			downloadedFile = targetFile
-
-			try {
-				stagingDir.deleteRecursively()
-			} catch (ignored: Exception) {}
-
-			if (isCancelled()) {
-				cleanUpHandleAndFile(handle, targetFile, stagingDir)
-				return DownloadResult.Failure(FailureCause.CANCELLED)
-			}
-
-			if (targetFile.length() > ConnectorFileDownloader.MAX_FILE_BYTES) {
-				cleanUpHandleAndFile(handle, targetFile, stagingDir)
-				return DownloadResult.Failure(FailureCause.OVERSIZE)
-			}
-
-			DownloadResult.Success(targetFile)
-		} catch (e: DownloadCancelledException) {
-			cleanUpHandleAndFile(handle, downloadedFile, stagingDir)
-			DownloadResult.Failure(FailureCause.CANCELLED)
-		} catch (e: DownloadLoggedOutException) {
-			cleanUpHandleAndFile(handle, downloadedFile, stagingDir)
-			DownloadResult.Failure(FailureCause.LOGGED_OUT)
-		} catch (e: DownloadOversizeException) {
-			cleanUpHandleAndFile(handle, downloadedFile, stagingDir)
-			DownloadResult.Failure(FailureCause.OVERSIZE)
-		} catch (e: InterruptedException) {
-			Thread.currentThread().interrupt()
-			cleanUpHandleAndFile(handle, downloadedFile, stagingDir)
-			DownloadResult.Failure(FailureCause.CANCELLED)
-		} catch (e: Exception) {
-			cleanUpHandleAndFile(handle, downloadedFile, stagingDir)
-			val isCancellation = e is CancellationException ||
-				e.javaClass.name == "kotlinx.coroutines.CancellationException" ||
-				isCancelled()
-			if (isCancellation) {
-				DownloadResult.Failure(FailureCause.CANCELLED)
-			} else {
-				DownloadResult.Failure(FailureCause.NETWORK_ERROR)
-			}
-		} finally {
-			try {
-				if (stagingDir.exists()) stagingDir.deleteRecursively()
-			} catch (ignored: Exception) {}
-			closeQuietly(handle)
-			destroyQuietly(mediaSource)
-		}
+		return MatrixBoundedMediaDownloader.download(
+			homeserverUrl = homeserverUrl,
+			accessToken = accessToken,
+			attachment = attachment,
+			destinationDir = destinationDir,
+			maxBytes = ConnectorFileDownloader.MAX_FILE_BYTES,
+			isCurrent = { synchronized(lifecycleLock) { activeGeneration === generation } },
+			isCancelled = isCancelled,
+			onSessionExpired = { handleSessionExpired() },
+			registerAbortHook = { hook ->
+				synchronized(activeDownloadAborts) { activeDownloadAborts.add(hook) }
+			},
+			unregisterAbortHook = { hook ->
+				synchronized(activeDownloadAborts) { activeDownloadAborts.remove(hook) }
+			},
+			cancelWatcher = verificationTimerExecutor,
+			ioTimeoutMs = discoveryTimeoutMs,
+		)
 	}
 
-	private fun invokeMediaDownload(
-		client: Any,
-		mediaSourceClass: Class<*>,
-		mediaSource: Any,
-		fileName: String,
-		mimeType: String,
-		stagingDir: File,
-		generation: Any,
-		isCancelled: () -> Boolean,
-		timeoutMs: Long = 300_000L,
-	): Any {
-		val method = client.javaClass.getMethod(
-			"getMediaFile",
-			mediaSourceClass,
-			String::class.java,
-			String::class.java,
-			Boolean::class.javaPrimitiveType ?: java.lang.Boolean.TYPE,
-			String::class.java,
-			Continuation::class.java,
-		)
-		val job: Any? = try {
-			val jobKt = Class.forName("kotlinx.coroutines.JobKt")
-			val jobMethod = jobKt.getMethod("Job", Class.forName("kotlinx.coroutines.Job"))
-			jobMethod.invoke(null, null)
-		} catch (e: Exception) {
+	private fun readSessionMediaCredentials(client: Any): Pair<String, String>? {
+		return try {
+			val session = client.javaClass.getMethod("session").invoke(client) ?: return null
+			val accessToken = (session.javaClass.getMethod("getAccessToken").invoke(session) as? String)
+				?.takeIf { it.isNotBlank() }
+				?: return null
+			val sessionHomeserver =
+				(session.javaClass.getMethod("getHomeserverUrl").invoke(session) as? String)
+					?.takeIf { it.isNotBlank() }
+			val homeserverUrl = sessionHomeserver
+				?: (client.javaClass.getMethod("homeserver").invoke(client) as? String)
+					?.takeIf { it.isNotBlank() }
+				?: return null
+			Pair(homeserverUrl, accessToken)
+		} catch (_: Exception) {
+			null
+		} catch (_: LinkageError) {
 			null
 		}
-		val coroutineContext: CoroutineContext = if (job is CoroutineContext) {
-			job
-		} else {
-			EmptyCoroutineContext
-		}
-		fun cancelJob() {
-			if (job != null) {
-				try {
-					val cancelMethod = job.javaClass.methods.firstOrNull {
-						it.name == "cancel" &&
-							it.parameterTypes.size == 1 &&
-							CancellationException::class.java.isAssignableFrom(it.parameterTypes[0])
-					}
-					cancelMethod?.invoke(job, CancellationException("Media download cancelled"))
-				} catch (ignored: Exception) {}
-			}
-		}
-		val outcome = AtomicReference<Result<Any?>>()
-		val latch = CountDownLatch(1)
-		val claimed = AtomicBoolean(false)
-		val continuation = object : Continuation<Any?> {
-			override val context: CoroutineContext = coroutineContext
-			override fun resumeWith(result: Result<Any?>) {
-				outcome.set(result)
-				latch.countDown()
-				if (!claimed.compareAndSet(false, true)) {
-					cleanUpHandle(result.getOrNull())
-				}
-			}
-		}
-		val invokeResult = method.invoke(
-			client,
-			mediaSource,
-			fileName,
-			mimeType,
-			false,
-			stagingDir.absolutePath,
-			continuation,
-		)
-		if (invokeResult !== COROUTINE_SUSPENDED) {
-			if (isCancelled()) {
-				cancelJob()
-				cleanUpHandle(invokeResult)
-				throw DownloadCancelledException()
-			}
-			val currentGen = synchronized(lifecycleLock) { activeGeneration }
-			if (currentGen !== generation) {
-				cancelJob()
-				cleanUpHandle(invokeResult)
-				throw DownloadLoggedOutException()
-			}
-			return invokeResult ?: throw SnapshotAdapterFailure()
-		}
-		val pollIntervalMs = 50L
-		val deadline = System.currentTimeMillis() + timeoutMs
-		while (true) {
-			if (isCancelled()) {
-				cancelJob()
-				if (claimed.compareAndSet(false, true)) {
-					cleanUpHandle(outcome.get()?.getOrNull())
-					throw DownloadCancelledException()
-				}
-			}
-			val currentGen = synchronized(lifecycleLock) { activeGeneration }
-			if (currentGen !== generation) {
-				cancelJob()
-				if (claimed.compareAndSet(false, true)) {
-					cleanUpHandle(outcome.get()?.getOrNull())
-					throw DownloadLoggedOutException()
-				}
-			}
-			val writtenBytes = runCatching {
-				stagingDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-			}.getOrDefault(0L)
-			if (writtenBytes > ConnectorFileDownloader.MAX_FILE_BYTES) {
-				cancelJob()
-				if (claimed.compareAndSet(false, true)) {
-					cleanUpHandle(outcome.get()?.getOrNull())
-					throw DownloadOversizeException()
-				}
-			}
-			if (latch.await(pollIntervalMs, TimeUnit.MILLISECONDS)) {
-				break
-			}
-			if (System.currentTimeMillis() >= deadline) {
-				cancelJob()
-				if (claimed.compareAndSet(false, true)) {
-					cleanUpHandle(outcome.get()?.getOrNull())
-					throw SnapshotAdapterFailure()
-				}
-			}
-		}
-		return (outcome.get() ?: throw SnapshotAdapterFailure()).getOrThrow()
-			?: throw SnapshotAdapterFailure()
-	}
-
-	private fun cleanUpHandle(handle: Any?) {
-		if (handle == null) return
-		try {
-			val path = handle.javaClass.getMethod("path").invoke(handle) as? String
-			if (path != null) {
-				val file = File(path)
-				if (file.exists()) file.delete()
-			}
-		} catch (ignored: Exception) {}
-		closeQuietly(handle)
-		destroyQuietly(handle)
-	}
-
-	private fun cleanUpHandleAndFile(handle: Any?, file: File?, stagingDir: File? = null) {
-		try {
-			if (file != null && file.exists()) file.delete()
-		} catch (ignored: Exception) {}
-		try {
-			if (stagingDir != null && stagingDir.exists()) stagingDir.deleteRecursively()
-		} catch (ignored: Exception) {}
-		cleanUpHandle(handle)
 	}
 
 	private fun createMediaSource(mediaSourceClass: Class<*>, json: String?, url: String?): Any? {
@@ -4074,6 +3850,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		cancelRoomSubscriptions(detached)
 		cancelTypingSubscriptions(detachedTyping)
 		cancelVerificationSessions(detachedVerification)
+		abortActiveDownloads()
 		val downloadDirsToClear = synchronized(activeDownloadDirs) {
 			val copy = ArrayList(activeDownloadDirs)
 			activeDownloadDirs.clear()
@@ -4132,6 +3909,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		cancelRoomSubscriptions(detached)
 		cancelTypingSubscriptions(detachedTyping)
 		cancelVerificationSessions(detachedVerification)
+		abortActiveDownloads()
 		val downloadDirsToClear = synchronized(activeDownloadDirs) {
 			val copy = ArrayList(activeDownloadDirs)
 			activeDownloadDirs.clear()
@@ -4420,9 +4198,6 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	/** Adapter-side failure (timeout, missing/blank result) with no SDK exception to map. */
 	private class DiscoveryAdapterFailure : Exception()
 	private class SnapshotAdapterFailure : Exception()
-	private class DownloadCancelledException : Exception()
-	private class DownloadLoggedOutException : Exception()
-	private class DownloadOversizeException : Exception()
 
 	/**
 	 * [claimStore] found its directory already in [openedStores]. Kept distinct from a
