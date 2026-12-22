@@ -772,7 +772,7 @@ class ConnectorConversationRemoteRefreshTest {
 	}
 
 	@Test
-	fun missingSizeFileClickFailsImmediatelyWithoutStartingDownload() {
+	fun missingSizeFileClickRequiresConfirmationBeforeStartingDownload() {
 		val activity = createActivity()
 		start(activity)
 		drainWork()
@@ -799,11 +799,12 @@ class ConnectorConversationRemoteRefreshTest {
 
 		val item = messageState(activity).messages[0]
 		activity.onFileClicked(item)
+		ShadowLooper.idleMainLooper()
 
-		assertEquals(
-			ConnectorDownloadState.FAILED,
-			messageState(activity).messages[0].downloadState,
-		)
+		val dialog = activity.activeDownloadConfirmDialog
+		assertNotNull(dialog)
+		assertTrue(dialog!!.isShowing)
+		assertEquals(0, fakeConnector.downloadCalls)
 
 		val activeDownloadsField = ConnectorConversationActivity::class.java.getDeclaredField(
 			"activeDownloads",
@@ -812,6 +813,14 @@ class ConnectorConversationRemoteRefreshTest {
 		}
 		val activeDownloads = activeDownloadsField.get(activity) as Map<*, *>
 		assertTrue(activeDownloads.isEmpty())
+
+		dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick()
+		ShadowLooper.idleMainLooper()
+		assertEquals(0, fakeConnector.downloadCalls)
+		assertTrue(activeDownloads.isEmpty())
+		assertNull(messageState(activity).messages[0].downloadState)
+		destroy(activity)
+		drainWork()
 	}
 
 	@Test

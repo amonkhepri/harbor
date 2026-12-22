@@ -6,16 +6,24 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.DialogInterface
 import android.view.View
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.TextView
 import androidx.appcompat.app.ActionBar
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.FragmentController
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.savedstate.SavedStateRegistryController
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.view.BriarRecyclerView
+import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
+import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
@@ -45,6 +53,7 @@ import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers.getField
 import org.robolectric.util.ReflectionHelpers.setField
+import java.io.File
 import java.util.Calendar
 import java.util.concurrent.Executor
 
@@ -608,5 +617,217 @@ class ConnectorConversationActivityTest {
 				"zip",
 			),
 		)
+	}
+
+	private fun attachActivityForDownloads(
+		downloader: ReadOnlyConnector,
+		messages: List<ConnectorConversationMessageItem>,
+	): ConnectorConversationActivity {
+		val activity = attachActivityForDialogs()
+		val list = BriarRecyclerView(activity)
+		val layoutManager = LinearLayoutManager(activity).apply { stackFromEnd = true }
+		list.setLayoutManager(layoutManager)
+		list.setAdapter(getField<ConnectorConversationAdapter>(activity, "adapter"))
+		setField(activity, "list", list)
+		setField(activity, "layoutManager", layoutManager)
+		setField(activity, "composeBar", FrameLayout(activity))
+		setField(activity, "composeText", ConnectorComposeText(activity))
+		setField(activity, "sendButton", Button(activity))
+		setField(activity, "attachButton", ImageButton(activity))
+		setField(activity, "fileButton", ImageButton(activity))
+		setField(activity, "findBar", FrameLayout(activity))
+		setField(activity, "findQuery", EditText(activity))
+		setField(activity, "findCount", TextView(activity))
+		setField(activity, "findPrevious", ImageButton(activity))
+		setField(activity, "findNext", ImageButton(activity))
+		setField(activity, "connector", downloader)
+		setField(activity, "sourceName", ConnectorSources.MATRIX.displayName)
+		setField(activity, "threadId", "!room:example.org")
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = messages))
+		activity.ioExecutor = Executor { it.run() }
+		return activity
+	}
+
+	private fun fakeMatrixDownloader(fetched: MutableList<String>): ReadOnlyConnector =
+		object : ReadOnlyConnector, ConnectorFileDownloader {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+
+			override fun downloadFile(
+				threadId: String,
+				messageId: String,
+				attachment: ConnectorAttachmentMetadata,
+				destinationDir: File,
+				isCancelled: () -> Boolean,
+			): ConnectorFileDownloader.DownloadResult {
+				fetched.add(messageId)
+				destinationDir.mkdirs()
+				val file = File(destinationDir, "downloaded.bin").apply { writeText("ok") }
+				return ConnectorFileDownloader.DownloadResult.Success(file)
+			}
+		}
+
+	private fun matrixFileItem(
+		id: String,
+		fileName: String?,
+		size: Long?,
+		type: ConnectorMessageType = ConnectorMessageType.FILE,
+	) = ConnectorConversationMessageItem(
+		connectorSource = ConnectorSources.MATRIX,
+		connectorThreadId = "!room:example.org",
+		connectorMessageId = id,
+		dateMillis = 1000L,
+		isOutgoing = false,
+		text = fileName ?: "",
+		type = type,
+		attachment = ConnectorAttachmentMetadata(
+			fileName = fileName,
+			mimeType = "application/octet-stream",
+			size = size,
+			uri = "mxc://example.org/$id",
+		),
+	)
+
+	@Test
+	fun smallAndExactTenMiBMatrixFilesStartDownloadDirectlyWithoutPrompt() {
+		val fetched = mutableListOf<String>()
+		val small = matrixFileItem("\$small", "notes.txt", 512L)
+		val boundary = matrixFileItem(
+			"\$boundary",
+			"ten.bin",
+			ConnectorConversationActivity.LARGE_DOWNLOAD_CONFIRM_BYTES,
+		)
+		val activity = attachActivityForDownloads(
+			fakeMatrixDownloader(fetched),
+			listOf(small, boundary),
+		)
+
+		activity.onFileClicked(small)
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.activeDownloadConfirmDialog)
+		assertEquals(listOf("\$small"), fetched)
+
+		activity.onFileClicked(boundary)
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.activeDownloadConfirmDialog)
+		assertEquals(listOf("\$small", "\$boundary"), fetched)
+		val states = getField<ConnectorConversationMessageListState>(activity, "messageState")
+			.messages.map { it.downloadState }
+		assertEquals(listOf(ConnectorDownloadState.DOWNLOADED, ConnectorDownloadState.DOWNLOADED), states)
+		activity.clearOwnedDownloads()
+	}
+
+	@Test
+	fun unknownSizeMatrixFileConfirmsWithSanitizedNameAndCancelsWithoutFetch() {
+		val fetched = mutableListOf<String>()
+		val unknown = matrixFileItem("\$unknown", "../secret/\u202ereport\n.pdf", null)
+		val zeroSized = matrixFileItem("\$zero", "   ", 0L)
+		val activity = attachActivityForDownloads(
+			fakeMatrixDownloader(fetched),
+			listOf(unknown, zeroSized),
+		)
+
+		activity.onFileClicked(unknown)
+		ShadowLooper.idleMainLooper()
+		val dialog = activity.activeDownloadConfirmDialog!!
+		assertTrue(dialog.isShowing)
+		val message = dialog.findViewById<TextView>(android.R.id.message)!!.text.toString()
+		assertEquals(
+			activity.getString(
+				R.string.connector_download_confirm_unknown_size_message,
+				"report.pdf",
+			),
+			message,
+		)
+		assertTrue(fetched.isEmpty())
+
+		dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		ShadowLooper.idleMainLooper()
+		assertFalse(dialog.isShowing)
+		assertNull(activity.activeDownloadConfirmDialog)
+		assertTrue(fetched.isEmpty())
+		val state = getField<ConnectorConversationMessageListState>(activity, "messageState")
+			.messages.first()
+		assertNull(state.downloadState)
+
+		activity.onFileClicked(zeroSized)
+		ShadowLooper.idleMainLooper()
+		val zeroDialog = activity.activeDownloadConfirmDialog!!
+		assertEquals(
+			activity.getString(
+				R.string.connector_download_confirm_unknown_size_message,
+				activity.getString(R.string.connector_message_file),
+			),
+			zeroDialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		zeroDialog.cancel()
+		ShadowLooper.idleMainLooper()
+		assertTrue(fetched.isEmpty())
+	}
+
+	@Test
+	fun largeMatrixFileAboveTenMiBShowsSizeWarningAndConfirmFetchesOnce() {
+		val fetched = mutableListOf<String>()
+		val largeSize = ConnectorConversationActivity.LARGE_DOWNLOAD_CONFIRM_BYTES + 1L
+		val large = matrixFileItem("\$large", "archive.zip", largeSize)
+		val activity = attachActivityForDownloads(fakeMatrixDownloader(fetched), listOf(large))
+
+		activity.onFileClicked(large)
+		ShadowLooper.idleMainLooper()
+		val dialog = activity.activeDownloadConfirmDialog!!
+		val expectedSize = ConnectorFileMetadataFormatter.formatFileSize(activity, largeSize)!!
+		assertEquals(
+			activity.getString(
+				R.string.connector_download_confirm_large_message,
+				"archive.zip",
+				expectedSize,
+			),
+			dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		assertTrue(fetched.isEmpty())
+
+		val confirm = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		confirm.performClick()
+		confirm.performClick()
+		ShadowLooper.idleMainLooper()
+		assertEquals(listOf("\$large"), fetched)
+		val updated = getField<ConnectorConversationMessageListState>(activity, "messageState")
+			.messages.single()
+		assertEquals(ConnectorDownloadState.DOWNLOADED, updated.downloadState)
+		activity.clearOwnedDownloads()
+	}
+
+	@Test
+	fun largeDownloadConfirmationIgnoresFinishingActivityAndRemovedMessage() {
+		val fetched = mutableListOf<String>()
+		val large = matrixFileItem(
+			"\$gone",
+			"video.mp4",
+			ConnectorConversationActivity.LARGE_DOWNLOAD_CONFIRM_BYTES + 1024L,
+		)
+		val activity = attachActivityForDownloads(fakeMatrixDownloader(fetched), listOf(large))
+
+		activity.onFileClicked(large)
+		ShadowLooper.idleMainLooper()
+		val dialog = activity.activeDownloadConfirmDialog!!
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = emptyList()))
+		dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+		ShadowLooper.idleMainLooper()
+		assertTrue(fetched.isEmpty())
+
+		setField(
+			activity,
+			"messageState",
+			ConnectorConversationMessageListState(messages = listOf(large)),
+		)
+		activity.finish()
+		activity.onFileClicked(large)
+		ShadowLooper.idleMainLooper()
+		assertNull(activity.activeDownloadConfirmDialog)
+		assertTrue(fetched.isEmpty())
 	}
 }
