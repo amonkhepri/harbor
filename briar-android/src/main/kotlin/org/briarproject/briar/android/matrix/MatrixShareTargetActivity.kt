@@ -53,6 +53,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private var loading = false
 	private var loadGeneration = 0
 
+	private data class LoadedRooms(val threads: List<ConnectorThread>, val reachedLimit: Boolean)
+
 	internal fun getActiveConfirmDialog(): AlertDialog? = activeConfirmDialog
 
 	internal fun saveShareSelection(outState: Bundle) {
@@ -121,7 +123,12 @@ class MatrixShareTargetActivity : BriarActivity() {
 						.firstOrNull { it.source.id == ConnectorSources.MATRIX_ID }
 						?.takeIf { it.isEnabled() && it.isAuthorized() }
 						?.getRecentThreads(ROOM_LIMIT)
-						?.filterNot { it.isInvited }
+						?.let { rawThreads ->
+							LoadedRooms(
+								threads = rawThreads.filterNot { it.isInvited },
+								reachedLimit = rawThreads.size >= ROOM_LIMIT,
+							)
+						}
 				}
 				runOnUiThread {
 					if (!isFinishing && !isDestroyed && generation == loadGeneration) {
@@ -136,17 +143,17 @@ class MatrixShareTargetActivity : BriarActivity() {
 		}
 	}
 
-	private fun showRooms(result: Result<List<ConnectorThread>?>, text: String) {
+	private fun showRooms(result: Result<LoadedRooms?>, text: String) {
 		activeConfirmDialog?.dismiss()
 		activeConfirmDialog = null
 		retry.visibility = if (result.isFailure) View.VISIBLE else View.GONE
 		retry.isEnabled = result.isFailure
-		val loadedThreads = result.getOrNull()
-		val threads = loadedThreads.orEmpty()
+		val loadedRooms = result.getOrNull()
+		val threads = loadedRooms?.threads.orEmpty()
 		status.setText(
 			when {
 				result.isFailure -> R.string.matrix_share_failed
-				loadedThreads == null -> R.string.matrix_share_signed_out
+				loadedRooms == null -> R.string.matrix_share_signed_out
 				threads.isEmpty() -> R.string.matrix_share_no_rooms
 				else -> R.string.matrix_share_choose_room
 			},
@@ -178,7 +185,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		}
 
 		filterBar.visibility = View.VISIBLE
-		if (threads.size >= ROOM_LIMIT) {
+		if (loadedRooms?.reachedLimit == true) {
 			roomLimitNote.text = getString(R.string.matrix_share_room_limit_note, ROOM_LIMIT)
 			roomLimitNote.visibility = View.VISIBLE
 		} else {

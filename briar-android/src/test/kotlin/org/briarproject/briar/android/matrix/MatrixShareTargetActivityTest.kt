@@ -946,8 +946,9 @@ class MatrixShareTargetActivityTest {
 	}
 
 	@Test fun boundNoteAppearsOnlyWhenLoadedRoomsReachRoomLimit() {
-		val belowLimit = MatrixShareTargetActivity.ROOM_LIMIT - 1
-		connector.threads = (1..belowLimit).map { index ->
+		val limit = MatrixShareTargetActivity.ROOM_LIMIT
+		val belowLimitJoined = limit - 2
+		connector.threads = (1..belowLimitJoined).map { index ->
 			room("!room$index:example.org", "Room $index")
 		} + room("!invite:example.org", "Invited", invited = true)
 		val under = show()
@@ -955,15 +956,36 @@ class MatrixShareTargetActivityTest {
 		assertEquals(
 			under.resources.getQuantityString(
 				R.plurals.matrix_share_room_count,
-				belowLimit,
-				belowLimit,
-				belowLimit,
+				belowLimitJoined,
+				belowLimitJoined,
+				belowLimitJoined,
 			),
 			roomCount(under).text.toString(),
 		)
 		assertEquals(View.GONE, roomLimitNote(under).visibility)
 
-		val limit = MatrixShareTargetActivity.ROOM_LIMIT
+		val atLimitJoined = limit - 1
+		connector.threadLoads = 0
+		connector.threads = (1..atLimitJoined).map { index ->
+			room("!room$index:example.org", "Room $index")
+		} + room("!invite:example.org", "Invited", invited = true)
+		val atLimitWithInvite = show()
+		assertEquals(View.VISIBLE, roomCount(atLimitWithInvite).visibility)
+		assertEquals(
+			atLimitWithInvite.resources.getQuantityString(
+				R.plurals.matrix_share_room_count,
+				atLimitJoined,
+				atLimitJoined,
+				atLimitJoined,
+			),
+			roomCount(atLimitWithInvite).text.toString(),
+		)
+		assertEquals(View.VISIBLE, roomLimitNote(atLimitWithInvite).visibility)
+		assertEquals(
+			atLimitWithInvite.getString(R.string.matrix_share_room_limit_note, limit),
+			roomLimitNote(atLimitWithInvite).text.toString(),
+		)
+
 		connector.threadLoads = 0
 		connector.threads = (1..limit).map { index ->
 			val server = if (index == 1) "alpha.example" else "beta.example"
