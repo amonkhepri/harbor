@@ -30,6 +30,12 @@
 			android:inputType="textPersonName"
 			android:visibility="gone"
 			android:maxLines="1" />
+		<CheckBox
+			android:id="@+id/connectorConversationFindWholeWord"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:text="@string/connector_conversation_find_whole_word"
+			android:visibility="gone" />
 		<LinearLayout
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"

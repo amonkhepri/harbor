@@ -4,10 +4,111 @@ import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ConnectorConversationSearchStateTest {
+
+	@Test
+	fun wholeWordModeMatchesBesidePunctuationExcludesSubstringsAndKeepsDefaultMode() {
+		val punctuated = item("1", "cat, dog")
+		val wrapped = item("2", "(Cat)!")
+		val catalog = item("3", "catalog")
+		val scatter = item("4", "scatter")
+		val underscore = item("5", "cat_1")
+		val secondHit = item("6", "catalog has a cat.")
+		val messages = listOf(punctuated, wrapped, catalog, scatter, underscore, secondHit)
+
+		val defaultState = ConnectorConversationSearchState().withQuery("cat", messages)
+		assertEquals(messages.map { it.stableId }, defaultState.matchIds)
+		assertFalse(defaultState.wholeWord)
+
+		val wholeState = ConnectorConversationSearchState().withQuery(
+			"cat",
+			messages,
+			wholeWord = true,
+		)
+		assertEquals(
+			listOf(punctuated.stableId, wrapped.stableId, secondHit.stableId),
+			wholeState.matchIds,
+		)
+		val addedDigit = item("7", "cat2")
+		val addedWord = item("8", "the cat?")
+		val refreshed = wholeState.next().withMessages(messages + addedDigit + addedWord)
+		assertEquals(
+			listOf(
+				punctuated.stableId,
+				wrapped.stableId,
+				secondHit.stableId,
+				addedWord.stableId,
+			),
+			refreshed.matchIds,
+		)
+		assertEquals(wrapped.stableId, refreshed.selectedId)
+	}
+
+	@Test
+	fun wholeWordModeHandlesUnicodeBoundariesAndLiteralMetacharacters() {
+		val cyrillic = item("1", "«Кот»")
+		val cyrillicSub = item("2", "котик")
+		val umlaut = item("3", "Über!")
+		val umlautSub = item("4", "überall")
+		val nfdCafe = item("5", "cafe\u0301")
+		val emojiCat = item("6", "😀cat😀")
+		val supplementaryWord = item("7", "cat\uD801\uDC00")
+		val regexLiteral = item("8", "c.t!")
+		val cpp = item("9", "use c++ now")
+		val cppSub = item("10", "abc++")
+		val messages = listOf(
+			cyrillic,
+			cyrillicSub,
+			umlaut,
+			umlautSub,
+			nfdCafe,
+			emojiCat,
+			supplementaryWord,
+			regexLiteral,
+			cpp,
+			cppSub,
+		)
+
+		assertEquals(
+			listOf(cyrillic.stableId),
+			ConnectorConversationSearchState.findMatches(messages, "кот", wholeWord = true),
+		)
+		assertEquals(
+			listOf(umlaut.stableId),
+			ConnectorConversationSearchState.findMatches(messages, "über", wholeWord = true),
+		)
+		assertEquals(
+			emptyList<String>(),
+			ConnectorConversationSearchState.findMatches(messages, "cafe", wholeWord = true),
+		)
+		assertEquals(
+			listOf(emojiCat.stableId),
+			ConnectorConversationSearchState.findMatches(messages, "cat", wholeWord = true),
+		)
+		assertEquals(
+			listOf(regexLiteral.stableId),
+			ConnectorConversationSearchState.findMatches(messages, "c.t", wholeWord = true),
+		)
+		assertEquals(
+			listOf(cpp.stableId),
+			ConnectorConversationSearchState.findMatches(messages, "c++", wholeWord = true),
+		)
+
+		val inactive = ConnectorConversationSearchState().withQuery("", messages, wholeWord = true)
+		assertFalse(inactive.isActive)
+		val alice = item("11", "plain").copy(sender = "Alice")
+		val senderOnly = ConnectorConversationSearchState().withQuery(
+			"",
+			listOf(alice),
+			sender = "Alice",
+			wholeWord = true,
+		)
+		assertEquals(listOf(alice.stableId), senderOnly.matchIds)
+	}
 
 	@Test
 	fun matrixFileMatchesVisibleNameOnceAndDropsOutAfterDeletion() {

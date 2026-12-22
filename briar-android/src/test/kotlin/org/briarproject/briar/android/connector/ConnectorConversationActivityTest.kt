@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.DialogInterface
 import android.view.View
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.app.ActionBar
@@ -377,20 +378,24 @@ class ConnectorConversationActivityTest {
 		val bar = View(context)
 		val query = EditText(context)
 		val sender = EditText(context)
+		val wholeWord = CheckBox(context)
 		var searches = 0
-		ConnectorConversationActivity.bindFindInputs(bar, query, sender) { searches++ }
+		ConnectorConversationActivity.bindFindInputs(bar, query, sender, wholeWord) { searches++ }
 		query.setText("hello")
 		sender.setText("Alice")
-		assertEquals(2, searches)
+		wholeWord.isChecked = true
+		assertEquals(3, searches)
 
 		bar.visibility = View.GONE
 		query.setText("")
 		sender.setText("")
-		assertEquals(2, searches)
+		wholeWord.isChecked = false
+		assertEquals(3, searches)
 
 		bar.visibility = View.VISIBLE
 		sender.setText("Bob")
-		assertEquals(3, searches)
+		wholeWord.isChecked = true
+		assertEquals(5, searches)
 	}
 
 	@Test
