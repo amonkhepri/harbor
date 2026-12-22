@@ -665,6 +665,12 @@ class ConnectorConversationActivityTest {
 				isCancelled: () -> Boolean,
 			): ConnectorFileDownloader.DownloadResult {
 				fetched.add(messageId)
+				val size = attachment.size
+				if (size == null || size <= 0L || size > ConnectorFileDownloader.MAX_FILE_BYTES) {
+					return ConnectorFileDownloader.DownloadResult.Failure(
+						ConnectorFileDownloader.FailureCause.OVERSIZE,
+					)
+				}
 				destinationDir.mkdirs()
 				val file = File(destinationDir, "downloaded.bin").apply { writeText("ok") }
 				return ConnectorFileDownloader.DownloadResult.Success(file)
@@ -693,13 +699,13 @@ class ConnectorConversationActivityTest {
 	)
 
 	@Test
-	fun smallAndExactTenMiBMatrixFilesStartDownloadDirectlyWithoutPrompt() {
+	fun smallAndExactTenMiBMatrixFilesStartDownloadDirectlyWithoutNotice() {
 		val fetched = mutableListOf<String>()
 		val small = matrixFileItem("\$small", "notes.txt", 512L)
 		val boundary = matrixFileItem(
 			"\$boundary",
 			"ten.bin",
-			ConnectorConversationActivity.LARGE_DOWNLOAD_CONFIRM_BYTES,
+			ConnectorFileDownloader.MAX_FILE_BYTES,
 		)
 		val activity = attachActivityForDownloads(
 			fakeMatrixDownloader(fetched),
@@ -708,47 +714,58 @@ class ConnectorConversationActivityTest {
 
 		activity.onFileClicked(small)
 		ShadowLooper.idleMainLooper()
-		assertNull(activity.activeDownloadConfirmDialog)
+		assertNull(activity.activeDownloadNoticeDialog)
 		assertEquals(listOf("\$small"), fetched)
 
 		activity.onFileClicked(boundary)
 		ShadowLooper.idleMainLooper()
-		assertNull(activity.activeDownloadConfirmDialog)
+		assertNull(activity.activeDownloadNoticeDialog)
 		assertEquals(listOf("\$small", "\$boundary"), fetched)
 		val states = getField<ConnectorConversationMessageListState>(activity, "messageState")
 			.messages.map { it.downloadState }
-		assertEquals(listOf(ConnectorDownloadState.DOWNLOADED, ConnectorDownloadState.DOWNLOADED), states)
+		assertEquals(
+			listOf(ConnectorDownloadState.DOWNLOADED, ConnectorDownloadState.DOWNLOADED),
+			states,
+		)
 		activity.clearOwnedDownloads()
 	}
 
 	@Test
-	fun unknownSizeMatrixFileConfirmsWithSanitizedNameAndCancelsWithoutFetch() {
+	fun unknownAndNonPositiveSizeMatrixFilesShowNoticeWithoutDownloadOrFetch() {
 		val fetched = mutableListOf<String>()
 		val unknown = matrixFileItem("\$unknown", "../secret/\u202ereport\n.pdf", null)
 		val zeroSized = matrixFileItem("\$zero", "   ", 0L)
+		val negativeSized = matrixFileItem("\$neg", null, -5L, type = ConnectorMessageType.PHOTO)
 		val activity = attachActivityForDownloads(
 			fakeMatrixDownloader(fetched),
-			listOf(unknown, zeroSized),
+			listOf(unknown, zeroSized, negativeSized),
 		)
 
 		activity.onFileClicked(unknown)
 		ShadowLooper.idleMainLooper()
-		val dialog = activity.activeDownloadConfirmDialog!!
+		val dialog = activity.activeDownloadNoticeDialog!!
 		assertTrue(dialog.isShowing)
-		val message = dialog.findViewById<TextView>(android.R.id.message)!!.text.toString()
+		assertEquals(
+			activity.getString(R.string.connector_download_blocked_title),
+			dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle)!!.text.toString(),
+		)
 		assertEquals(
 			activity.getString(
-				R.string.connector_download_confirm_unknown_size_message,
+				R.string.connector_download_blocked_unknown_size_message,
 				"report.pdf",
 			),
-			message,
+			dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
 		)
+		val okButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertEquals(activity.getString(android.R.string.ok), okButton.text.toString())
+		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_NEGATIVE).visibility)
+		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_NEUTRAL).visibility)
 		assertTrue(fetched.isEmpty())
 
-		dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		okButton.performClick()
 		ShadowLooper.idleMainLooper()
 		assertFalse(dialog.isShowing)
-		assertNull(activity.activeDownloadConfirmDialog)
+		assertNull(activity.activeDownloadNoticeDialog)
 		assertTrue(fetched.isEmpty())
 		val state = getField<ConnectorConversationMessageListState>(activity, "messageState")
 			.messages.first()
@@ -756,78 +773,88 @@ class ConnectorConversationActivityTest {
 
 		activity.onFileClicked(zeroSized)
 		ShadowLooper.idleMainLooper()
-		val zeroDialog = activity.activeDownloadConfirmDialog!!
+		val zeroDialog = activity.activeDownloadNoticeDialog!!
 		assertEquals(
 			activity.getString(
-				R.string.connector_download_confirm_unknown_size_message,
+				R.string.connector_download_blocked_unknown_size_message,
 				activity.getString(R.string.connector_message_file),
 			),
 			zeroDialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
 		)
 		zeroDialog.cancel()
 		ShadowLooper.idleMainLooper()
+		assertNull(activity.activeDownloadNoticeDialog)
+		assertTrue(fetched.isEmpty())
+
+		activity.onFileClicked(negativeSized)
+		ShadowLooper.idleMainLooper()
+		val negDialog = activity.activeDownloadNoticeDialog!!
+		assertEquals(
+			activity.getString(
+				R.string.connector_download_blocked_unknown_size_message,
+				activity.getString(R.string.connector_message_photo),
+			),
+			negDialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		negDialog.dismiss()
+		ShadowLooper.idleMainLooper()
 		assertTrue(fetched.isEmpty())
 	}
 
 	@Test
-	fun largeMatrixFileAboveTenMiBShowsSizeWarningAndConfirmFetchesOnce() {
+	fun largeMatrixFileAboveTenMiBShowsSizeNoticeWithoutDownloadOrFetch() {
 		val fetched = mutableListOf<String>()
-		val largeSize = ConnectorConversationActivity.LARGE_DOWNLOAD_CONFIRM_BYTES + 1L
+		val largeSize = ConnectorFileDownloader.MAX_FILE_BYTES + 1L
 		val large = matrixFileItem("\$large", "archive.zip", largeSize)
 		val activity = attachActivityForDownloads(fakeMatrixDownloader(fetched), listOf(large))
 
 		activity.onFileClicked(large)
 		ShadowLooper.idleMainLooper()
-		val dialog = activity.activeDownloadConfirmDialog!!
+		val dialog = activity.activeDownloadNoticeDialog!!
+		assertTrue(dialog.isShowing)
+		assertEquals(
+			activity.getString(R.string.connector_download_blocked_title),
+			dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle)!!.text.toString(),
+		)
 		val expectedSize = ConnectorFileMetadataFormatter.formatFileSize(activity, largeSize)!!
 		assertEquals(
 			activity.getString(
-				R.string.connector_download_confirm_large_message,
+				R.string.connector_download_blocked_large_message,
 				"archive.zip",
 				expectedSize,
 			),
 			dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
 		)
+		val okButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertEquals(activity.getString(android.R.string.ok), okButton.text.toString())
+		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_NEGATIVE).visibility)
+		assertEquals(View.GONE, dialog.getButton(DialogInterface.BUTTON_NEUTRAL).visibility)
 		assertTrue(fetched.isEmpty())
 
-		val confirm = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
-		confirm.performClick()
-		confirm.performClick()
+		okButton.performClick()
 		ShadowLooper.idleMainLooper()
-		assertEquals(listOf("\$large"), fetched)
-		val updated = getField<ConnectorConversationMessageListState>(activity, "messageState")
+		assertFalse(dialog.isShowing)
+		assertNull(activity.activeDownloadNoticeDialog)
+		assertTrue(fetched.isEmpty())
+		val state = getField<ConnectorConversationMessageListState>(activity, "messageState")
 			.messages.single()
-		assertEquals(ConnectorDownloadState.DOWNLOADED, updated.downloadState)
-		activity.clearOwnedDownloads()
+		assertNull(state.downloadState)
 	}
 
 	@Test
-	fun largeDownloadConfirmationIgnoresFinishingActivityAndRemovedMessage() {
+	fun downloadBlockedNoticeIgnoresFinishingActivity() {
 		val fetched = mutableListOf<String>()
 		val large = matrixFileItem(
 			"\$gone",
 			"video.mp4",
-			ConnectorConversationActivity.LARGE_DOWNLOAD_CONFIRM_BYTES + 1024L,
+			ConnectorFileDownloader.MAX_FILE_BYTES + 1024L,
 		)
 		val activity = attachActivityForDownloads(fakeMatrixDownloader(fetched), listOf(large))
 
-		activity.onFileClicked(large)
-		ShadowLooper.idleMainLooper()
-		val dialog = activity.activeDownloadConfirmDialog!!
-		setField(activity, "messageState", ConnectorConversationMessageListState(messages = emptyList()))
-		dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
-		ShadowLooper.idleMainLooper()
-		assertTrue(fetched.isEmpty())
-
-		setField(
-			activity,
-			"messageState",
-			ConnectorConversationMessageListState(messages = listOf(large)),
-		)
 		activity.finish()
 		activity.onFileClicked(large)
 		ShadowLooper.idleMainLooper()
-		assertNull(activity.activeDownloadConfirmDialog)
+		assertNull(activity.activeDownloadNoticeDialog)
 		assertTrue(fetched.isEmpty())
 	}
 }

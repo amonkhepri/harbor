@@ -115,6 +115,12 @@ class ConnectorConversationRemoteRefreshTest {
 			isCancelled: () -> Boolean,
 		): ConnectorFileDownloader.DownloadResult {
 			downloadCalls++
+			val size = attachment.size
+			if (size == null || size <= 0L || size > ConnectorFileDownloader.MAX_FILE_BYTES) {
+				return ConnectorFileDownloader.DownloadResult.Failure(
+					ConnectorFileDownloader.FailureCause.OVERSIZE,
+				)
+			}
 			if (isCancelled() && !ignoreCancellation) {
 				return ConnectorFileDownloader.DownloadResult.Failure(
 					ConnectorFileDownloader.FailureCause.CANCELLED,
@@ -772,7 +778,7 @@ class ConnectorConversationRemoteRefreshTest {
 	}
 
 	@Test
-	fun missingSizeFileClickRequiresConfirmationBeforeStartingDownload() {
+	fun missingSizeFileClickShowsNoticeWithoutStartingDownload() {
 		val activity = createActivity()
 		start(activity)
 		drainWork()
@@ -801,9 +807,24 @@ class ConnectorConversationRemoteRefreshTest {
 		activity.onFileClicked(item)
 		ShadowLooper.idleMainLooper()
 
-		val dialog = activity.activeDownloadConfirmDialog
+		val dialog = activity.activeDownloadNoticeDialog
 		assertNotNull(dialog)
 		assertTrue(dialog!!.isShowing)
+		assertEquals(
+			activity.getString(
+				R.string.connector_download_blocked_unknown_size_message,
+				"unknown.pdf",
+			),
+			dialog.findViewById<android.widget.TextView>(android.R.id.message)!!.text.toString(),
+		)
+		assertEquals(
+			activity.getString(android.R.string.ok),
+			dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).text.toString(),
+		)
+		assertEquals(
+			android.view.View.GONE,
+			dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).visibility,
+		)
 		assertEquals(0, fakeConnector.downloadCalls)
 
 		val activeDownloadsField = ConnectorConversationActivity::class.java.getDeclaredField(
@@ -814,8 +835,10 @@ class ConnectorConversationRemoteRefreshTest {
 		val activeDownloads = activeDownloadsField.get(activity) as Map<*, *>
 		assertTrue(activeDownloads.isEmpty())
 
-		dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick()
+		dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
 		ShadowLooper.idleMainLooper()
+		assertFalse(dialog.isShowing)
+		assertNull(activity.activeDownloadNoticeDialog)
 		assertEquals(0, fakeConnector.downloadCalls)
 		assertTrue(activeDownloads.isEmpty())
 		assertNull(messageState(activity).messages[0].downloadState)

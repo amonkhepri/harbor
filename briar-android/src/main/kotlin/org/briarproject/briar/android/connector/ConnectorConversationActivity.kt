@@ -240,11 +240,10 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		internal const val ATTACHMENTS_DIR_NAME = "matrix_attachments"
 		internal const val DEFAULT_MIME_TYPE = "application/octet-stream"
-		internal const val LARGE_DOWNLOAD_CONFIRM_BYTES = ConnectorFileDownloader.MAX_FILE_BYTES
 		private val activeProcessDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
 
-		internal fun requiresDownloadConfirmation(sizeBytes: Long?): Boolean =
-			sizeBytes == null || sizeBytes <= 0L || sizeBytes > LARGE_DOWNLOAD_CONFIRM_BYTES
+		internal fun isDownloadSizeBlocked(sizeBytes: Long?): Boolean =
+			sizeBytes == null || sizeBytes <= 0L || sizeBytes > ConnectorFileDownloader.MAX_FILE_BYTES
 
 		private val EXECUTABLE_EXTENSIONS = setOf(
 			"apk", "dex", "so", "sh", "exe", "bat", "bin", "jar", "class", "cmd", "vbs",
@@ -609,7 +608,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var sourceName: String
 	private var threadId = ""
 	private var roomDetailsDialog: AlertDialog? = null
-	internal var activeDownloadConfirmDialog: AlertDialog? = null
+	internal var activeDownloadNoticeDialog: AlertDialog? = null
 	private var roomAlias: String? = null
 	private lateinit var composeBar: View
 	private lateinit var composeText: EditText
@@ -941,8 +940,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeMembersDialog = null
 			activeForwardDialog?.dismiss()
 			activeForwardDialog = null
-			activeDownloadConfirmDialog?.dismiss()
-			activeDownloadConfirmDialog = null
+			activeDownloadNoticeDialog?.dismiss()
+			activeDownloadNoticeDialog = null
 			closeFind()
 			synchronized(unreadAnchorLock) {
 				loadOwner.invalidate()
@@ -1459,8 +1458,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeMembersDialog = null
 		activeForwardDialog?.dismiss()
 		activeForwardDialog = null
-		activeDownloadConfirmDialog?.dismiss()
-		activeDownloadConfirmDialog = null
+		activeDownloadNoticeDialog?.dismiss()
+		activeDownloadNoticeDialog = null
 		forwardFailedSnackbar?.dismiss()
 		forwardFailedSnackbar = null
 		saveFileSnackbar?.dismiss()
@@ -2973,14 +2972,14 @@ class ConnectorConversationActivity : BriarActivity() {
 		val activeDownloader = connector as? ConnectorFileDownloader ?: return
 		val attachment = item.attachment ?: return
 
-		if (requiresDownloadConfirmation(attachment.size)) {
-			showDownloadConfirmDialog(item, attachment)
+		if (isDownloadSizeBlocked(attachment.size)) {
+			showDownloadBlockedDialog(item, attachment)
 			return
 		}
 		startFileDownload(item, attachment, activeDownloader)
 	}
 
-	private fun showDownloadConfirmDialog(
+	private fun showDownloadBlockedDialog(
 		item: ConnectorConversationMessageItem,
 		attachment: ConnectorAttachmentMetadata,
 	) {
@@ -2997,56 +2996,24 @@ class ConnectorConversationActivity : BriarActivity() {
 			fallbackName,
 		)
 		val formattedSize = ConnectorFileMetadataFormatter.formatFileSize(this, attachment.size)
-		val warning = if (formattedSize != null) {
-			getString(R.string.connector_download_confirm_large_message, safeName, formattedSize)
+		val notice = if (formattedSize != null) {
+			getString(R.string.connector_download_blocked_large_message, safeName, formattedSize)
 		} else {
-			getString(R.string.connector_download_confirm_unknown_size_message, safeName)
+			getString(R.string.connector_download_blocked_unknown_size_message, safeName)
 		}
-		var handled = false
-		activeDownloadConfirmDialog?.dismiss()
+		activeDownloadNoticeDialog?.dismiss()
 		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
-			.setTitle(R.string.connector_download_confirm_title)
-			.setMessage(warning)
-			.setPositiveButton(R.string.connector_download_confirm_action) { _, _ ->
-				if (handled) return@setPositiveButton
-				handled = true
-				confirmFileDownload(item.stableId, item.type, attachment)
-			}
-			.setNegativeButton(R.string.cancel) { _, _ ->
-				handled = true
-			}
-			.setOnCancelListener {
-				handled = true
-			}
+			.setTitle(R.string.connector_download_blocked_title)
+			.setMessage(notice)
+			.setPositiveButton(android.R.string.ok, null)
 			.create()
 		dialog.setOnDismissListener {
-			if (activeDownloadConfirmDialog === dialog) {
-				activeDownloadConfirmDialog = null
+			if (activeDownloadNoticeDialog === dialog) {
+				activeDownloadNoticeDialog = null
 			}
 		}
-		activeDownloadConfirmDialog = dialog
+		activeDownloadNoticeDialog = dialog
 		dialog.show()
-	}
-
-	private fun confirmFileDownload(
-		stableId: String,
-		type: ConnectorMessageType,
-		expectedAttachment: ConnectorAttachmentMetadata,
-	) {
-		if (isFinishing || isDestroyed) return
-		val current = messageState.messages.firstOrNull {
-			it.stableId == stableId && it.type == type
-		} ?: return
-		if (current.downloadState == ConnectorDownloadState.DOWNLOADING) return
-		if (current.downloadState == ConnectorDownloadState.DOWNLOADED &&
-			current.downloadedFile?.exists() == true
-		) {
-			return
-		}
-		val attachment = current.attachment ?: return
-		if (attachment != expectedAttachment) return
-		val activeDownloader = connector as? ConnectorFileDownloader ?: return
-		startFileDownload(current, attachment, activeDownloader)
 	}
 
 	private fun startFileDownload(
