@@ -149,6 +149,9 @@ class MatrixShareTargetActivityTest {
 		return dialog!!.findViewById<TextView>(android.R.id.message)!!.text.toString()
 	}
 
+	private fun confirmText(activity: MatrixShareTargetActivity) =
+		activity.getActiveConfirmDialog()!!.findViewById<EditText>(R.id.matrixShareText)!!
+
 	private fun confirmSelectedRoom(activity: MatrixShareTargetActivity) {
 		val dialog = activity.getActiveConfirmDialog()
 		assertNotNull(dialog)
@@ -345,12 +348,10 @@ class MatrixShareTargetActivityTest {
 		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!b:example.org"))
 		assertFalse(activity.isFinishing)
 		assertEquals(
-			"${activity.getString(
-				R.string.matrix_share_confirm_message,
-				"Room B (!b:example.org)",
-			)}\n\nhttps://example.org",
+			activity.getString(R.string.matrix_share_confirm_message, "Room B (!b:example.org)"),
 			confirmMessage(activity),
 		)
+		assertEquals("https://example.org", confirmText(activity).text.toString())
 		confirmSelectedRoom(activity)
 
 		val started = shadowOf(application).nextStartedActivity
@@ -434,6 +435,47 @@ class MatrixShareTargetActivityTest {
 		assertEquals("!b:example.org", started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
 	}
 
+	@Test fun editedTextBecomesTheDraftAndTheShareIntentIsUnchanged() {
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		val shared = "https://example.org\nSent from Example App"
+		val intent = share(shared)
+		val activity = show(intent)
+		shadowOf(rooms(activity)).performItemClick(0)
+		val editor = confirmText(activity)
+		assertEquals(shared, editor.text.toString())
+		editor.text.delete("https://example.org".length, editor.text.length)
+		confirmSelectedRoom(activity)
+
+		assertEquals(
+			"https://example.org",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"),
+		)
+		assertEquals(shared, intent.getStringExtra(Intent.EXTRA_TEXT))
+		assertEquals(shared, activity.intent.getStringExtra(Intent.EXTRA_TEXT))
+	}
+
+	@Test fun blankTextCannotBeSubmittedAndCancelDiscardsTheEdit() {
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		val activity = show()
+		shadowOf(rooms(activity)).performItemClick(0)
+		val dialog = activity.getActiveConfirmDialog()!!
+		val confirm = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		val editor = confirmText(activity)
+
+		editor.setText(" \n\t")
+		assertFalse(confirm.isEnabled)
+		assertEquals(activity.getString(R.string.matrix_share_text_blank), editor.error.toString())
+
+		editor.setText("edited")
+		assertTrue(confirm.isEnabled)
+		assertNull(editor.error)
+		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"))
+		dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		shadowOf(activity.mainLooper).idle()
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertEquals("https://example.org", confirmText(activity).text.toString())
+	}
+
 	@Test fun sharedTextIsAppendedToAnExistingDraft() {
 		connector.threads = listOf(room("!a:example.org", "Room A"))
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
@@ -453,20 +495,17 @@ class MatrixShareTargetActivityTest {
 		)
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!first:example.org", "Keep")
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!second:example.org", "Existing")
-		val prefix = "<b>" + "x".repeat(156) + "🌊"
-		val body = prefix + "hidden tail"
+		val body = "<b>" + "x".repeat(156) + "🌊hidden tail"
 		val activity = show(share(body))
 		val list = rooms(activity)
 
 		shadowOf(list).performItemClick(0)
 		val firstDialog = activity.getActiveConfirmDialog()!!
 		assertEquals(
-			"${activity.getString(
-				R.string.matrix_share_confirm_message,
-				"General (!first:example.org)",
-			)}\n\n$prefix…",
+			activity.getString(R.string.matrix_share_confirm_message, "General (!first:example.org)"),
 			confirmMessage(activity),
 		)
+		assertEquals(body, confirmText(activity).text.toString())
 		firstDialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
 		shadowOf(activity.mainLooper).idle()
 		assertNull(activity.getActiveConfirmDialog())
@@ -490,12 +529,10 @@ class MatrixShareTargetActivityTest {
 		shadowOf(list).performItemClick(1)
 		val secondDialog = activity.getActiveConfirmDialog()!!
 		assertEquals(
-			"${activity.getString(
-				R.string.matrix_share_confirm_message,
-				"General (!second:example.org)",
-			)}\n\n$prefix…",
+			activity.getString(R.string.matrix_share_confirm_message, "General (!second:example.org)"),
 			confirmMessage(activity),
 		)
+		assertEquals(body, confirmText(activity).text.toString())
 		val confirm = secondDialog.getButton(DialogInterface.BUTTON_POSITIVE)
 		confirm.performClick()
 		confirm.performClick()
@@ -542,12 +579,10 @@ class MatrixShareTargetActivityTest {
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!invisible:example.org", "Existing")
 		shadowOf(list).performItemClick(0)
 		assertEquals(
-			"${activity.getString(
-				R.string.matrix_share_confirm_message,
-				"!invisible:example.org",
-			)}\n\nhttps://example.org",
+			activity.getString(R.string.matrix_share_confirm_message, "!invisible:example.org"),
 			confirmMessage(activity),
 		)
+		assertEquals("https://example.org", confirmText(activity).text.toString())
 		confirmSelectedRoom(activity)
 		val started = shadowOf(application).nextStartedActivity
 		assertEquals(
@@ -607,12 +642,10 @@ class MatrixShareTargetActivityTest {
 		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!b:example.org"))
 		assertFalse(rotated.isFinishing)
 		assertEquals(
-			"${rotated.getString(
-				R.string.matrix_share_confirm_message,
-				"Renamed (!b:example.org)",
-			)}\n\n$secretPayload",
+			rotated.getString(R.string.matrix_share_confirm_message, "Renamed (!b:example.org)"),
 			confirmMessage(rotated),
 		)
+		assertEquals(secretPayload, confirmText(rotated).text.toString())
 
 		confirmSelectedRoom(rotated)
 		val started = shadowOf(application).nextStartedActivity
@@ -707,12 +740,10 @@ class MatrixShareTargetActivityTest {
 		assertNotNull(failed.getActiveConfirmDialog())
 		assertNull(shadowOf(application).nextStartedActivity)
 		assertEquals(
-			"${failed.getString(
-				R.string.matrix_share_confirm_message,
-				"Room B (!b:example.org)",
-			)}\n\nhttps://example.org",
+			failed.getString(R.string.matrix_share_confirm_message, "Room B (!b:example.org)"),
 			confirmMessage(failed),
 		)
+		assertEquals("https://example.org", confirmText(failed).text.toString())
 	}
 
 	@Test
@@ -750,12 +781,10 @@ class MatrixShareTargetActivityTest {
 		assertNull(shadowOf(app).nextStartedActivity)
 		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!b:example.org"))
 		assertEquals(
-			"${recreated.getString(
-				R.string.matrix_share_confirm_message,
-				"Room B (!b:example.org)",
-			)}\n\nhttps://example.org",
+			recreated.getString(R.string.matrix_share_confirm_message, "Room B (!b:example.org)"),
 			confirmMessage(recreated),
 		)
+		assertEquals("https://example.org", confirmText(recreated).text.toString())
 		confirmSelectedRoom(recreated)
 		val started = shadowOf(app).nextStartedActivity
 		assertEquals("!b:example.org", started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
@@ -829,12 +858,10 @@ class MatrixShareTargetActivityTest {
 		selectServer(activity, "beta.example")
 		shadowOf(list).performItemClick(0)
 		assertEquals(
-			"${activity.getString(
-				R.string.matrix_share_confirm_message,
-				"General (!b:beta.example)",
-			)}\n\nhttps://example.org",
+			activity.getString(R.string.matrix_share_confirm_message, "General (!b:beta.example)"),
 			confirmMessage(activity),
 		)
+		assertEquals("https://example.org", confirmText(activity).text.toString())
 		confirmSelectedRoom(activity)
 		val started = shadowOf(application).nextStartedActivity
 		assertEquals("!b:beta.example", started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
@@ -892,12 +919,10 @@ class MatrixShareTargetActivityTest {
 		assertEquals(0, serverFilter(rotated).selectedItemPosition)
 		assertEquals(0, rooms(rotated).checkedItemPosition)
 		assertEquals(
-			"${rotated.getString(
-				R.string.matrix_share_confirm_message,
-				"General (!b:beta.example)",
-			)}\n\nhttps://example.org",
+			rotated.getString(R.string.matrix_share_confirm_message, "General (!b:beta.example)"),
 			confirmMessage(rotated),
 		)
+		assertEquals("https://example.org", confirmText(rotated).text.toString())
 	}
 
 	@Test fun roomCountUpdatesLiveAcrossTextAndServerFiltersAndClear() {

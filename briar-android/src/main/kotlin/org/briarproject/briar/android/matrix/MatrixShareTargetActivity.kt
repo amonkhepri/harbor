@@ -3,12 +3,14 @@ package org.briarproject.briar.android.matrix
 import android.content.Intent
 import android.os.Bundle
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ListView
 import android.widget.Spinner
 import android.widget.TextView
@@ -33,8 +35,9 @@ import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 
 /**
- * Share target for plain text (MX-089, MX-205, MX-214): the user picks and confirms a Matrix room,
- * the shared text becomes that room's draft and the room opens. Nothing is ever sent from here.
+ * Share target for plain text (MX-089, MX-205, MX-214, MX-232): the user picks a Matrix room, may
+ * edit a copy of the shared text while confirming, and that copy becomes the room's draft before the
+ * room opens. The share intent is never modified and nothing is ever sent from here.
  */
 class MatrixShareTargetActivity : BriarActivity() {
 	@Inject lateinit var connectorRegistry: ConnectorRegistry
@@ -323,16 +326,18 @@ class MatrixShareTargetActivity : BriarActivity() {
 		activeConfirmDialog = null
 		selectedRoomId = thread.threadId
 		var handled = false
+		val editor = shareEditor(text)
 		val question = getString(R.string.matrix_share_confirm_message, confirmDestination(thread))
 		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 			.setTitle(R.string.matrix_share_confirm_title)
-			.setMessage("$question\n\n${preview(text)}")
+			.setMessage(question)
+			.setView(padded(editor))
 			.setPositiveButton(R.string.matrix_share_confirm_action) { _, _ ->
 				if (!handled && !isFinishing && !isDestroyed) {
 					handled = true
 					activeConfirmDialog = null
 					clearSelection()
-					openRoom(thread, text)
+					openRoom(thread, editor.text.toString())
 				}
 			}
 			.setNegativeButton(R.string.cancel) { _, _ ->
@@ -354,6 +359,35 @@ class MatrixShareTargetActivity : BriarActivity() {
 			}
 			.show()
 		activeConfirmDialog = dialog
+		rejectBlank(editor, dialog.getButton(AlertDialog.BUTTON_POSITIVE))
+	}
+
+	/** A plain-text working copy that lives only as long as the confirmation dialog. */
+	private fun shareEditor(text: String) = EditText(this).apply {
+		id = R.id.matrixShareText
+		inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+		maxLines = EDITOR_MAX_LINES
+		setHint(R.string.matrix_share_text_hint)
+		isSaveEnabled = false
+		setText(text)
+	}
+
+	private fun padded(view: View) = FrameLayout(this).apply {
+		val side = resources.getDimensionPixelSize(R.dimen.margin_large)
+		setPadding(side, 0, side, 0)
+		addView(view)
+	}
+
+	private fun rejectBlank(editor: EditText, confirm: Button) {
+		editor.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				val blank = s.isNullOrBlank()
+				confirm.isEnabled = !blank
+				editor.error = if (blank) getString(R.string.matrix_share_text_blank) else null
+			}
+		})
 	}
 
 	private fun openRoom(thread: ConnectorThread, text: String) {
@@ -373,7 +407,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 	internal companion object {
 		internal const val STATE_SELECTED_ROOM_ID = "matrixShareSelectedRoomId"
 		internal const val ROOM_LIMIT = 100
-		private const val PREVIEW_LIMIT = 160
+		private const val EDITOR_MAX_LINES = 6
 		private val SERVER_NAME_PATTERN =
 			Regex("(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?")
 
@@ -395,12 +429,6 @@ class MatrixShareTargetActivity : BriarActivity() {
 			} else {
 				"$title (${thread.threadId})"
 			}
-		}
-
-		private fun preview(text: String): String {
-			if (text.length <= PREVIEW_LIMIT) return text
-			if (text.codePointCount(0, text.length) <= PREVIEW_LIMIT) return text
-			return text.substring(0, text.offsetByCodePoints(0, PREVIEW_LIMIT)) + "…"
 		}
 
 		private fun isBlankOrInvisible(title: String): Boolean {

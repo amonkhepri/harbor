@@ -8,6 +8,9 @@
 	<string name="matrix_share_confirm_title">Confirm Matrix room</string>
 	<string name="matrix_share_confirm_message">Add shared text as a draft to %1$s?</string>
 	<string name="matrix_share_confirm_action">Add draft</string>
+	<string name="matrix_share_text_hint">Text to add</string>
+	<string name="matrix_share_text_blank">Enter some text to add</string>
+	<item name="matrixShareText" type="id" />
 	<string name="matrix_share_selected_room_unavailable">Previously selected room is no longer available. Choose another room.</string>
 	<plurals name="matrix_share_room_count">
 		<item quantity="one">Showing %1$d of %2$d loaded room</item>
