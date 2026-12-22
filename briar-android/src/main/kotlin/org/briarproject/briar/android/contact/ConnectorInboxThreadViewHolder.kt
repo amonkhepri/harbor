@@ -62,7 +62,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			unreadCount > 0
 		) {
 			unreadBadge.visibility = View.VISIBLE
-			unreadBadge.text = unreadText(unreadCount)
+			unreadBadge.text = unreadText(unreadBadge.resources, unreadCount)
 			unreadBadge.contentDescription =
 				unreadContentDescription(unreadBadge.resources, unreadCount)
 		} else if (!item.isInvited &&
@@ -224,7 +224,17 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			)
 		}
 
-		fun unreadText(count: Int): CharSequence = String.format(Locale.getDefault(), "%d", count)
+		private const val MAX_BADGE_UNREAD_COUNT = 99
+
+		fun unreadText(resources: Resources, count: Int): CharSequence {
+			val visibleCount = minOf(count, MAX_BADGE_UNREAD_COUNT)
+			val number = String.format(Locale.getDefault(), "%d", visibleCount)
+			return if (count > MAX_BADGE_UNREAD_COUNT) {
+				resources.getString(R.string.matrix_unread_badge_overflow, number)
+			} else {
+				number
+			}
+		}
 
 		fun unreadContentDescription(resources: Resources, count: Int): CharSequence =
 			resources.getQuantityString(

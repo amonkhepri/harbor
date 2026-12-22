@@ -96,6 +96,18 @@ class ConnectorInboxThreadViewHolderTest {
 	}
 
 	@Test
+	fun matrixUnreadBadgeCapsVisibleTextButNotAccessibility() {
+		val holder = createHolder()
+		for ((count, text) in listOf(1 to "1", 99 to "99", 100 to "99+", 1234 to "99+", 1 to "1")) {
+			holder.bind(matrixItem(count)) { _, _ -> }
+			val noun = if (count == 1) "message" else "messages"
+			assertBadgeVisible(holder, text, "$count unread $noun")
+		}
+		holder.bind(telegramItem(1234)) { _, _ -> }
+		assertBadgeHidden(holder)
+	}
+
+	@Test
 	fun manualUnreadUsesDotUnlessCountPositiveAndRecyclingClearsIt() {
 		val holder = createHolder()
 		for (count in listOf(0, null)) {
