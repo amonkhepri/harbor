@@ -28,6 +28,7 @@ import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorReplySender
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOINED
@@ -1100,5 +1101,270 @@ class ConnectorConversationActivityTest {
 		assertNull(activity.jumpToNextMention(scrollTo = { jumps.add(it) }))
 		assertEquals(2, jumps.size)
 		assertNull(ShadowToast.getLatestToast())
+	}
+
+	private class SyntheticMatrixReplyConnector(
+		private val currentMessages: () -> List<ConnectorMessage>,
+		var sendResult: Boolean = true,
+	) : ReadOnlyConnector,
+		ConnectorTextSender,
+		ConnectorReplySender {
+		override val source = ConnectorSources.MATRIX
+		override fun isEnabled() = true
+		override fun isAuthorized() = true
+		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+			ConnectorMessageReadResult.Success(currentMessages())
+
+		val sentTexts = mutableListOf<Pair<String, String>>()
+		val sentReplies = mutableListOf<Triple<String, String, String>>()
+
+		override fun sendText(threadId: String, text: String): Boolean {
+			sentTexts.add(threadId to text)
+			return sendResult
+		}
+
+		override fun sendReply(threadId: String, replyToMessageId: String, text: String): Boolean {
+			sentReplies.add(Triple(threadId, replyToMessageId, text))
+			return sendResult
+		}
+	}
+
+	private fun attachActivityForReplySwitching(
+		connector: SyntheticMatrixReplyConnector,
+	): Triple<ConnectorConversationActivity, View, TextView> {
+		val activity = attachActivityForDownloads(connector, emptyList())
+		val replyBar = FrameLayout(activity).apply { visibility = View.GONE }
+		val replyPreview = TextView(activity)
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		adapter.onReplyClicked = activity::selectReplyTarget
+		setField(activity, "textSender", connector)
+		setField(activity, "replySender", connector)
+		setField(activity, "replyBar", replyBar)
+		setField(activity, "replyPreview", replyPreview)
+		setField(activity, "typingIndicator", TextView(activity))
+		return Triple(activity, replyBar, replyPreview)
+	}
+
+	@Test
+	fun switchReplyTargetFromAnotherRowRetainsUnsentTextAndSendsOnlyNewTarget() {
+		val currentMessages = mutableListOf(
+			matrixMessage("\$msgA", 1_700_000_010, "First Matrix message"),
+			matrixMessage("\$msgB", 1_700_000_020, "Second Matrix message"),
+		)
+		val connector = SyntheticMatrixReplyConnector({ currentMessages.toList() })
+		val (activity, replyBar, replyPreview) = attachActivityForReplySwitching(connector)
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		val composeText = getField<EditText>(activity, "composeText")
+		val composeBar = getField<View>(activity, "composeBar")
+		composeBar.visibility = View.VISIBLE
+
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == 2
+		}
+
+		val parent = FrameLayout(activity)
+		val indexA = adapter.currentList.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$msgA"
+		}
+		val indexB = adapter.currentList.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == "\$msgB"
+		}
+		val holderA = adapter.onCreateViewHolder(
+			parent,
+			adapter.getItemViewType(indexA),
+		) as ConnectorConversationAdapter.MessageViewHolder
+		val holderB = adapter.onCreateViewHolder(
+			parent,
+			adapter.getItemViewType(indexB),
+		) as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holderA.itemView)
+		parent.addView(holderB.itemView)
+		adapter.onBindViewHolder(holderA, indexA)
+		adapter.onBindViewHolder(holderB, indexB)
+
+		ShadowToast.reset()
+		assertTrue(holderA.itemView.performLongClick())
+		assertTrue(
+			holderA.latestPopupMenu!!.menu.performIdentifierAction(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY,
+				0,
+			),
+		)
+		assertEquals(
+			"\$msgA",
+			getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId,
+		)
+		assertEquals(View.VISIBLE, replyBar.visibility)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_replying_to, "First Matrix message"),
+			replyPreview.text.toString(),
+		)
+		assertNull(ShadowToast.getLatestToast())
+
+		composeText.setText("Draft response text")
+		composeText.setSelection(5)
+
+		ShadowToast.reset()
+		assertTrue(holderB.itemView.performLongClick())
+		assertTrue(
+			holderB.latestPopupMenu!!.menu.performIdentifierAction(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY,
+				0,
+			),
+		)
+		assertEquals(
+			"\$msgB",
+			getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId,
+		)
+		assertEquals(View.VISIBLE, replyBar.visibility)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_replying_to, "Second Matrix message"),
+			replyPreview.text.toString(),
+		)
+		assertEquals("Draft response text", composeText.text.toString())
+		assertEquals(5, composeText.selectionStart)
+		assertEquals(5, composeText.selectionEnd)
+		assertEquals(
+			activity.getString(R.string.connector_reply_target_switched),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		// Re-selecting the already active reply target keeps the draft without re-announcing a switch.
+		ShadowToast.reset()
+		assertTrue(holderB.itemView.performLongClick())
+		assertTrue(
+			holderB.latestPopupMenu!!.menu.performIdentifierAction(
+				ConnectorConversationAdapter.MessageViewHolder.ACTION_REPLY,
+				0,
+			),
+		)
+		assertEquals("Draft response text", composeText.text.toString())
+		assertNull(ShadowToast.getLatestToast())
+
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onSendClicked")
+			.apply { isAccessible = true }
+			.invoke(activity)
+		ShadowLooper.idleMainLooper()
+
+		assertEquals(
+			listOf(Triple("!room:example.org", "\$msgB", "Draft response text")),
+			connector.sentReplies,
+		)
+		assertTrue(connector.sentTexts.isEmpty())
+		assertNull(getField<ConnectorReplyTarget?>(activity, "replyTarget"))
+		assertEquals(View.GONE, replyBar.visibility)
+		assertEquals("", replyPreview.text.toString())
+		assertEquals("", composeText.text.toString())
+	}
+
+	@Test
+	fun invalidReplySwitchKeepsTargetAndRefreshReconcilesEditedOrRedactedTarget() {
+		val currentMessages = mutableListOf(
+			matrixMessage("\$msgA", 1_700_000_010, "Original A"),
+			matrixMessage("\$msgB", 1_700_000_020, "Original B"),
+			matrixMessage("\$msgC", 1_700_000_030, "Original C"),
+		)
+		val connector = SyntheticMatrixReplyConnector({ currentMessages.toList() })
+		val (activity, replyBar, replyPreview) = attachActivityForReplySwitching(connector)
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		val composeText = getField<EditText>(activity, "composeText")
+		getField<View>(activity, "composeBar").visibility = View.VISIBLE
+
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == 3
+		}
+		val loadedItems = adapter.currentList
+			.filterIsInstance<ConnectorConversationRow.Message>()
+			.map { it.item }
+		val itemA = loadedItems.single { it.connectorMessageId == "\$msgA" }
+		val itemB = loadedItems.single { it.connectorMessageId == "\$msgB" }
+		val staleItemC = loadedItems.single { it.connectorMessageId == "\$msgC" }
+
+		activity.selectReplyTarget(itemA)
+		composeText.setText("Unsent reply text")
+		ShadowToast.reset()
+		activity.selectReplyTarget(itemB)
+		assertEquals("\$msgB", getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId)
+		assertEquals(
+			activity.getString(R.string.connector_reply_target_switched),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		// Redact C in loaded state, then verify stale/invalid switch attempts keep B and draft text.
+		currentMessages[2] = currentMessages[2].copy(type = ConnectorMessageType.DELETED)
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$msgC" && it.item.type == ConnectorMessageType.DELETED }
+		}
+
+		for (invalid in listOf(
+			staleItemC,
+			itemA.copy(type = ConnectorMessageType.DELETED),
+			itemA.copy(localEchoStatus = ConnectorLocalEchoStatus.FAILED),
+			itemA.copy(connectorThreadId = "!other:example.org"),
+			itemA.copy(connectorSource = ConnectorSources.TELEGRAM),
+		)) {
+			ShadowToast.reset()
+			activity.selectReplyTarget(invalid)
+			assertEquals("\$msgB", getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId)
+			assertEquals("Unsent reply text", composeText.text.toString())
+			assertNull(ShadowToast.getLatestToast())
+		}
+
+		setField(activity, "sendInFlight", true)
+		ShadowToast.reset()
+		activity.selectReplyTarget(itemA)
+		assertEquals("\$msgB", getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId)
+		assertNull(ShadowToast.getLatestToast())
+		setField(activity, "sendInFlight", false)
+
+		// Refresh editing B and redacting old target A updates B's preview without clearing draft or toast.
+		ShadowToast.reset()
+		currentMessages[0] = currentMessages[0].copy(type = ConnectorMessageType.DELETED)
+		currentMessages[1] = currentMessages[1].copy(text = "Edited B")
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$msgB" && it.item.text == "Edited B" }
+		}
+		assertEquals("\$msgB", getField<ConnectorReplyTarget?>(activity, "replyTarget")?.messageId)
+		assertEquals(
+			activity.getString(R.string.connector_conversation_replying_to, "Edited B"),
+			replyPreview.text.toString(),
+		)
+		assertEquals("Unsent reply text", composeText.text.toString())
+		assertNull(ShadowToast.getLatestToast())
+
+		// Refresh redacting active target B clears the reply bar while retaining unsent text.
+		currentMessages[1] = currentMessages[1].copy(type = ConnectorMessageType.DELETED)
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$msgB" && it.item.type == ConnectorMessageType.DELETED }
+		}
+		assertNull(getField<ConnectorReplyTarget?>(activity, "replyTarget"))
+		assertEquals(View.GONE, replyBar.visibility)
+		assertEquals("Unsent reply text", composeText.text.toString())
+
+		// Finishing activity ignores new reply selections.
+		val freshD = matrixMessage("\$msgD", 1_700_000_040, "Fresh D")
+		currentMessages.add(freshD)
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.any { it.item.connectorMessageId == "\$msgD" }
+		}
+		val itemD = adapter.currentList
+			.filterIsInstance<ConnectorConversationRow.Message>()
+			.single { it.item.connectorMessageId == "\$msgD" }
+			.item
+		activity.finish()
+		activity.selectReplyTarget(itemD)
+		assertNull(getField<ConnectorReplyTarget?>(activity, "replyTarget"))
 	}
 }

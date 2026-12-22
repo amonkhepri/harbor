@@ -848,6 +848,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		sendButton.setOnClickListener { onSendClicked() }
 		replyBar = findViewById(R.id.connectorConversationReplyBar)
 		replyPreview = findViewById(R.id.connectorConversationReplyPreview)
+		replyPreview?.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
 		findViewById<View>(R.id.connectorConversationReplyCancel).setOnClickListener {
 			if (!sendInFlight) setReplyTarget(null)
 		}
@@ -2167,6 +2168,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				.show()
 		}
 		updateFindUi()
+		reconcileReplyTarget(state.messages)
 		invalidateOptionsMenu()
 		updateComposeBarVisibility()
 	}
@@ -2399,10 +2401,73 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun onReplyClicked(item: ConnectorConversationMessageItem) {
-		if (replySender == null || sendInFlight || composeBar.visibility != View.VISIBLE) return
-		if (item.connectorThreadId != threadId || !ConnectorReplyTarget.canReplyTo(item)) return
-		setReplyTarget(ConnectorReplyTarget.from(item, resources))
-		composeText.requestFocus()
+		selectReplyTarget(item)
+	}
+
+	internal fun selectReplyTarget(item: ConnectorConversationMessageItem) {
+		if (isFinishing || isDestroyed) return
+		if (!::composeBar.isInitialized || !::composeText.isInitialized) return
+		val activeConnector = connector ?: return
+		if (replySender == null ||
+			sendInFlight ||
+			composeBar.visibility != View.VISIBLE ||
+			!activeConnector.isEnabled() ||
+			!activeConnector.isAuthorized()
+		) {
+			return
+		}
+		if (item.connectorSource != activeConnector.source ||
+			item.connectorThreadId != threadId ||
+			!ConnectorReplyTarget.canReplyTo(item)
+		) {
+			return
+		}
+		val resolved = messageState.messages.firstOrNull {
+			it.localEchoStatus == null &&
+				it.connectorSource == item.connectorSource &&
+				it.connectorThreadId == item.connectorThreadId &&
+				it.connectorMessageId == item.connectorMessageId
+		} ?: item
+		if (!ConnectorReplyTarget.canReplyTo(resolved)) return
+		val previous = replyTarget
+		val next = ConnectorReplyTarget.from(resolved, resources)
+		val switched = previous != null && previous.messageId != next.messageId
+		val selectionStart = composeText.selectionStart
+		val selectionEnd = composeText.selectionEnd
+		setReplyTarget(next)
+		if (!composeText.hasFocus()) {
+			composeText.requestFocus()
+		}
+		val length = composeText.text?.length ?: 0
+		if (selectionStart in 0..length &&
+			selectionEnd in 0..length &&
+			(composeText.selectionStart != selectionStart || composeText.selectionEnd != selectionEnd)
+		) {
+			composeText.setSelection(selectionStart, selectionEnd)
+		}
+		if (switched) {
+			Toast.makeText(this, R.string.connector_reply_target_switched, Toast.LENGTH_SHORT).show()
+		}
+	}
+
+	private fun reconcileReplyTarget(messages: List<ConnectorConversationMessageItem>) {
+		if (sendInFlight) return
+		val currentTarget = replyTarget ?: return
+		val activeSource = connector?.source ?: return
+		val loaded = messages.firstOrNull {
+			it.localEchoStatus == null &&
+				it.connectorSource == activeSource &&
+				it.connectorThreadId == threadId &&
+				it.connectorMessageId == currentTarget.messageId
+		} ?: return
+		if (!ConnectorReplyTarget.canReplyTo(loaded)) {
+			setReplyTarget(null)
+		} else {
+			val updated = ConnectorReplyTarget.from(loaded, resources)
+			if (updated != currentTarget) {
+				setReplyTarget(updated)
+			}
+		}
 	}
 
 	internal fun setReplyTarget(target: ConnectorReplyTarget?) {
