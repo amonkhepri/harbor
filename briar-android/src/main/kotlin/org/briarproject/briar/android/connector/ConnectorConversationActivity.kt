@@ -4,6 +4,7 @@ import android.app.DatePickerDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
@@ -14,8 +15,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
+import android.os.PersistableBundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -23,6 +26,7 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.CheckedTextView
 import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.ImageButton
@@ -1394,59 +1398,117 @@ class ConnectorConversationActivity : BriarActivity() {
 		connector?.isAuthorized() == true &&
 		hasValidThreadId(threadId)
 
-	internal fun bindMemberFilter(
-		input: EditText,
-		page: ConnectorRoomMembers.MemberPage,
-		render: (String) -> Unit,
-	) {
-		render(formatRoomMembers(page, ""))
-		if (page.members.isEmpty()) return
-		input.visibility = View.VISIBLE
-		input.addTextChangedListener(object : TextWatcher {
-			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-			override fun afterTextChanged(s: Editable?) {
-				render(formatRoomMembers(page, s?.toString().orEmpty().trim()))
-			}
-		})
+	internal data class RoomMemberRow(val member: ConnectorRoomMembers.Member, val label: String)
+
+	internal fun bindMemberFilter(content: MemberListView, page: ConnectorRoomMembers.MemberPage) {
+		renderRoomMembers(content, page, "")
+		if (page.members.isEmpty()) {
+			content.filter.visibility = View.GONE
+			content.setFilterWatcher(null)
+			return
+		}
+		content.filter.visibility = View.VISIBLE
+		content.setFilterWatcher(
+			object : TextWatcher {
+				override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+				override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+				override fun afterTextChanged(s: Editable?) {
+					renderRoomMembers(content, page, s?.toString().orEmpty().trim())
+				}
+			},
+		)
 	}
 
-	private fun formatRoomMembers(page: ConnectorRoomMembers.MemberPage, query: String): String {
-		if (page.members.isEmpty()) return getString(R.string.connector_room_members_empty)
+	private fun renderRoomMembers(
+		content: MemberListView,
+		page: ConnectorRoomMembers.MemberPage,
+		query: String,
+	) {
+		if (page.members.isEmpty()) {
+			content.showStatus(getString(R.string.connector_room_members_empty))
+			return
+		}
 		val matches = page.members.filter {
 			it.label.contains(query, ignoreCase = true) || it.userId.contains(query, ignoreCase = true)
 		}
-		if (matches.isEmpty()) return getString(R.string.connector_room_members_no_matches)
+		if (matches.isEmpty()) {
+			content.showStatus(getString(R.string.connector_room_members_no_matches))
+			return
+		}
 		val labels = matches.groupingBy { it.label.lowercase(Locale.ROOT) }.eachCount()
-		val sorted = matches.sortedWith(
+		val rows = matches.sortedWith(
 			compareBy<ConnectorRoomMembers.Member>(
 				{ if (it.membership == ConnectorRoomMembers.Membership.JOINED) 0 else 1 },
 				{ it.label.lowercase(Locale.ROOT) },
 				{ it.userId },
 			),
-		)
-		val lines = sorted.joinToString("\n") { member ->
+		).map { member ->
 			val duplicate = labels.getValue(member.label.lowercase(Locale.ROOT)) > 1
-			val label = if (member.label != member.userId && (duplicate || query.isNotEmpty())) {
+			val baseLabel = if (member.label != member.userId && (duplicate || query.isNotEmpty())) {
 				getString(R.string.connector_room_member_with_id, member.label, member.userId)
 			} else {
 				member.label
 			}
-			when (member.membership) {
-				ConnectorRoomMembers.Membership.JOINED -> label
+			val label = when (member.membership) {
+				ConnectorRoomMembers.Membership.JOINED -> baseLabel
 				ConnectorRoomMembers.Membership.INVITED ->
-					getString(R.string.connector_room_member_invited, label)
+					getString(R.string.connector_room_member_invited, baseLabel)
+			}
+			RoomMemberRow(member, label)
+		}
+		val header = R.string.connector_room_members_loaded_only
+			.takeIf { query.isNotEmpty() }
+			?.let(::getString)
+		val footer = page.members.size
+			.takeIf { query.isEmpty() && page.hasMore }
+			?.let { getString(R.string.connector_room_members_truncated, it) }
+		content.showMembers(rows, header, footer)
+	}
+
+	internal fun canonicalMemberUserId(userId: String?): String? {
+		val trimmed = userId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+		if (trimmed.any {
+				it.isWhitespace() ||
+					Character.isISOControl(it) ||
+					Character.getType(it) == Character.FORMAT.toInt()
+			}
+		) {
+			return null
+		}
+		val colon = trimmed.indexOf(':')
+		return trimmed.takeIf { it.startsWith("@") && colon in 2 until it.lastIndex }
+	}
+
+	internal fun copyRoomMemberId(userId: String, sdkInt: Int = Build.VERSION.SDK_INT): Boolean {
+		if (isFinishing || isDestroyed) return false
+		if (connector?.let { it.source.id != ConnectorSources.MATRIX_ID } == true) return false
+		val canonical = canonicalMemberUserId(userId) ?: return false
+		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+		val clip = ClipData.newPlainText(getString(R.string.connector_room_member_copy_id), canonical)
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+			clip.description.extras = PersistableBundle().apply {
+				putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
 			}
 		}
-		if (query.isNotEmpty()) return getString(R.string.connector_room_members_matches, lines)
-		return if (page.hasMore) {
-			"$lines\n\n${getString(R.string.connector_room_members_truncated, page.members.size)}"
-		} else {
-			lines
+		clipboard.setPrimaryClip(clip)
+		if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+			Toast.makeText(this, R.string.connector_room_member_id_copied, Toast.LENGTH_SHORT).show()
 		}
+		return true
 	}
 
 	internal class MemberListView(context: Context) : LinearLayout(context) {
+		companion object {
+			internal fun findIn(dialog: AlertDialog): MemberListView? {
+				var current = dialog.findViewById<View>(android.R.id.text1)?.parent
+				while (current != null) {
+					if (current is MemberListView) return current
+					current = current.parent
+				}
+				return null
+			}
+		}
+
 		val filter = EditText(context).apply {
 			setHint(R.string.connector_room_members_filter)
 			isSingleLine = true
@@ -1454,15 +1516,122 @@ class ConnectorConversationActivity : BriarActivity() {
 			visibility = View.GONE
 		}
 		val results = TextView(context).apply { id = android.R.id.text1 }
+		val memberRows = LinearLayout(context).apply {
+			orientation = VERTICAL
+			visibility = View.GONE
+		}
+		val footer = TextView(context).apply { visibility = View.GONE }
 		val scroll = ScrollView(context)
+		private val scrollContent = LinearLayout(context).apply { orientation = VERTICAL }
+		private var filterWatcher: TextWatcher? = null
+		private var displayedRows = emptyList<RoomMemberRow>()
+		var onSelectionChanged: ((ConnectorRoomMembers.Member?) -> Unit)? = null
+		var selectedMember: ConnectorRoomMembers.Member? = null
+			private set
 
 		init {
 			orientation = VERTICAL
-			val margin = (24 * resources.displayMetrics.density).toInt()
+			val density = resources.displayMetrics.density
+			val margin = (24 * density).toInt()
 			setPadding(margin, margin / 2, margin, 0)
 			addView(filter, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-			scroll.addView(results)
+			scrollContent.addView(results, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+			scrollContent.addView(memberRows, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+			scrollContent.addView(
+				footer,
+				LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+					topMargin = (12 * density).toInt()
+				},
+			)
+			scroll.addView(scrollContent, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+		}
+
+		fun setFilterWatcher(watcher: TextWatcher?) {
+			filterWatcher?.let { filter.removeTextChangedListener(it) }
+			filterWatcher = watcher
+			watcher?.let { filter.addTextChangedListener(it) }
+		}
+
+		fun showStatus(text: CharSequence) {
+			setOptionalText(results, text)
+			displayedRows = emptyList()
+			memberRows.removeAllViews()
+			memberRows.visibility = View.GONE
+			setOptionalText(footer, null)
+			updateSelection(null)
+			scroll.scrollTo(0, 0)
+		}
+
+		fun showMembers(rows: List<RoomMemberRow>, headerText: String?, footerText: String?) {
+			setOptionalText(results, headerText)
+			val preserved = selectedMember?.let { current ->
+				rows.firstOrNull { it.member == current }?.member
+			}
+			displayedRows = rows
+			memberRows.removeAllViews()
+			memberRows.visibility = View.VISIBLE
+			val density = resources.displayMetrics.density
+			val minRowHeight = (48 * density).toInt()
+			val verticalPadding = (8 * density).toInt()
+			for (row in rows) {
+				val itemView = CheckedTextView(context).apply {
+					text = row.label
+					tag = row.member.userId
+					isClickable = true
+					isFocusable = true
+					gravity = Gravity.CENTER_VERTICAL
+					minHeight = minRowHeight
+					setPadding(0, verticalPadding, 0, verticalPadding)
+					setCheckMarkDrawable(resolveDrawable(android.R.attr.listChoiceIndicatorSingle))
+					resolveDrawable(android.R.attr.selectableItemBackground)?.let { background = it }
+					setOnClickListener {
+						if (displayedRows.any { it.member == row.member }) updateSelection(row.member)
+					}
+				}
+				memberRows.addView(itemView, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+			}
+			setOptionalText(footer, footerText)
+			updateSelection(preserved)
+			scroll.scrollTo(0, 0)
+		}
+
+		fun renderedText(): String {
+			if (memberRows.visibility != View.VISIBLE || memberRows.childCount == 0) {
+				return results.text.toString()
+			}
+			val lines = (0 until memberRows.childCount)
+				.joinToString("\n") { (memberRows.getChildAt(it) as TextView).text.toString() }
+			return when {
+				results.visibility == View.VISIBLE && results.text.isNotEmpty() -> "${results.text}\n$lines"
+				footer.visibility == View.VISIBLE && footer.text.isNotEmpty() -> "$lines\n\n${footer.text}"
+				else -> lines
+			}
+		}
+
+		private fun setOptionalText(view: TextView, text: CharSequence?) {
+			view.text = text ?: ""
+			view.visibility = if (text != null) View.VISIBLE else View.GONE
+		}
+
+		private fun updateSelection(member: ConnectorRoomMembers.Member?) {
+			selectedMember = member
+			for (index in 0 until memberRows.childCount) {
+				val rowView = memberRows.getChildAt(index) as? CheckedTextView ?: continue
+				val checked = displayedRows.getOrNull(index)?.member == member
+				rowView.isChecked = checked
+				rowView.isSelected = checked
+				rowView.setTypeface(null, if (checked) Typeface.BOLD else Typeface.NORMAL)
+			}
+			onSelectionChanged?.invoke(selectedMember)
+		}
+
+		private fun resolveDrawable(attr: Int) = context.obtainStyledAttributes(intArrayOf(attr)).run {
+			try {
+				getDrawable(0)
+			} finally {
+				recycle()
+			}
 		}
 	}
 
@@ -1486,9 +1655,19 @@ class ConnectorConversationActivity : BriarActivity() {
 			.setView(content)
 			.setTitle(R.string.connector_room_members)
 			.setPositiveButton(R.string.connector_room_members_retry, null)
+			.setNeutralButton(R.string.connector_room_member_copy_id, null)
 			.setNegativeButton(android.R.string.cancel, null)
 			.create()
 		activeMembersDialog = dialog
+		var loadedMembers = false
+		fun updateCopyButton(selected: ConnectorRoomMembers.Member?) {
+			val copyButton = dialog.getButton(DialogInterface.BUTTON_NEUTRAL) ?: return
+			copyButton.visibility = if (loadedMembers) View.VISIBLE else View.GONE
+			copyButton.isEnabled = loadedMembers &&
+				selected != null &&
+				canonicalMemberUserId(selected.userId) != null
+		}
+		content.onSelectionChanged = ::updateCopyButton
 		dialog.setOnCancelListener { cancelled.set(true) }
 		dialog.setOnDismissListener {
 			cancelled.set(true)
@@ -1497,10 +1676,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		fun isSessionValid() = connector === owner && threadId == room && prepared.isCurrent()
 		fun load() {
 			val req = requestId.incrementAndGet()
+			loadedMembers = false
 			val retryButton = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
 			retryButton?.visibility = View.GONE
 			retryButton?.isEnabled = false
-			content.results.setText(R.string.connector_room_members_loading)
+			content.showStatus(getString(R.string.connector_room_members_loading))
 			fun complete(page: ConnectorRoomMembers.MemberPage?) {
 				runOnUiThread {
 					if (cancelled.get() ||
@@ -1516,14 +1696,13 @@ class ConnectorConversationActivity : BriarActivity() {
 						return@runOnUiThread
 					}
 					if (page == null) {
-						content.results.setText(R.string.connector_room_members_failed)
+						loadedMembers = false
+						content.showStatus(getString(R.string.connector_room_members_failed))
 						retryButton?.visibility = View.VISIBLE
 						retryButton?.isEnabled = true
 					} else {
-						bindMemberFilter(content.filter, page) {
-							content.results.text = it
-							content.scroll.scrollTo(0, 0)
-						}
+						loadedMembers = page.members.isNotEmpty()
+						bindMemberFilter(content, page)
 						retryButton?.visibility = View.GONE
 						retryButton?.isEnabled = false
 					}
@@ -1555,16 +1734,18 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 		}
 		dialog.show()
-		dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.setOnClickListener {
-			if (cancelled.get() || isFinishing || isDestroyed || !dialog.isShowing) {
-				return@setOnClickListener
-			}
+		fun onAction(block: () -> Unit) {
+			if (cancelled.get() || isFinishing || isDestroyed || !dialog.isShowing) return
 			if (!isSessionValid()) {
 				dialog.dismiss()
-				return@setOnClickListener
+				return
 			}
-			load()
+			block()
 		}
+		dialog.getButton(DialogInterface.BUTTON_NEUTRAL)?.setOnClickListener {
+			onAction { content.selectedMember?.let { copyRoomMemberId(it.userId) } }
+		}
+		dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.setOnClickListener { onAction(::load) }
 		load()
 	}
 

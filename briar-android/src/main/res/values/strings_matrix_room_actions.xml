@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 	<string name="connector_room_members_filter">Filter loaded members by name or ID</string>
-	<string name="connector_room_members_matches">Loaded members only\n%1$s</string>
+	<string name="connector_room_members_loaded_only">Loaded members only</string>
 	<string name="connector_room_members_no_matches">No matching loaded members.</string>
 	<string name="connector_room_member_with_id">%1$s (%2$s)</string>
+	<string name="connector_room_member_copy_id">Copy Matrix ID</string>
+	<string name="connector_room_member_id_copied">Matrix ID copied</string>
 	<string name="connector_jump_to_day">Jump to date</string>
 	<string name="connector_no_loaded_messages_on_day">No messages loaded for this date.</string>
 	<string name="connector_jump_to_mention">Next mention</string>
