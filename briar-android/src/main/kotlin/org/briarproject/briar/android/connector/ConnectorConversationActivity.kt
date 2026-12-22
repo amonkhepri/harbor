@@ -496,6 +496,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			findQuery: EditText,
 			findSender: EditText?,
 			findWholeWord: CompoundButton? = null,
+			findLinksOnly: CompoundButton? = null,
 			onChanged: () -> Unit,
 		) {
 			val findWatcher = object : TextWatcher {
@@ -507,9 +508,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			findQuery.addTextChangedListener(findWatcher)
 			findSender?.addTextChangedListener(findWatcher)
-			findWholeWord?.setOnCheckedChangeListener { _, _ ->
+			val checkedChangeListener = CompoundButton.OnCheckedChangeListener { _, _ ->
 				if (findBar.visibility == View.VISIBLE) onChanged()
 			}
+			findWholeWord?.setOnCheckedChangeListener(checkedChangeListener)
+			findLinksOnly?.setOnCheckedChangeListener(checkedChangeListener)
 		}
 
 		internal fun bindTopic(
@@ -655,6 +658,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var findQuery: EditText
 	private var findSender: EditText? = null
 	private var findWholeWord: CheckBox? = null
+	private var findLinksOnly: CheckBox? = null
 	private lateinit var findCount: TextView
 	private lateinit var findPrevious: ImageButton
 	private lateinit var findNext: ImageButton
@@ -795,12 +799,20 @@ class ConnectorConversationActivity : BriarActivity() {
 		findQuery = findViewById(R.id.connectorConversationFindQuery)
 		findSender = findViewById(R.id.connectorConversationFindSender)
 		findWholeWord = findViewById(R.id.connectorConversationFindWholeWord)
+		findLinksOnly = findViewById(R.id.connectorConversationFindLinksOnly)
 		findCount = findViewById(R.id.connectorConversationFindCount)
 		findPrevious = findViewById(R.id.connectorConversationFindPrevious)
 		findNext = findViewById(R.id.connectorConversationFindNext)
 		findOlder = findViewById(R.id.connectorConversationFindOlder)
 		findOlder.setOnClickListener { searchOlder() }
-		bindFindInputs(findBar, findQuery, findSender, findWholeWord, ::onFindQueryChanged)
+		bindFindInputs(
+			findBar,
+			findQuery,
+			findSender,
+			findWholeWord,
+			findLinksOnly,
+			::onFindQueryChanged,
+		)
 		findPrevious.setOnClickListener { navigateFind(forward = false) }
 		findNext.setOnClickListener { navigateFind(forward = true) }
 		// EditText restores its own typed text across recreation by default; restore the find
@@ -2180,6 +2192,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			messageState.messages,
 			if (isMatrix) findSender?.text?.toString().orEmpty().trim() else "",
 			isMatrix && findWholeWord?.isChecked == true,
+			isMatrix && findLinksOnly?.isChecked == true,
 		)
 		updateFindUi()
 		scrollToSelectedMatch()
@@ -2198,6 +2211,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		findQuery.setText("")
 		findSender?.setText("")
 		findWholeWord?.isChecked = false
+		findLinksOnly?.isChecked = false
 		updateFindUi()
 	}
 
@@ -2274,6 +2288,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val isMatrix = connector?.source?.id == ConnectorSources.MATRIX_ID
 		findSender?.visibility = if (isMatrix) View.VISIBLE else View.GONE
 		findWholeWord?.visibility = if (isMatrix) View.VISIBLE else View.GONE
+		findLinksOnly?.visibility = if (isMatrix) View.VISIBLE else View.GONE
 		findCount.text = when {
 			!searchState.isActive -> ""
 			searchState.matchCount == 0 -> getString(R.string.connector_conversation_find_no_matches)

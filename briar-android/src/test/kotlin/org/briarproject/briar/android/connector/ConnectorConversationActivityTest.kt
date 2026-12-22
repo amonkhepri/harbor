@@ -392,23 +392,132 @@ class ConnectorConversationActivityTest {
 		val query = EditText(context)
 		val sender = EditText(context)
 		val wholeWord = CheckBox(context)
+		val linksOnly = CheckBox(context)
 		var searches = 0
-		ConnectorConversationActivity.bindFindInputs(bar, query, sender, wholeWord) { searches++ }
+		ConnectorConversationActivity.bindFindInputs(
+			bar,
+			query,
+			sender,
+			wholeWord,
+			linksOnly,
+		) { searches++ }
 		query.setText("hello")
 		sender.setText("Alice")
 		wholeWord.isChecked = true
-		assertEquals(3, searches)
+		linksOnly.isChecked = true
+		assertEquals(4, searches)
 
 		bar.visibility = View.GONE
 		query.setText("")
 		sender.setText("")
 		wholeWord.isChecked = false
-		assertEquals(3, searches)
+		linksOnly.isChecked = false
+		assertEquals(4, searches)
 
 		bar.visibility = View.VISIBLE
 		sender.setText("Bob")
 		wholeWord.isChecked = true
-		assertEquals(5, searches)
+		linksOnly.isChecked = true
+		assertEquals(7, searches)
+	}
+
+	@Test
+	fun findLinksOnlyFiltersLoadedMatrixMessagesAndResetsOnClose() {
+		val currentMessages = listOf(
+			matrixMessage("\$plain", 1_700_000_010, "Release notes on example.org"),
+			matrixMessage("\$link", 1_700_000_020, "Release notes (https://example.org/v1)!"),
+			matrixMessage(
+				"\$deleted",
+				1_700_000_030,
+				"Release notes https://example.org/old",
+				type = ConnectorMessageType.DELETED,
+			),
+		)
+		val matrixConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(currentMessages)
+		}
+		val activity = attachActivityForDownloads(matrixConnector, emptyList())
+		val findBar = getField<View>(activity, "findBar")
+		val findQuery = getField<EditText>(activity, "findQuery")
+		val findCount = getField<TextView>(activity, "findCount")
+		val findPrevious = getField<ImageButton>(activity, "findPrevious")
+		val findNext = getField<ImageButton>(activity, "findNext")
+		val findSender = EditText(activity)
+		val findWholeWord = CheckBox(activity)
+		val findLinksOnly = CheckBox(activity)
+		setField(activity, "findSender", findSender)
+		setField(activity, "findWholeWord", findWholeWord)
+		setField(activity, "findLinksOnly", findLinksOnly)
+		val onFindChanged = ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onFindQueryChanged")
+			.apply { isAccessible = true }
+		ConnectorConversationActivity.bindFindInputs(
+			findBar,
+			findQuery,
+			findSender,
+			findWholeWord,
+			findLinksOnly,
+		) { onFindChanged.invoke(activity) }
+
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == currentMessages.size
+		}
+		assertEquals(View.VISIBLE, findLinksOnly.visibility)
+
+		findBar.visibility = View.VISIBLE
+		findQuery.setText("Release")
+		assertEquals(
+			activity.getString(R.string.connector_conversation_find_count, 1, 2),
+			findCount.text.toString(),
+		)
+
+		findLinksOnly.isChecked = true
+		assertEquals(
+			activity.getString(R.string.connector_conversation_find_count, 1, 1),
+			findCount.text.toString(),
+		)
+		assertTrue(findPrevious.isEnabled)
+		assertTrue(findNext.isEnabled)
+		val searchState = getField<ConnectorConversationSearchState>(activity, "searchState")
+		assertEquals(listOf("matrix:!room:example.org:\$link"), searchState.matchIds)
+
+		findQuery.setText("")
+		assertEquals(
+			activity.getString(R.string.connector_conversation_find_count, 1, 1),
+			findCount.text.toString(),
+		)
+
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("closeFind")
+			.apply { isAccessible = true }
+			.invoke(activity)
+		assertFalse(findLinksOnly.isChecked)
+		assertEquals(View.GONE, findBar.visibility)
+		assertEquals("", findCount.text.toString())
+		assertFalse(findPrevious.isEnabled)
+		assertFalse(findNext.isEnabled)
+
+		val telegramConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.TELEGRAM
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+		}
+		setField(activity, "connector", telegramConnector)
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("updateFindUi")
+			.apply { isAccessible = true }
+			.invoke(activity)
+		assertEquals(View.GONE, findLinksOnly.visibility)
 	}
 
 	@Test

@@ -62,6 +62,7 @@ class ConnectorMessageLinksTest {
 			val urls = spans.map { it.url }
 			assertEquals("URLs matched for '$sample'", expected, urls)
 			assertNotNull("MovementMethod should be set for '$sample'", textView.movementMethod)
+			assertTrue("hasWebLink should match for '$sample'", ConnectorMessageLinks.hasWebLink(sample))
 		}
 	}
 
@@ -92,6 +93,7 @@ class ConnectorMessageLinksTest {
 			val spans = spannable?.getSpans(0, spannable.length, URLSpan::class.java) ?: emptyArray()
 			assertEquals("No spans expected for '$sample'", 0, spans.size)
 			assertNull("MovementMethod should be null for '$sample'", textView.movementMethod)
+			assertFalse("hasWebLink should be false for '$sample'", ConnectorMessageLinks.hasWebLink(sample))
 		}
 	}
 

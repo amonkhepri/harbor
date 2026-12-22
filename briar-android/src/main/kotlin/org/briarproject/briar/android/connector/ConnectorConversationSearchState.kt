@@ -10,8 +10,9 @@ internal data class ConnectorConversationSearchState(
 	val selectedId: String? = null,
 	val sender: String = "",
 	val wholeWord: Boolean = false,
+	val linksOnly: Boolean = false,
 ) {
-	val isActive: Boolean get() = query.isNotEmpty() || sender.isNotEmpty()
+	val isActive: Boolean get() = query.isNotEmpty() || sender.isNotEmpty() || linksOnly
 	val matchCount: Int get() = matchIds.size
 	val selectedIndex: Int get() = matchIds.indexOf(selectedId)
 
@@ -20,17 +21,19 @@ internal data class ConnectorConversationSearchState(
 		messages: List<ConnectorConversationMessageItem>,
 		sender: String = "",
 		wholeWord: Boolean = false,
+		linksOnly: Boolean = false,
 	): ConnectorConversationSearchState {
-		if (query.isEmpty() && sender.isEmpty()) {
+		if (query.isEmpty() && sender.isEmpty() && !linksOnly) {
 			return ConnectorConversationSearchState(wholeWord = wholeWord)
 		}
-		val matches = findMatches(messages, query, sender, wholeWord)
+		val matches = findMatches(messages, query, sender, wholeWord, linksOnly)
 		return ConnectorConversationSearchState(
 			query = query,
 			matchIds = matches,
 			selectedId = matches.firstOrNull(),
 			sender = sender,
 			wholeWord = wholeWord,
+			linksOnly = linksOnly,
 		)
 	}
 
@@ -38,7 +41,7 @@ internal data class ConnectorConversationSearchState(
 		messages: List<ConnectorConversationMessageItem>,
 	): ConnectorConversationSearchState {
 		if (!isActive) return this
-		val matches = findMatches(messages, query, sender, wholeWord)
+		val matches = findMatches(messages, query, sender, wholeWord, linksOnly)
 		val selected = selectedId?.takeIf { it in matches } ?: matches.firstOrNull()
 		return copy(matchIds = matches, selectedId = selected)
 	}
@@ -65,6 +68,7 @@ internal data class ConnectorConversationSearchState(
 			query: String,
 			sender: String = "",
 			wholeWord: Boolean = false,
+			linksOnly: Boolean = false,
 		): List<String> = messages
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.PENDING }
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.FAILED }
@@ -75,6 +79,7 @@ internal data class ConnectorConversationSearchState(
 							it.sender?.contains(sender, ignoreCase = true) == true
 						)
 			}
+			.filter { !linksOnly || it.hasClickableWebLink() }
 			.filter { it.searchableText()?.matchesQuery(query, wholeWord) == true }
 			.map { it.stableId }
 
@@ -111,6 +116,9 @@ internal data class ConnectorConversationSearchState(
 				else -> codePoint == 0x200C || codePoint == 0x200D
 			}
 		}
+
+		private fun ConnectorConversationMessageItem.hasClickableWebLink(): Boolean =
+			type == ConnectorMessageType.TEXT && ConnectorMessageLinks.hasWebLink(text)
 
 		private fun ConnectorConversationMessageItem.searchableText(): String? = when {
 			type == ConnectorMessageType.TEXT -> text

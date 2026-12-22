@@ -39,6 +39,8 @@ internal object ConnectorMessageLinks {
 		Pattern.CASE_INSENSITIVE,
 	)
 
+	fun hasWebLink(text: CharSequence): Boolean = WEB_URL_PATTERN.matcher(text).find()
+
 	fun linkify(textView: TextView, onLinkClicked: ((String) -> Unit)? = null) {
 		linkify(textView, onLinkClicked, null)
 	}
