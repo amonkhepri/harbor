@@ -36,6 +36,8 @@ import org.briarproject.briar.api.connector.ConnectorReplySender
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOINED
+import org.briarproject.briar.api.connector.ConnectorRoomNotifications
+import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorTextSender
 import org.briarproject.briar.api.connector.ConnectorThread
@@ -66,6 +68,7 @@ import org.robolectric.util.ReflectionHelpers.setField
 import java.io.File
 import java.util.Calendar
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
@@ -2001,6 +2004,236 @@ class ConnectorConversationActivityTest {
 		ShadowToast.reset()
 		activity.onCopyQuoteClicked(freshBase, sdkInt = 32)
 		assertEquals("sentinel", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+		assertNull(ShadowToast.getLatestToast())
+	}
+
+	private class FakeQuickMuteConnector(
+		override val source: ConnectorSource = ConnectorSources.MATRIX,
+		var enabled: Boolean = true,
+		var authorized: Boolean = true,
+		var sessionCurrent: Boolean = true,
+		var muted: Boolean? = false,
+	) : ReadOnlyConnector,
+		ConnectorRoomNotifications {
+		var prepareReturnsNull = false
+		var nextWriteOverride: ((Boolean) -> Boolean?)? = null
+		var readCalls = 0
+		var writeCalls = 0
+
+		override fun isEnabled() = enabled
+		override fun isAuthorized() = authorized
+		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+			ConnectorMessageReadResult.Success(emptyList())
+
+		override fun prepareRoomNotifications(
+			threadId: String,
+		): ConnectorRoomNotifications.PreparedNotifications? = if (!authorized || prepareReturnsNull) {
+			null
+		} else {
+			object : ConnectorRoomNotifications.PreparedNotifications {
+				override fun isCurrent() = sessionCurrent && authorized
+				override fun readMuted(): Boolean? {
+					readCalls++
+					return muted
+				}
+
+				override fun setMuted(muted: Boolean): Boolean? {
+					writeCalls++
+					nextWriteOverride?.let { override ->
+						nextWriteOverride = null
+						return override(muted)
+					}
+					this@FakeQuickMuteConnector.muted = muted
+					return muted
+				}
+			}
+		}
+	}
+
+	private fun openQuickMuteActivity(
+		connector: FakeQuickMuteConnector,
+		executor: Executor = Executor { it.run() },
+	): Triple<ConnectorConversationActivity, MenuBuilder, MenuItemImpl> {
+		val activity = attachActivityForDownloads(connector, emptyList())
+		activity.ioExecutor = executor
+		val menu = MenuBuilder(activity)
+		activity.onCreateOptionsMenu(menu)
+		val labels = setOf(
+			activity.getString(R.string.connector_room_mute),
+			activity.getString(R.string.connector_room_unmute),
+		)
+		val item = (0 until menu.size()).map(menu::getItem).single { it.title in labels } as MenuItemImpl
+		return Triple(activity, menu, item)
+	}
+
+	private fun assertQuickMuteMenu(
+		activity: ConnectorConversationActivity,
+		menu: MenuBuilder,
+		item: MenuItemImpl,
+		title: String,
+		enabled: Boolean = true,
+	) {
+		activity.onPrepareOptionsMenu(menu)
+		assertTrue(item.isVisible)
+		assertEquals(enabled, item.isEnabled)
+		assertEquals(title, item.title)
+	}
+
+	@Test
+	fun quickMuteRejectsWriteThenSucceedsAndPersistsMenuStateAfterReopening() {
+		val connector = FakeQuickMuteConnector(muted = false)
+		val pending = ArrayDeque<Runnable>()
+		var mode = "immediate"
+		val executor = Executor { task ->
+			when (mode) {
+				"queued" -> pending.addLast(task)
+				"reject" -> throw RejectedExecutionException()
+				else -> task.run()
+			}
+		}
+		val (activity, menu, item) = openQuickMuteActivity(connector, executor)
+		val muteLabel = activity.getString(R.string.connector_room_mute)
+		val unmuteLabel = activity.getString(R.string.connector_room_unmute)
+		val failedToast = activity.getString(R.string.connector_room_notifications_failed)
+		ShadowToast.reset()
+		assertQuickMuteMenu(activity, menu, item, muteLabel)
+		assertEquals(1, connector.readCalls)
+		assertNull(ShadowToast.getLatestToast())
+
+		// Reject a connector write while verifying in-flight disablement and duplicate-click guard.
+		mode = "queued"
+		connector.nextWriteOverride = { null }
+		assertTrue(item.invoke())
+		assertQuickMuteMenu(activity, menu, item, muteLabel, enabled = false)
+		assertNull(ShadowToast.getLatestToast())
+		activity.toggleQuickRoomMute()
+		assertEquals(1, pending.size)
+		pending.removeFirst().run()
+		ShadowLooper.idleMainLooper()
+		assertEquals(1, connector.writeCalls)
+		assertEquals(false, connector.muted)
+		assertEquals(failedToast, ShadowToast.getTextOfLatestToast())
+		assertQuickMuteMenu(activity, menu, item, muteLabel)
+
+		// Reject an executor write and verify state stays unmuted and retryable.
+		mode = "reject"
+		ShadowToast.reset()
+		assertTrue(item.invoke())
+		assertEquals(1, connector.writeCalls)
+		assertEquals(failedToast, ShadowToast.getTextOfLatestToast())
+		assertQuickMuteMenu(activity, menu, item, muteLabel)
+
+		// Succeed the write and show success only after acknowledgment.
+		mode = "queued"
+		ShadowToast.reset()
+		assertTrue(item.invoke())
+		assertNull(ShadowToast.getLatestToast())
+		assertQuickMuteMenu(activity, menu, item, muteLabel, enabled = false)
+		pending.removeFirst().run()
+		ShadowLooper.idleMainLooper()
+		assertEquals(2, connector.writeCalls)
+		assertEquals(true, connector.muted)
+		assertEquals(
+			activity.getString(R.string.connector_room_muted),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		assertQuickMuteMenu(activity, menu, item, unmuteLabel)
+
+		// Reopen the conversation and verify menu state reflects the acknowledged mute.
+		mode = "immediate"
+		val (reopened, reopenedMenu, reopenedItem) = openQuickMuteActivity(connector, executor)
+		ShadowToast.reset()
+		assertQuickMuteMenu(reopened, reopenedMenu, reopenedItem, unmuteLabel)
+		assertEquals(2, connector.readCalls)
+		assertNull(ShadowToast.getLatestToast())
+
+		// Unmute from the reopened menu and verify menu state persists on a second reopen.
+		assertTrue(reopenedItem.invoke())
+		ShadowLooper.idleMainLooper()
+		assertEquals(3, connector.writeCalls)
+		assertEquals(false, connector.muted)
+		assertEquals(
+			reopened.getString(R.string.connector_room_unmuted),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		assertQuickMuteMenu(reopened, reopenedMenu, reopenedItem, muteLabel)
+
+		val (reopenedAgain, menuAgain, itemAgain) = openQuickMuteActivity(connector, executor)
+		assertQuickMuteMenu(reopenedAgain, menuAgain, itemAgain, muteLabel)
+	}
+
+	@Test
+	fun quickMuteHidesWhenUnavailableOrIneligibleAndGuardsStaleSessions() {
+		val connector = FakeQuickMuteConnector(muted = null)
+		val (activity, menu, item) = openQuickMuteActivity(connector)
+		val muteLabel = activity.getString(R.string.connector_room_mute)
+		val failedToast = activity.getString(R.string.connector_room_notifications_failed)
+
+		// Unavailable preference must hide quick mute rather than inferring unmuted.
+		ShadowToast.reset()
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(item.isVisible)
+		assertNull(ShadowToast.getLatestToast())
+		activity.toggleQuickRoomMute()
+		assertEquals(0, connector.writeCalls)
+
+		// Confirmed unmuted state reveals quick mute; mismatched or null-prepared writes fail.
+		connector.muted = false
+		assertQuickMuteMenu(activity, menu, item, muteLabel)
+
+		connector.nextWriteOverride = { false }
+		ShadowToast.reset()
+		assertTrue(item.invoke())
+		ShadowLooper.idleMainLooper()
+		assertEquals(failedToast, ShadowToast.getTextOfLatestToast())
+		assertQuickMuteMenu(activity, menu, item, muteLabel)
+
+		connector.prepareReturnsNull = true
+		ShadowToast.reset()
+		assertTrue(item.invoke())
+		assertEquals(failedToast, ShadowToast.getTextOfLatestToast())
+		connector.prepareReturnsNull = false
+
+		// Disabled, unauthorized, blank threadId, and Telegram hide quick mute.
+		fun assertHidden(mutate: () -> Unit, restore: () -> Unit) {
+			mutate()
+			activity.onPrepareOptionsMenu(menu)
+			assertFalse(item.isVisible)
+			restore()
+		}
+		assertHidden({ connector.enabled = false }, { connector.enabled = true })
+		assertHidden({ connector.authorized = false }, { connector.authorized = true })
+		assertHidden({
+			setField(activity, "threadId", "")
+		}, { setField(activity, "threadId", "!room:example.org") })
+		assertHidden(
+			{ setField(activity, "connector", FakeQuickMuteConnector(source = ConnectorSources.TELEGRAM)) },
+			{ setField(activity, "connector", connector) },
+		)
+		assertQuickMuteMenu(activity, menu, item, muteLabel)
+
+		// Session invalidation or finishing mid-write suppresses late toasts and stale menu state.
+		val pending = ArrayDeque<Runnable>()
+		activity.ioExecutor = Executor { pending.addLast(it) }
+		ShadowToast.reset()
+		assertTrue(item.invoke())
+		connector.sessionCurrent = false
+		pending.removeFirst().run()
+		ShadowLooper.idleMainLooper()
+		assertNull(ShadowToast.getLatestToast())
+		activity.onPrepareOptionsMenu(menu)
+		assertFalse(item.isVisible)
+
+		connector.sessionCurrent = true
+		activity.ioExecutor = Executor { it.run() }
+		assertQuickMuteMenu(activity, menu, item, muteLabel)
+		activity.ioExecutor = Executor { pending.addLast(it) }
+		ShadowToast.reset()
+		assertTrue(item.invoke())
+		activity.finish()
+		pending.removeFirst().run()
+		ShadowLooper.idleMainLooper()
 		assertNull(ShadowToast.getLatestToast())
 	}
 }

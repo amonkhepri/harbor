@@ -90,6 +90,7 @@ import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.connector.ConnectorReconnectAction
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRoomObserver
 import org.briarproject.briar.api.connector.ConnectorTypingObserver
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker
@@ -664,7 +665,11 @@ class ConnectorConversationActivity : BriarActivity() {
 	@Volatile private var unreadAnchorId: String? = null
 	private val unreadOwner = ConnectorConversationLoadOwner()
 	private val leaveOwner = ConnectorConversationLoadOwner()
+	private val roomMuteOwner = ConnectorConversationLoadOwner()
 	private var leavePending = false
+	private var roomMutedState: Boolean? = null
+	private var roomMuteReadPending = false
+	private var roomMuteWritePending = false
 
 	@Volatile private var unreadPending = false
 	private lateinit var fileButton: ImageButton
@@ -963,6 +968,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 
 		loadMessages(isInitialOpen = true)
+		refreshRoomMutedState()
 	}
 
 	private var decryptionRetryGeneration = 0
@@ -1032,6 +1038,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeDownloadNoticeDialog = null
 			activeDownloadedFilesDialog?.dismiss()
 			activeDownloadedFilesDialog = null
+			resetRoomMuteState()
 			closeFind()
 			synchronized(unreadAnchorLock) {
 				loadOwner.invalidate()
@@ -1079,6 +1086,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			retryOwner.invalidate()
 			submitMessageState(ConnectorConversationMessageListState())
 			loadMessages(isInitialOpen = true)
+			invalidateOptionsMenu()
+			refreshRoomMutedState()
 			if (observersStarted) {
 				startRoomObserver()
 				startTypingObserver()
@@ -1090,6 +1099,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var jumpToMentionItem: MenuItem? = null
 	private var downloadedFilesItem: MenuItem? = null
 	private var exactTimesItem: MenuItem? = null
+	private var quickMuteItem: MenuItem? = null
 	private var dayPicker: DatePickerDialog? = null
 	private var lastMentionId: String? = null
 	internal var activeDownloadedFilesDialog: AlertDialog? = null
@@ -1115,6 +1125,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			.setOnMenuItemClickListener {
 				adapter.showExactTimes = !adapter.showExactTimes
 				it.isChecked = adapter.showExactTimes
+				true
+			}
+		quickMuteItem = menu.add(R.string.connector_room_mute)
+			.setOnMenuItemClickListener {
+				toggleQuickRoomMute()
 				true
 			}
 		return super.onCreateOptionsMenu(menu)
@@ -1215,6 +1230,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			// The room observer swallows its initial diff, so history that arrived while
 			// stopped is only picked up by an explicit reload on foreground return.
 			loadMessages(showLoading = false)
+			if (returningFromBackground) refreshRoomMutedState()
 		}
 	}
 
@@ -1281,6 +1297,25 @@ class ConnectorConversationActivity : BriarActivity() {
 			loadedDownloadedFiles(messageState.messages, threadId).isNotEmpty()
 		exactTimesItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID
 		exactTimesItem?.isChecked = adapter.showExactTimes
+		val canQuickMute = canQuickMuteRoom()
+		if (!canQuickMute) {
+			roomMutedState = null
+		} else if (quickMuteItem != null &&
+			roomMutedState == null &&
+			!roomMuteReadPending &&
+			!roomMuteWritePending
+		) {
+			refreshRoomMutedState()
+		}
+		val confirmedMuted = if (canQuickMute) roomMutedState else null
+		quickMuteItem?.apply {
+			isVisible = confirmedMuted != null
+			isEnabled = confirmedMuted != null && !roomMuteWritePending
+			if (confirmedMuted != null) {
+				val label = if (confirmedMuted) R.string.connector_room_unmute else R.string.connector_room_mute
+				setTitle(label)
+			}
+		}
 		return super.onPrepareOptionsMenu(menu)
 	}
 
@@ -1529,7 +1564,16 @@ class ConnectorConversationActivity : BriarActivity() {
 			prepared.isCurrent()
 		fun finish(result: Boolean?) {
 			if (!current()) return
-			if (result != null) confirmed = result
+			if (result != null) {
+				confirmed = result
+				if (!roomMuteWritePending && canQuickMuteRoom()) {
+					roomMuteOwner.begin()
+					roomMuteReadPending = false
+					val changed = roomMutedState != result
+					roomMutedState = result
+					if (changed) invalidateOptionsMenu()
+				}
+			}
 			dialog.setMessage(
 				getString(
 					when (confirmed) {
@@ -1584,6 +1628,123 @@ class ConnectorConversationActivity : BriarActivity() {
 		load(null)
 	}
 
+	private fun resetRoomMuteState() {
+		roomMuteOwner.invalidate()
+		roomMutedState = null
+		roomMuteReadPending = false
+		roomMuteWritePending = false
+	}
+
+	private fun canQuickMuteRoom(): Boolean = connector is ConnectorRoomNotifications &&
+		connector?.source?.id == ConnectorSources.MATRIX_ID &&
+		connector?.isEnabled() == true &&
+		connector?.isAuthorized() == true &&
+		hasValidThreadId(threadId)
+
+	private fun runRoomMuteOp(
+		prepared: ConnectorRoomNotifications.PreparedNotifications,
+		owner: ReadOnlyConnector,
+		room: String,
+		op: () -> Boolean?,
+		finish: (Boolean?, Boolean) -> Unit,
+	) {
+		val generation = roomMuteOwner.begin()
+		fun deliver(result: Boolean?, sessionCurrent: Boolean) {
+			if (roomMuteOwner.owns(generation) &&
+				connector === owner &&
+				threadId == room &&
+				!isFinishing &&
+				!isDestroyed
+			) {
+				finish(result, sessionCurrent)
+			}
+		}
+		try {
+			ioExecutor.execute {
+				if (!roomMuteOwner.owns(generation)) return@execute
+				val current = owner.isEnabled() && owner.isAuthorized() && prepared.isCurrent()
+				val result = if (current) {
+					try {
+						op()
+					} catch (_: RuntimeException) {
+						null
+					}
+				} else {
+					null
+				}
+				val stillCurrent = current && prepared.isCurrent()
+				runOnUiThread { deliver(result, stillCurrent) }
+			}
+		} catch (_: RuntimeException) {
+			deliver(null, prepared.isCurrent())
+		}
+	}
+
+	private fun canStartRoomMuteOp(): Boolean =
+		::ioExecutor.isInitialized && canQuickMuteRoom() && !isFinishing && !isDestroyed
+
+	internal fun refreshRoomMutedState() {
+		if (roomMuteReadPending || roomMuteWritePending || !canStartRoomMuteOp()) return
+		val owner = connector ?: return
+		val active = owner as? ConnectorRoomNotifications ?: return
+		val room = threadId
+		val prepared = active.prepareRoomNotifications(room)?.takeIf { it.isCurrent() } ?: return
+		roomMuteReadPending = true
+		runRoomMuteOp(prepared, owner, room, prepared::readMuted) { result, sessionCurrent ->
+			roomMuteReadPending = false
+			val previous = roomMutedState
+			roomMutedState = if (sessionCurrent && owner.isEnabled() && owner.isAuthorized()) {
+				result
+			} else {
+				null
+			}
+			if (roomMutedState != previous) invalidateOptionsMenu()
+		}
+	}
+
+	internal fun toggleQuickRoomMute() {
+		val currentMuted = roomMutedState ?: return
+		if (roomMuteWritePending || !canStartRoomMuteOp()) return
+		val owner = connector ?: return
+		val active = owner as? ConnectorRoomNotifications ?: return
+		val room = threadId
+		val targetMuted = !currentMuted
+		val prepared = active.prepareRoomNotifications(room)
+		if (prepared == null) {
+			Toast.makeText(this, R.string.connector_room_notifications_failed, Toast.LENGTH_LONG).show()
+			return
+		}
+		if (!prepared.isCurrent()) {
+			roomMutedState = null
+			invalidateOptionsMenu()
+			return
+		}
+		roomMuteReadPending = false
+		roomMuteWritePending = true
+		invalidateOptionsMenu()
+		runRoomMuteOp(prepared, owner, room, { prepared.setMuted(targetMuted) }) { result, current ->
+			roomMuteWritePending = false
+			if (!current || !owner.isEnabled() || !owner.isAuthorized()) {
+				roomMutedState = null
+				invalidateOptionsMenu()
+				return@runRoomMuteOp
+			}
+			if (result != null) roomMutedState = result
+			invalidateOptionsMenu()
+			val acknowledged = result == targetMuted
+			val messageRes = if (acknowledged) {
+				if (targetMuted) R.string.connector_room_muted else R.string.connector_room_unmuted
+			} else {
+				R.string.connector_room_notifications_failed
+			}
+			Toast.makeText(
+				this,
+				messageRes,
+				if (acknowledged) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+			).show()
+		}
+	}
+
 	internal fun retryRefresh() {
 		retryRequested = true
 		retryCoalescer.onUpdate()
@@ -1617,6 +1778,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		typing?.stop()
 		leaveOwner.invalidate()
 		unreadOwner.invalidate()
+		resetRoomMuteState()
 		synchronized(unreadAnchorLock) { loadOwner.invalidate() }
 		retryOwner.invalidate()
 		inFlightRetryIds.clear()
