@@ -5,13 +5,16 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ListView
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import dagger.Component
+import java.util.Locale
 import java.util.concurrent.Executor
 import javax.inject.Inject
 import org.briarproject.bramble.api.lifecycle.IoExecutor
@@ -44,6 +47,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private lateinit var retry: Button
 	private var activeConfirmDialog: AlertDialog? = null
 	private var selectedRoomId: String? = null
+	private var filterWatcher: TextWatcher? = null
 	private var loading = false
 	private var loadGeneration = 0
 
@@ -148,23 +152,37 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val adapter = ArrayAdapter<String>(this, android.R.layout.simple_list_item_activated_1)
 		rooms.adapter = adapter
 		rooms.clearChoices()
+		val filterBar = findViewById<View>(R.id.matrixShareFilterBar)
+		val serverFilter = findViewById<Spinner>(R.id.matrixShareServerFilter)
 		if (threads.isEmpty()) {
+			filterBar.visibility = View.GONE
+			serverFilter.visibility = View.GONE
+			serverFilter.onItemSelectedListener = null
+			serverFilter.adapter = null
 			if (!result.isFailure) selectedRoomId = null
 			return
 		}
 
-		findViewById<View>(R.id.matrixShareFilterBar).visibility = View.VISIBLE
+		filterBar.visibility = View.VISIBLE
 		val filter = findViewById<EditText>(R.id.matrixShareFilter)
 		val clear = findViewById<Button>(R.id.matrixShareClear)
+		val threadDomains = threads.map { roomServerDomain(it.threadId) }
+		val servers = threadDomains.filterNotNull().distinct().sorted()
+		var selectedServer: String? = null
 		var displayedIndices = emptyList<Int>()
-		fun updateRooms(input: String) {
+		fun updateRooms() {
+			val input = filter.text.toString()
 			val query = input.trim()
-			val matches = threads.indices.filter {
-				labels[it].contains(query, ignoreCase = true) ||
-					threads[it].threadId.contains(query, ignoreCase = true)
+			val matches = threads.indices.filter { index ->
+				(selectedServer == null || threadDomains[index] == selectedServer) &&
+					(
+						query.isEmpty() ||
+							labels[index].contains(query, ignoreCase = true) ||
+							threads[index].threadId.contains(query, ignoreCase = true)
+						)
 			}
 			displayedIndices = matches
-			clear.isEnabled = input.isNotEmpty()
+			clear.isEnabled = input.isNotEmpty() || selectedServer != null
 			status.setText(
 				if (matches.isEmpty()) {
 					R.string.matrix_share_no_matches
@@ -177,18 +195,60 @@ class MatrixShareTargetActivity : BriarActivity() {
 			adapter.clear()
 			adapter.addAll(matches.map { labels[it] })
 			adapter.notifyDataSetChanged()
-			rooms.setOnItemClickListener { _, _, position, _ ->
-				rooms.setItemChecked(position, true)
-				confirmRoom(threads[matches[position]], text)
+		}
+		rooms.setOnItemClickListener { _, _, position, _ ->
+			val threadIndex = displayedIndices.getOrNull(position) ?: return@setOnItemClickListener
+			rooms.setItemChecked(position, true)
+			confirmRoom(threads[threadIndex], text)
+		}
+		serverFilter.onItemSelectedListener = null
+		if (servers.size > 1) {
+			val options = listOf(getString(R.string.matrix_share_all_servers)) + servers
+			val serverAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, options)
+			serverAdapter.setDropDownViewResource(android.R.layout.simple_list_item_activated_1)
+			serverFilter.adapter = serverAdapter
+			serverFilter.setSelection(0)
+			serverFilter.visibility = View.VISIBLE
+			serverFilter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+				override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+					val nextServer = if (position in 1..servers.size) servers[position - 1] else null
+					if (nextServer != selectedServer) {
+						selectedServer = nextServer
+						updateRooms()
+					}
+				}
+
+				override fun onNothingSelected(parent: AdapterView<*>?) {
+					if (selectedServer != null) {
+						selectedServer = null
+						updateRooms()
+					}
+				}
+			}
+		} else {
+			serverFilter.visibility = View.GONE
+			serverFilter.adapter = null
+		}
+		clear.setOnClickListener {
+			selectedServer = null
+			if (servers.size > 1 && serverFilter.selectedItemPosition != 0) {
+				serverFilter.setSelection(0)
+			}
+			if (filter.text.isNotEmpty()) {
+				filter.text.clear()
+			} else {
+				updateRooms()
 			}
 		}
-		clear.setOnClickListener { filter.text.clear() }
-		filter.addTextChangedListener(object : TextWatcher {
+		filterWatcher?.let(filter::removeTextChangedListener)
+		val watcher = object : TextWatcher {
 			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
 			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-			override fun afterTextChanged(s: Editable?) = updateRooms(s.toString())
-		})
-		updateRooms(filter.text.toString())
+			override fun afterTextChanged(s: Editable?) = updateRooms()
+		}
+		filterWatcher = watcher
+		filter.addTextChangedListener(watcher)
+		updateRooms()
 		restoreSelection(threads, displayedIndices, text)
 	}
 
@@ -277,6 +337,19 @@ class MatrixShareTargetActivity : BriarActivity() {
 		internal const val STATE_SELECTED_ROOM_ID = "matrixShareSelectedRoomId"
 		private const val ROOM_LIMIT = 100
 		private const val PREVIEW_LIMIT = 160
+		private val SERVER_NAME_PATTERN =
+			Regex("(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?")
+
+		internal fun roomServerDomain(roomId: String): String? {
+			if (!roomId.startsWith("!")) return null
+			val separator = roomId.indexOf(':')
+			if (separator <= 1 || separator >= roomId.lastIndex) return null
+			val domain = roomId.substring(separator + 1)
+			if (!SERVER_NAME_PATTERN.matches(domain) || domain.none(Char::isLetterOrDigit)) {
+				return null
+			}
+			return domain.lowercase(Locale.ROOT)
+		}
 
 		private fun confirmDestination(thread: ConnectorThread): String {
 			val title = thread.title.takeUnless(::isBlankOrInvisible)

@@ -10,6 +10,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ListView
+import android.widget.Spinner
 import android.widget.TextView
 import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
@@ -56,10 +57,12 @@ class MatrixShareTargetActivityTest {
 		var threads: List<ConnectorThread> = emptyList(),
 		var failing: Boolean = false,
 	) : ReadOnlyConnector {
+		var threadLoads = 0
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
 		override fun isAuthorized() = authorized
 		override fun getRecentThreads(limit: Int): List<ConnectorThread> {
+			threadLoads++
 			check(!failing)
 			return threads
 		}
@@ -118,6 +121,18 @@ class MatrixShareTargetActivityTest {
 
 	private fun rooms(activity: MatrixShareTargetActivity) =
 		activity.findViewById<ListView>(R.id.matrixShareRooms)
+
+	private fun serverFilter(activity: MatrixShareTargetActivity) =
+		activity.findViewById<Spinner>(R.id.matrixShareServerFilter)
+
+	private fun selectServer(activity: MatrixShareTargetActivity, server: String) {
+		val spinner = serverFilter(activity)
+		val options = (0 until spinner.adapter.count).map { spinner.adapter.getItem(it).toString() }
+		val position = options.indexOf(server)
+		assertTrue("Expected server option $server in $options", position >= 0)
+		spinner.setSelection(position)
+		shadowOf(activity.mainLooper).idle()
+	}
 
 	private fun confirmMessage(activity: MatrixShareTargetActivity): String {
 		val dialog = activity.getActiveConfirmDialog()
@@ -720,6 +735,132 @@ class MatrixShareTargetActivityTest {
 		assertEquals(
 			"https://example.org",
 			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!b:example.org"),
+		)
+	}
+
+	@Test fun serverFilterSeparatesIdenticalLabelsAcrossServersAndClearsToRestoreAll() {
+		connector.threads = listOf(
+			room("!a:alpha.example", "General"),
+			room("!b:beta.example", "General"),
+			room("!c:Alpha.Example", "Notes"),
+			room("!d:alpha.example:8448", "Staging"),
+			room("!v12opaque", "Local"),
+			room("!inv:gamma.example", "Invited", invited = true),
+		)
+		val activity = show()
+		val list = rooms(activity)
+		val filter = activity.findViewById<EditText>(R.id.matrixShareFilter)
+		val clear = activity.findViewById<Button>(R.id.matrixShareClear)
+		val spinner = serverFilter(activity)
+		fun labels() = (0 until list.count).map { list.getItemAtPosition(it) }
+
+		assertEquals(View.VISIBLE, spinner.visibility)
+		assertEquals(
+			listOf(
+				activity.getString(R.string.matrix_share_all_servers),
+				"alpha.example",
+				"alpha.example:8448",
+				"beta.example",
+			),
+			(0 until spinner.adapter.count).map { spinner.adapter.getItem(it) },
+		)
+		val original = labels()
+		assertEquals(1, connector.threadLoads)
+		assertFalse(clear.isEnabled)
+
+		connector.threads = emptyList()
+		selectServer(activity, "beta.example")
+		assertEquals(listOf("General (!b:beta.example)"), labels())
+		assertTrue(clear.isEnabled)
+		assertEquals(activity.getString(R.string.matrix_share_choose_room), status(activity))
+
+		selectServer(activity, "alpha.example")
+		assertEquals(listOf("General (!a:alpha.example)", "Notes"), labels())
+		filter.setText("gen")
+		assertEquals(listOf("General (!a:alpha.example)"), labels())
+		filter.setText("missing")
+		assertEquals(0, list.count)
+		assertEquals(activity.getString(R.string.matrix_share_no_matches), status(activity))
+
+		clear.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals("", filter.text.toString())
+		assertEquals(0, spinner.selectedItemPosition)
+		assertFalse(clear.isEnabled)
+		assertEquals(original, labels())
+		assertEquals(activity.getString(R.string.matrix_share_choose_room), status(activity))
+		assertEquals(1, connector.threadLoads)
+
+		selectServer(activity, "beta.example")
+		shadowOf(list).performItemClick(0)
+		assertEquals(
+			"${activity.getString(
+				R.string.matrix_share_confirm_message,
+				"General (!b:beta.example)",
+			)}\n\nhttps://example.org",
+			confirmMessage(activity),
+		)
+		confirmSelectedRoom(activity)
+		val started = shadowOf(application).nextStartedActivity
+		assertEquals("!b:beta.example", started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
+		assertEquals(
+			"https://example.org",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!b:beta.example"),
+		)
+		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:alpha.example"))
+	}
+
+	@Test fun singleServerHidesFilterAndAllServersKeepsTextQuery() {
+		connector.threads = listOf(
+			room("!a:example.org", "General"),
+			room("!b:example.org", "News"),
+		)
+		val single = show()
+		assertEquals(View.GONE, serverFilter(single).visibility)
+
+		connector.threads = listOf(
+			room("!a:alpha.example", "General"),
+			room("!b:beta.example", "General"),
+			room("!c:beta.example", "News"),
+		)
+		val multi = show()
+		val list = rooms(multi)
+		val filter = multi.findViewById<EditText>(R.id.matrixShareFilter)
+		val clear = multi.findViewById<Button>(R.id.matrixShareClear)
+		fun labels() = (0 until list.count).map { list.getItemAtPosition(it) }
+
+		filter.setText("General")
+		selectServer(multi, "beta.example")
+		assertEquals(listOf("General (!b:beta.example)"), labels())
+
+		selectServer(multi, multi.getString(R.string.matrix_share_all_servers))
+		assertEquals(listOf("General (!a:alpha.example)", "General (!b:beta.example)"), labels())
+		assertTrue(clear.isEnabled)
+	}
+
+	@Test fun rotationWithMultipleServersPreservesRestoredSelection() {
+		connector.threads = listOf(
+			room("!a:alpha.example", "General"),
+			room("!b:beta.example", "General"),
+		)
+		val initial = show()
+		shadowOf(rooms(initial)).performItemClick(1)
+		val saved = saveSelection(initial)
+
+		connector.threads = listOf(
+			room("!b:beta.example", "General"),
+			room("!a:alpha.example", "General"),
+		)
+		val rotated = show(savedInstanceState = saved)
+		assertEquals(View.VISIBLE, serverFilter(rotated).visibility)
+		assertEquals(0, serverFilter(rotated).selectedItemPosition)
+		assertEquals(0, rooms(rotated).checkedItemPosition)
+		assertEquals(
+			"${rotated.getString(
+				R.string.matrix_share_confirm_message,
+				"General (!b:beta.example)",
+			)}\n\nhttps://example.org",
+			confirmMessage(rotated),
 		)
 	}
 }
