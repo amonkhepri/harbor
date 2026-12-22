@@ -73,6 +73,23 @@ class MatrixSetupActivity : BriarActivity() {
 			finish()
 			return
 		}
+		val setupModel = ViewModelProvider(
+			this,
+			object : ViewModelProvider.Factory {
+				@Suppress("UNCHECKED_CAST")
+				override fun <T : ViewModel> create(modelClass: Class<T>): T = MatrixSetupViewModel(
+					matrixAuthSession,
+					PoliteExecutor("MatrixAuth", ioExecutor, 1),
+					BuildConfig.MATRIX_CONNECTOR_ENABLED,
+				) as T
+			},
+		)[MatrixSetupViewModel::class.java]
+		bindSetupUi(setupModel)
+		model.start()
+	}
+
+	internal fun bindSetupUi(setupModel: MatrixSetupViewModel) {
+		model = setupModel
 		setContentView(R.layout.activity_matrix_setup)
 		homeserver = findViewById(R.id.matrixHomeserver)
 		signInHomeserver = findViewById(R.id.matrixSignInHomeserver)
@@ -86,7 +103,7 @@ class MatrixSetupActivity : BriarActivity() {
 		signOut = findViewById(R.id.matrixSignOut)
 		roomIdentifier = findViewById(R.id.matrixRoomIdentifier)
 		joinRoom = findViewById(R.id.matrixJoinRoom)
-		joinRoom.setOnClickListener { model.joinRoom(roomIdentifier.text.toString()) }
+		joinRoom.setOnClickListener { handleJoinRoomClick() }
 		deviceTrust = findViewById(R.id.matrixDeviceTrust)
 		recoveryUnavailable = findViewById(R.id.matrixRecoveryUnavailable)
 		verifyDevice = findViewById(R.id.matrixVerifyDevice)
@@ -99,17 +116,6 @@ class MatrixSetupActivity : BriarActivity() {
 		confirmVerification.setOnClickListener { model.confirmVerification() }
 		declineVerification.setOnClickListener { model.declineVerification() }
 		cancelVerification.setOnClickListener { model.cancelVerification() }
-		model = ViewModelProvider(
-			this,
-			object : ViewModelProvider.Factory {
-				@Suppress("UNCHECKED_CAST")
-				override fun <T : ViewModel> create(modelClass: Class<T>): T = MatrixSetupViewModel(
-					matrixAuthSession,
-					PoliteExecutor("MatrixAuth", ioExecutor, 1),
-					BuildConfig.MATRIX_CONNECTOR_ENABLED,
-				) as T
-			},
-		)[MatrixSetupViewModel::class.java]
 		model.state.observe(this, ::render)
 		submit.setOnClickListener {
 			val snapshot = model.state.value?.snapshot ?: return@setOnClickListener
@@ -127,7 +133,28 @@ class MatrixSetupActivity : BriarActivity() {
 			if (model.state.value?.busy == true) return@setOnClickListener
 			MatrixSignOutDialogFragment().show(supportFragmentManager, MatrixSignOutDialogFragment.TAG)
 		}
-		model.start()
+	}
+
+	private fun handleJoinRoomClick() {
+		val current = model.state.value ?: return
+		if (current.busy || current.snapshot?.let(::setupStep) != MatrixSetupStep.READY) return
+		val trimmed = roomIdentifier.text.toString().trim()
+		if (trimmed.startsWith("@") || !isRoomJoinDestination(trimmed)) {
+			model.joinRoom(trimmed)
+			return
+		}
+		if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return
+		if (supportFragmentManager.findFragmentByTag(MatrixJoinRoomDialogFragment.TAG) != null) {
+			return
+		}
+		MatrixJoinRoomDialogFragment.newInstance(trimmed)
+			.showNow(supportFragmentManager, MatrixJoinRoomDialogFragment.TAG)
+	}
+
+	internal fun confirmJoinRoom(destination: String) {
+		val trimmed = destination.trim()
+		if (!::model.isInitialized || !isRoomJoinDestination(trimmed)) return
+		model.joinRoom(trimmed)
 	}
 
 	internal fun confirmSignOut(confirmed: Boolean) {
@@ -136,6 +163,10 @@ class MatrixSetupActivity : BriarActivity() {
 
 	private fun render(state: MatrixSetupState) {
 		val step = state.snapshot?.let(::setupStep)
+		if (step != MatrixSetupStep.READY) {
+			(supportFragmentManager.findFragmentByTag(MatrixJoinRoomDialogFragment.TAG) as? DialogFragment)
+				?.dismissAllowingStateLoss()
+		}
 		homeserver.visibility = if (step == MatrixSetupStep.HOMESERVER) View.VISIBLE else View.GONE
 		val credentialsVisible = step == MatrixSetupStep.CREDENTIALS
 		username.visibility = if (credentialsVisible) View.VISIBLE else View.GONE
@@ -274,6 +305,44 @@ class MatrixSetupActivity : BriarActivity() {
 		super.onStop()
 	}
 }
+
+class MatrixJoinRoomDialogFragment : DialogFragment() {
+	companion object {
+		const val TAG = "MatrixJoinRoomDialogFragment"
+		private const val ARG_DESTINATION = "destination"
+
+		fun newInstance(destination: String) = MatrixJoinRoomDialogFragment().apply {
+			arguments = Bundle().apply { putString(ARG_DESTINATION, destination) }
+		}
+	}
+
+	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+		val activity = requireActivity() as MatrixSetupActivity
+		val destination = requireArguments().getString(ARG_DESTINATION).orEmpty().trim()
+		val messageRes = if (destination.startsWith("#")) {
+			R.string.matrix_join_room_confirm_alias
+		} else {
+			R.string.matrix_join_room_confirm_id
+		}
+		var handled = false
+		return AlertDialog.Builder(activity)
+			.setTitle(R.string.matrix_join_room)
+			.setMessage(activity.getString(messageRes, destination))
+			.setNegativeButton(R.string.cancel, null)
+			.setPositiveButton(R.string.matrix_join_room) { _, _ ->
+				if (!handled) {
+					handled = true
+					activity.confirmJoinRoom(destination)
+				}
+			}
+			.create()
+	}
+}
+
+private val MATRIX_ROOM_DESTINATION_REGEX = Regex("[!#][^\\s:]+:[^\\s]+")
+
+internal fun isRoomJoinDestination(identifier: String): Boolean =
+	MATRIX_ROOM_DESTINATION_REGEX.matches(identifier)
 
 class MatrixSignOutDialogFragment : DialogFragment() {
 	companion object {

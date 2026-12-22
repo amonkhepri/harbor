@@ -10,21 +10,32 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.fragment.app.FragmentController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.savedstate.SavedStateRegistryController
 import org.briarproject.briar.R
+import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.connector.ConnectorConversationActivity
+import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixAuthSession.Snapshot
 import org.briarproject.briar.api.matrix.MatrixAuthState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers.getField
 import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
@@ -216,5 +227,161 @@ class MatrixSetupActivityTest {
 			assertEquals(View.GONE, signInHomeserver.visibility)
 			assertEquals("", signInHomeserver.text.toString())
 		}
+	}
+
+	private class FakeJoinSession : MatrixAuthSession {
+		var current = Snapshot(
+			MatrixAuthState.READY,
+			RecoverableErrorDetail.NONE,
+			"https://matrix.example.org",
+			"@alice:example.org",
+		)
+		val preparedJoins = mutableListOf<String>()
+		val executedJoins = mutableListOf<String>()
+		val preparedDirectChats = mutableListOf<String>()
+		var directRoomId = "!dm:example.org"
+
+		override fun getSnapshot() = current
+		override fun start() = Unit
+		override fun submitHomeserver(homeserverUrl: String) = Unit
+		override fun submitCredentials(username: String, password: String) = Unit
+		override fun logout() {
+			current = Snapshot(MatrixAuthState.HOMESERVER_ENTRY, RecoverableErrorDetail.NONE)
+		}
+		override fun close() = Unit
+		override fun prepareJoinRoom(identifier: String): (() -> Boolean)? {
+			val trimmed = identifier.trim()
+			if (!isRoomJoinDestination(trimmed)) return null
+			preparedJoins.add(trimmed)
+			return {
+				executedJoins.add(trimmed)
+				true
+			}
+		}
+		override fun prepareDirectChat(userId: String): (() -> String?)? {
+			val trimmed = userId.trim()
+			if (!trimmed.startsWith("@") || !trimmed.contains(":")) return null
+			preparedDirectChats.add(trimmed)
+			return { directRoomId }
+		}
+	}
+
+	private fun attachReadySetupActivity(
+		session: FakeJoinSession,
+	): Pair<MatrixSetupActivity, MatrixSetupViewModel> {
+		val app = RuntimeEnvironment.getApplication()
+		Localizer.initialize(app.getSharedPreferences("test", 0))
+		val activity = Robolectric.buildActivity(MatrixSetupActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		getField<SavedStateRegistryController>(activity, "mSavedStateRegistryController")
+			.performRestore(null)
+		val fragments = getField<FragmentController>(activity, "mFragments")
+		fragments.attachHost(null)
+		fragments.dispatchCreate()
+		fragments.dispatchActivityCreated()
+		fragments.dispatchStart()
+		fragments.dispatchResume()
+		val lifecycle = activity.lifecycle as LifecycleRegistry
+		lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+		lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
+		lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+
+		val direct = Executor { it.run() }
+		val model = MatrixSetupViewModel(session, direct, enabled = true, mainExecutor = direct)
+		activity.bindSetupUi(model)
+		model.start()
+		shadowOf(Looper.getMainLooper()).idle()
+		return activity to model
+	}
+
+	private fun shownJoinDialog(activity: MatrixSetupActivity): AlertDialog? = (
+		activity.supportFragmentManager.findFragmentByTag(MatrixJoinRoomDialogFragment.TAG)
+			as? MatrixJoinRoomDialogFragment
+		)?.dialog as? AlertDialog
+
+	@Test fun roomJoinConfirmsTrimmedAliasAndRoomIdOnceWhileLeavingDirectChatUnchanged() {
+		val session = FakeJoinSession()
+		val (activity, _) = attachReadySetupActivity(session)
+		val roomInput = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+		val joinButton = activity.findViewById<Button>(R.id.matrixJoinRoom)
+		val status = activity.findViewById<TextView>(R.id.matrixStatus)
+
+		roomInput.setText("  #general:example.org  ")
+		joinButton.performClick()
+		val aliasDialog = requireNotNull(shownJoinDialog(activity))
+		assertEquals(
+			"Join room alias #general:example.org?",
+			aliasDialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		assertTrue(session.preparedJoins.isEmpty())
+		aliasDialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(shownJoinDialog(activity))
+		assertTrue(session.preparedJoins.isEmpty())
+		assertTrue(session.executedJoins.isEmpty())
+		assertEquals("  #general:example.org  ", roomInput.text.toString())
+
+		roomInput.setText("  !room123:example.org  ")
+		joinButton.performClick()
+		val roomIdDialog = requireNotNull(shownJoinDialog(activity))
+		assertEquals(
+			"Join room ID !room123:example.org?",
+			roomIdDialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		joinButton.performClick()
+		assertTrue(session.preparedJoins.isEmpty())
+		val confirmButton = roomIdDialog.getButton(AlertDialog.BUTTON_POSITIVE)
+		confirmButton.performClick()
+		confirmButton.performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(shownJoinDialog(activity))
+		assertEquals(listOf("!room123:example.org"), session.preparedJoins)
+		assertEquals(listOf("!room123:example.org"), session.executedJoins)
+		assertEquals(activity.getString(R.string.matrix_room_joined), status.text.toString())
+
+		roomInput.setText("  @bob:example.org  ")
+		joinButton.performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(shownJoinDialog(activity))
+		assertEquals(listOf("@bob:example.org"), session.preparedDirectChats)
+		assertEquals(listOf("!room123:example.org"), session.executedJoins)
+		assertEquals("", roomInput.text.toString())
+		val launched = shadowOf(activity).nextStartedActivity
+		assertNotNull(launched)
+		assertEquals(ConnectorConversationActivity::class.java.name, launched.component?.className)
+		assertEquals(
+			ConnectorSources.MATRIX_ID,
+			launched.getStringExtra(ConnectorConversationActivity.SOURCE_ID),
+		)
+		assertEquals(
+			"!dm:example.org",
+			launched.getStringExtra(ConnectorConversationActivity.THREAD_ID),
+		)
+	}
+
+	@Test fun invalidRoomInputsSkipConfirmationAndSignOutDismissesOpenJoinDialog() {
+		val session = FakeJoinSession()
+		val (activity, model) = attachReadySetupActivity(session)
+		val roomInput = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+		val joinButton = activity.findViewById<Button>(R.id.matrixJoinRoom)
+		val status = activity.findViewById<TextView>(R.id.matrixStatus)
+
+		for (invalid in listOf("", "   ", "room", "#missingserver", "!a b:example.org")) {
+			roomInput.setText(invalid)
+			joinButton.performClick()
+			shadowOf(Looper.getMainLooper()).idle()
+			assertNull(shownJoinDialog(activity))
+			assertEquals(activity.getString(R.string.matrix_join_failed), status.text.toString())
+		}
+		assertTrue(session.preparedJoins.isEmpty())
+
+		roomInput.setText("#general:example.org")
+		joinButton.performClick()
+		assertNotNull(shownJoinDialog(activity))
+		model.logout(true)
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(shownJoinDialog(activity))
+		activity.confirmJoinRoom("#general:example.org")
+		assertTrue(session.preparedJoins.isEmpty())
 	}
 }
