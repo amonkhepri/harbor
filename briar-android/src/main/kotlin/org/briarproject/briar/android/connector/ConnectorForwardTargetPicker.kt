@@ -68,6 +68,7 @@ internal object ConnectorForwardTargetPicker {
 		onTargetSelected: (ConnectorThread) -> Unit,
 		onCancel: (() -> Unit)? = null,
 		mayHaveMore: Boolean = false,
+		initialQuery: String = "",
 	): AlertDialog {
 		var handled = false
 		val snapshot = targets.toList()
@@ -106,6 +107,8 @@ internal object ConnectorForwardTargetPicker {
 			}
 			override fun afterTextChanged(s: Editable?) = Unit
 		})
+		search.setText(initialQuery)
+		search.setSelection(search.length())
 		val list = ListView(context).apply {
 			id = android.R.id.list
 			this.adapter = adapter
@@ -171,6 +174,7 @@ internal object ConnectorForwardTargetPicker {
 		onConfirm: () -> Unit,
 		onCancel: (() -> Unit)? = null,
 		messageText: String? = null,
+		onBack: (() -> Unit)? = null,
 	): AlertDialog {
 		var handled = false
 		val question = context.getString(R.string.connector_forward_confirm_message, confirmName(target))
@@ -193,6 +197,16 @@ internal object ConnectorForwardTargetPicker {
 				if (!handled) {
 					handled = true
 					onCancel?.invoke()
+				}
+			}
+			.apply {
+				if (onBack != null) {
+					setNeutralButton(R.string.connector_forward_back) { _, _ ->
+						if (!handled) {
+							handled = true
+							onBack()
+						}
+					}
 				}
 			}
 			.show()

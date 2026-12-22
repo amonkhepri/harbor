@@ -3366,15 +3366,21 @@ class ConnectorConversationActivity : BriarActivity() {
 		sender: ConnectorTextSender,
 		targets: List<ConnectorThread>,
 		mayHaveMore: Boolean = false,
+		query: String = "",
 	) {
 		activeForwardDialog?.dismiss()
 		activeForwardDialog = ConnectorForwardTargetPicker.showTargetPickerDialog(
 			this,
 			targets,
 			onTargetSelected = { target ->
-				showForwardConfirm(item, sender, target)
+				val search = activeForwardDialog?.findViewById<EditText>(android.R.id.input)
+				val chosenQuery = search?.text?.toString().orEmpty()
+				showForwardConfirm(item, sender, target) {
+					showForwardTargetPicker(item, sender, targets, mayHaveMore, chosenQuery)
+				}
 			},
 			mayHaveMore = mayHaveMore,
+			initialQuery = query,
 		)
 	}
 
@@ -3382,6 +3388,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		item: ConnectorConversationMessageItem,
 		sender: ConnectorTextSender,
 		target: ConnectorThread,
+		onBack: (() -> Unit)? = null,
 	) {
 		activeForwardDialog?.dismiss()
 		activeForwardDialog = ConnectorForwardTargetPicker.showConfirmDialog(
@@ -3391,6 +3398,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			onConfirm = {
 				sendForwardedMessage(item.text, sender, target.threadId)
 			},
+			onBack = onBack,
 		)
 	}
 

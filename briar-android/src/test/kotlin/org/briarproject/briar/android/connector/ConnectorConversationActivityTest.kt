@@ -16,6 +16,7 @@ import android.widget.CheckedTextView
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ListView
 import android.widget.TextView
 import androidx.appcompat.app.ActionBar
 import androidx.appcompat.app.AlertDialog
@@ -357,6 +358,66 @@ class ConnectorConversationActivityTest {
 		confirm.performClick()
 		ShadowLooper.idleMainLooper()
 		assertEquals(listOf(target.threadId to item.text), sent)
+	}
+
+	@Test
+	fun forwardConfirmationBackKeepsFilterAndSendsOnlyToNewChoice() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		activity.ioExecutor = Executor { it.run() }
+		val sent = mutableListOf<Pair<String, String>>()
+		val sender = object : ConnectorTextSender {
+			override fun sendText(threadId: String, text: String): Boolean {
+				sent.add(threadId to text)
+				return true
+			}
+		}
+		val targets = listOf("Team A", "Team B", "Other").map {
+			ConnectorThread(
+				ConnectorSources.MATRIX,
+				"!${it.last()}:example.org",
+				it,
+				1000,
+				"latest",
+				false,
+				ConnectorMessageType.TEXT,
+			)
+		}
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!source:example.org",
+			"$1",
+			1000L,
+			false,
+			"synthetic body",
+			ConnectorMessageType.TEXT,
+		)
+		fun choose(position: Int) {
+			val list = activity.getActiveForwardDialog()!!.findViewById<ListView>(android.R.id.list)!!
+			list.performItemClick(list.adapter.getView(position, null, null), position, 0L)
+			ShadowLooper.idleMainLooper()
+		}
+		fun click(button: Int) {
+			activity.getActiveForwardDialog()!!.getButton(button).performClick()
+			ShadowLooper.idleMainLooper()
+		}
+
+		activity.showForwardTargetPicker(item, sender, targets)
+		activity.getActiveForwardDialog()!!.findViewById<EditText>(android.R.id.input)!!
+			.setText("team")
+		choose(0)
+		click(DialogInterface.BUTTON_NEUTRAL)
+
+		val picker = activity.getActiveForwardDialog()!!
+		assertEquals(
+			"team",
+			picker.findViewById<EditText>(android.R.id.input)!!.text.toString(),
+		)
+		assertEquals(2, picker.findViewById<ListView>(android.R.id.list)!!.adapter.count)
+		assertTrue(sent.isEmpty())
+		choose(1)
+		click(DialogInterface.BUTTON_POSITIVE)
+		assertEquals(listOf("!B:example.org" to item.text), sent)
 	}
 
 	@Test
