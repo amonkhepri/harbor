@@ -2436,6 +2436,58 @@ class ConnectorConversationActivityTest {
 		assertNull(ShadowToast.getLatestToast())
 	}
 
+	@Test
+	fun discardDraftNeedsConfirmationAndLeavesOtherRoomDraft() {
+		val source = ConnectorSources.MATRIX_ID
+		val room = "!room:example.org"
+		val otherRoom = "!other:example.org"
+		ConnectorDraftStore.clearAll()
+		try {
+			ConnectorDraftStore.setDraft(source, room, "Long unsent draft")
+			ConnectorDraftStore.setDraft(source, otherRoom, "Other draft")
+			val activity = attachActivityForDownloads(FakeQuickMuteConnector(), emptyList())
+			activity.restoreDraft(null)
+			val composeText = getField<EditText>(activity, "composeText")
+			val menu = MenuBuilder(activity)
+			activity.onCreateOptionsMenu(menu)
+			val label = activity.getString(R.string.connector_discard_draft)
+			val item = (0 until menu.size()).map(menu::getItem)
+				.single { it.title == label } as MenuItemImpl
+			activity.onPrepareOptionsMenu(menu)
+			assertTrue(item.isVisible)
+
+			assertTrue(item.invoke())
+			activity.activeDiscardDraftDialog!!
+				.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+			ShadowLooper.idleMainLooper()
+			assertEquals("Long unsent draft", composeText.text.toString())
+			assertEquals("Long unsent draft", ConnectorDraftStore.getDraft(source, room))
+
+			assertTrue(item.invoke())
+			activity.activeDiscardDraftDialog!!
+				.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+			ShadowLooper.idleMainLooper()
+			assertEquals("", composeText.text.toString())
+			assertNull(ConnectorDraftStore.getDraft(source, room))
+			val clearedMenu = MenuBuilder(activity)
+			activity.onCreateOptionsMenu(clearedMenu)
+			activity.onPrepareOptionsMenu(clearedMenu)
+			val clearedItem = (0 until clearedMenu.size()).map(clearedMenu::getItem)
+				.single { it.title == label } as MenuItemImpl
+			assertFalse(clearedItem.isVisible)
+
+			val reopened = attachActivityForDownloads(FakeQuickMuteConnector(), emptyList())
+			val reopenedText = getField<EditText>(reopened, "composeText")
+			reopened.restoreDraft(null)
+			assertEquals("", reopenedText.text.toString())
+			setField(reopened, "threadId", otherRoom)
+			reopened.restoreDraft(null)
+			assertEquals("Other draft", reopenedText.text.toString())
+		} finally {
+			ConnectorDraftStore.clearAll()
+		}
+	}
+
 	private class FakeQuickMuteConnector(
 		override val source: ConnectorSource = ConnectorSources.MATRIX,
 		var enabled: Boolean = true,

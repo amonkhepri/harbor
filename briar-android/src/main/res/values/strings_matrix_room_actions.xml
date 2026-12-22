@@ -25,4 +25,8 @@
 	<string name="connector_conversation_copy_quote">Copy as quote</string>
 	<string name="connector_quote_copied_toast">Quote copied</string>
 	<string name="connector_forward_back">Back</string>
+	<string name="connector_discard_draft">Discard draft</string>
+	<string name="connector_discard_draft_title">Discard draft?</string>
+	<string name="connector_discard_draft_message">The unsent text for this room will be removed.</string>
+	<string name="connector_discard_draft_confirm">Discard</string>
 </resources>

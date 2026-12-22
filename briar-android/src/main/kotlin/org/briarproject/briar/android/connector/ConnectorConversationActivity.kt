@@ -911,6 +911,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (!sendInFlight) {
 					saveDraft()
 				}
+				updateDiscardDraftItem()
 			}
 		})
 		val typingSender = connector as? org.briarproject.briar.api.connector.ConnectorTypingSender
@@ -1073,6 +1074,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeDownloadNoticeDialog = null
 			activeDownloadedFilesDialog?.dismiss()
 			activeDownloadedFilesDialog = null
+			activeDiscardDraftDialog?.dismiss()
+			activeDiscardDraftDialog = null
 			resetRoomMuteState()
 			closeFind()
 			synchronized(unreadAnchorLock) {
@@ -1138,6 +1141,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var dayPicker: DatePickerDialog? = null
 	private var lastMentionId: String? = null
 	internal var activeDownloadedFilesDialog: AlertDialog? = null
+	private var discardDraftItem: MenuItem? = null
+	internal var activeDiscardDraftDialog: AlertDialog? = null
 
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		menuInflater.inflate(R.menu.connector_conversation_actions, menu)
@@ -1167,7 +1172,45 @@ class ConnectorConversationActivity : BriarActivity() {
 				toggleQuickRoomMute()
 				true
 			}
+		discardDraftItem = menu.add(R.string.connector_discard_draft)
+			.setOnMenuItemClickListener {
+				confirmDiscardDraft()
+				true
+			}
 		return super.onCreateOptionsMenu(menu)
+	}
+
+	private fun canDiscardDraft(): Boolean = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+		hasValidThreadId(threadId) &&
+		!sendInFlight &&
+		::composeText.isInitialized &&
+		composeText.length() > 0
+
+	private fun updateDiscardDraftItem() {
+		discardDraftItem?.isVisible = canDiscardDraft()
+	}
+
+	private fun confirmDiscardDraft() {
+		if (!canDiscardDraft() ||
+			isFinishing ||
+			isDestroyed ||
+			activeDiscardDraftDialog?.isShowing == true
+		) {
+			return
+		}
+		// Room switches dismiss this dialog, so confirming only affects the room it was opened in.
+		activeDiscardDraftDialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_discard_draft_title)
+			.setMessage(R.string.connector_discard_draft_message)
+			.setPositiveButton(R.string.connector_discard_draft_confirm) { _, _ ->
+				if (canDiscardDraft()) {
+					composeText.setText("")
+					saveDraft()
+					updateDiscardDraftItem()
+				}
+			}
+			.setNegativeButton(android.R.string.cancel, null)
+			.show()
 	}
 
 	internal fun jumpToNextMention(
@@ -1336,6 +1379,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			loadedDownloadedFiles(messageState.messages, threadId).isNotEmpty()
 		exactTimesItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID
 		exactTimesItem?.isChecked = adapter.showExactTimes
+		updateDiscardDraftItem()
 		val canQuickMute = canQuickMuteRoom()
 		if (!canQuickMute) {
 			roomMutedState = null
@@ -1986,6 +2030,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeDownloadNoticeDialog = null
 		activeDownloadedFilesDialog?.dismiss()
 		activeDownloadedFilesDialog = null
+		activeDiscardDraftDialog?.dismiss()
+		activeDiscardDraftDialog = null
 		forwardFailedSnackbar?.dismiss()
 		forwardFailedSnackbar = null
 		saveFileSnackbar?.dismiss()
@@ -3247,6 +3293,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		sendButton.setText(
 			if (enabled) R.string.connector_conversation_send else R.string.connector_message_sending,
 		)
+		updateDiscardDraftItem()
 	}
 
 	internal fun onCopyMessageClicked(
