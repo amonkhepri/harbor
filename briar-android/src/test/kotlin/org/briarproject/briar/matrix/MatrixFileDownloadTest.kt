@@ -13,41 +13,61 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import org.matrix.rustcomponents.sdk.ClientException
 import org.matrix.rustcomponents.sdk.FakeMatrixSdkState
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class MatrixFileDownloadTest {
 
 	private lateinit var tempDir: File
+	private lateinit var mediaServer: FakeMatrixMediaServer
 
 	@Before
 	fun setUp() {
 		FakeMatrixSdkState.reset()
 		tempDir =
-			File(System.getProperty("java.io.tmpdir"), "test_matrix_downloads_" + System.currentTimeMillis())
+			File(System.getProperty("java.io.tmpdir"), "test_matrix_downloads_" + UUID.randomUUID())
 		tempDir.mkdirs()
+		mediaServer = FakeMatrixMediaServer()
+		mediaServer.start()
 	}
 
 	@After
 	fun tearDown() {
+		mediaServer.close()
 		tempDir.deleteRecursively()
 		FakeMatrixSdkState.reset()
 	}
 
-	private fun loggedInClient(): ReflectiveMatrixHomeserverDiscoveryClient {
+	private fun loggedInClient(
+		homeserverUrl: String = mediaServer.baseUrl,
+	): ReflectiveMatrixHomeserverDiscoveryClient {
 		val client = ReflectiveMatrixHomeserverDiscoveryClient()
-		client.login("https://matrix.example.org", "alice", "swordfish")
+		client.login(homeserverUrl, "alice", "swordfish")
 		return client
 	}
 
 	@Test
 	fun downloadDisposableFileIntoTemporaryStorageSucceeds() {
 		val client = loggedInClient()
-		FakeMatrixSdkState.mediaContentToReturn = "valid file data".toByteArray()
+		mediaServer.setStaticBody("valid file data".toByteArray())
 
 		val attachment = ConnectorAttachmentMetadata(
 			fileName = "document.pdf",
@@ -63,12 +83,17 @@ class MatrixFileDownloadTest {
 		assertTrue(file.exists())
 		assertEquals("valid file data", file.readText())
 		assertEquals(tempDir.absolutePath, file.parentFile?.absolutePath)
+		assertEquals(0, FakeMatrixSdkState.getMediaFileCallCount)
+		val req = mediaServer.recordedRequests.single()
+		assertEquals("GET /_matrix/client/v1/media/download/example.org/abc123", req.methodAndPath)
+		assertEquals("Bearer fake-access-token", req.headers["authorization"])
+		assertEquals("identity", req.headers["accept-encoding"])
 	}
 
 	@Test
 	fun cancellationLeavesNoPartialAccessibleFile() {
 		val client = loggedInClient()
-		FakeMatrixSdkState.mediaContentToReturn = "partial content".toByteArray()
+		mediaServer.setStaticBody("partial content".toByteArray())
 
 		val attachment = ConnectorAttachmentMetadata(
 			fileName = "cancelled.pdf",
@@ -79,6 +104,7 @@ class MatrixFileDownloadTest {
 
 		val result = client.downloadFile(attachment, tempDir, isCancelled = { true })
 		assertEquals(DownloadResult.Failure(FailureCause.CANCELLED), result)
+		assertEquals(0, mediaServer.requestCount.get())
 		val target = File(tempDir, "cancelled.pdf")
 		assertFalse(target.exists())
 		val children = tempDir.listFiles() ?: emptyArray()
@@ -99,6 +125,7 @@ class MatrixFileDownloadTest {
 
 		val result = client.downloadFile(attachment, tempDir)
 		assertEquals(DownloadResult.Failure(FailureCause.LOGGED_OUT), result)
+		assertEquals(0, mediaServer.requestCount.get())
 		val target = File(tempDir, "after_logout.pdf")
 		assertFalse(target.exists())
 	}
@@ -106,9 +133,29 @@ class MatrixFileDownloadTest {
 	@Test
 	fun logoutDuringDownloadAbortsAndLeavesNoPartialAccessibleFile() {
 		val client = loggedInClient()
-		FakeMatrixSdkState.onGetMediaFile = {
-			client.logout()
+		val requestArrived = CountDownLatch(1)
+		val logoutTriggered = CountDownLatch(1)
+		mediaServer.handler = { _, out ->
+			out.write(
+				(
+					"HTTP/1.1 200 OK\r\n" +
+						"Transfer-Encoding: chunked\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			writeChunk(out, "first chunk".toByteArray())
+			requestArrived.countDown()
+			logoutTriggered.await(5, TimeUnit.SECONDS)
+			// Hold socket open briefly so client's logout disconnect unblocks read
+			Thread.sleep(500)
 		}
+
+		val logoutThread = Thread {
+			if (requestArrived.await(5, TimeUnit.SECONDS)) {
+				client.logout()
+				logoutTriggered.countDown()
+			}
+		}.apply { start() }
 
 		val attachment = ConnectorAttachmentMetadata(
 			fileName = "during_logout.pdf",
@@ -118,6 +165,7 @@ class MatrixFileDownloadTest {
 		)
 
 		val result = client.downloadFile(attachment, tempDir)
+		logoutThread.join(5_000)
 		assertEquals(DownloadResult.Failure(FailureCause.LOGGED_OUT), result)
 		val children = tempDir.listFiles() ?: emptyArray()
 		assertTrue(children.isEmpty())
@@ -127,9 +175,28 @@ class MatrixFileDownloadTest {
 	fun cancellationDuringDownloadCleansUpAndReturnsCancelled() {
 		val client = loggedInClient()
 		val cancelFlag = AtomicBoolean(false)
-		FakeMatrixSdkState.onGetMediaFile = {
-			cancelFlag.set(true)
+		val requestArrived = CountDownLatch(1)
+		val cancelSet = CountDownLatch(1)
+		mediaServer.handler = { _, out ->
+			out.write(
+				(
+					"HTTP/1.1 200 OK\r\n" +
+						"Transfer-Encoding: chunked\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			writeChunk(out, "first chunk".toByteArray())
+			requestArrived.countDown()
+			cancelSet.await(5, TimeUnit.SECONDS)
+			Thread.sleep(500)
 		}
+
+		val cancelThread = Thread {
+			if (requestArrived.await(5, TimeUnit.SECONDS)) {
+				cancelFlag.set(true)
+				cancelSet.countDown()
+			}
+		}.apply { start() }
 
 		val attachment = ConnectorAttachmentMetadata(
 			fileName = "mid_cancel.pdf",
@@ -139,16 +206,16 @@ class MatrixFileDownloadTest {
 		)
 
 		val result = client.downloadFile(attachment, tempDir, isCancelled = { cancelFlag.get() })
+		cancelThread.join(5_000)
 		assertEquals(DownloadResult.Failure(FailureCause.CANCELLED), result)
 		val children = tempDir.listFiles() ?: emptyArray()
 		assertTrue(children.isEmpty())
-		assertTrue(FakeMatrixSdkState.downloadJobCancelled)
 	}
 
 	@Test
 	fun hostilePathTraversalFileNameIsSanitizedAndContainedWithinTempDir() {
 		val client = loggedInClient()
-		FakeMatrixSdkState.mediaContentToReturn = "safe data".toByteArray()
+		mediaServer.setStaticBody("safe data".toByteArray())
 
 		val attachment = ConnectorAttachmentMetadata(
 			fileName = "../../hostile.txt",
@@ -168,7 +235,7 @@ class MatrixFileDownloadTest {
 	@Test
 	fun hostileAbsolutePathFileNameIsSanitizedAndContainedWithinTempDir() {
 		val client = loggedInClient()
-		FakeMatrixSdkState.mediaContentToReturn = "root data".toByteArray()
+		mediaServer.setStaticBody("root data".toByteArray())
 
 		val attachment = ConnectorAttachmentMetadata(
 			fileName = "/etc/passwd",
@@ -188,7 +255,7 @@ class MatrixFileDownloadTest {
 	@Test
 	fun handleTempDirIsCleanedUpLeavingPersistedFileDirectlyInDestinationDir() {
 		val client = loggedInClient()
-		FakeMatrixSdkState.mediaContentToReturn = "persisted content".toByteArray()
+		mediaServer.setStaticBody("persisted content".toByteArray())
 
 		val attachment = ConnectorAttachmentMetadata(
 			fileName = "report.pdf",
@@ -222,6 +289,7 @@ class MatrixFileDownloadTest {
 
 		val result = client.downloadFile(attachment, tempDir)
 		assertEquals(DownloadResult.Failure(FailureCause.OVERSIZE), result)
+		assertEquals(0, mediaServer.requestCount.get())
 		assertEquals(0, FakeMatrixSdkState.getMediaFileCallCount)
 		assertFalse(File(tempDir, "giant.zip").exists())
 	}
@@ -237,6 +305,7 @@ class MatrixFileDownloadTest {
 		)
 		val nullResult = client.downloadFile(nullSizeAttachment, tempDir)
 		assertEquals(DownloadResult.Failure(FailureCause.OVERSIZE), nullResult)
+		assertEquals(0, mediaServer.requestCount.get())
 		assertEquals(0, FakeMatrixSdkState.getMediaFileCallCount)
 
 		val negativeSizeAttachment = ConnectorAttachmentMetadata(
@@ -247,13 +316,14 @@ class MatrixFileDownloadTest {
 		)
 		val negResult = client.downloadFile(negativeSizeAttachment, tempDir)
 		assertEquals(DownloadResult.Failure(FailureCause.OVERSIZE), negResult)
+		assertEquals(0, mediaServer.requestCount.get())
 		assertEquals(0, FakeMatrixSdkState.getMediaFileCallCount)
 	}
 
 	@Test
 	fun logoutCleansUpDestinationDirectory() {
 		val client = loggedInClient()
-		FakeMatrixSdkState.mediaContentToReturn = "disposable".toByteArray()
+		mediaServer.setStaticBody("disposable".toByteArray())
 		val attachment = ConnectorAttachmentMetadata(
 			fileName = "disposable.bin",
 			mimeType = "application/octet-stream",
@@ -278,12 +348,12 @@ class MatrixFileDownloadTest {
 		val client1 = ReflectiveMatrixHomeserverDiscoveryClient()
 		assertEquals(
 			MatrixAuthSession.RecoverableErrorDetail.NONE,
-			client1.login("https://matrix.example.org", "alice", "swordfish", store),
+			client1.login(mediaServer.baseUrl, "alice", "swordfish", store),
 		)
 
 		val attachmentDir = File(tempDir, "attachments_" + UUID.randomUUID())
 		attachmentDir.mkdirs()
-		FakeMatrixSdkState.mediaContentToReturn = "persisted attachment data".toByteArray()
+		mediaServer.setStaticBody("persisted attachment data".toByteArray())
 		val attachment = ConnectorAttachmentMetadata(
 			fileName = "persisted.bin",
 			mimeType = "application/octet-stream",
@@ -338,29 +408,401 @@ class MatrixFileDownloadTest {
 	}
 
 	@Test
-	fun downloadedOversizeCleansUpAndLeavesNoPartialFile() {
+	fun downloadedOversizeContentLengthPrecheckAbortsBeforeReadingBody() {
 		val client = loggedInClient()
-		val oversizedBytes = ByteArray((ConnectorFileDownloader.MAX_FILE_BYTES + 1024L).toInt())
-		FakeMatrixSdkState.mediaContentToReturn = oversizedBytes
+		val declaredOversize = ConnectorFileDownloader.MAX_FILE_BYTES + 1024L
+		val serverSentBytes = AtomicLong(0L)
+		val serverAborted = AtomicBoolean(false)
+		mediaServer.handler = { _, out ->
+			out.write(
+				(
+					"HTTP/1.1 200 OK\r\n" +
+						"Content-Length: $declaredOversize\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			out.flush()
+			val chunk = ByteArray(64 * 1024) { 0x5A }
+			try {
+				while (serverSentBytes.get() < declaredOversize) {
+					val n = minOf(chunk.size.toLong(), declaredOversize - serverSentBytes.get()).toInt()
+					out.write(chunk, 0, n)
+					out.flush()
+					serverSentBytes.addAndGet(n.toLong())
+				}
+			} catch (_: Exception) {
+				serverAborted.set(true)
+			}
+		}
 
 		val attachment = ConnectorAttachmentMetadata(
 			fileName = "oversized.bin",
 			mimeType = "application/octet-stream",
-			size = 100L, // declared small but downloaded large
+			size = 100L, // event understates size
 			uri = "mxc://example.org/oversized",
 		)
 
 		val result = client.downloadFile(attachment, tempDir)
 		assertEquals(DownloadResult.Failure(FailureCause.OVERSIZE), result)
+		assertEquals(0, FakeMatrixSdkState.getMediaFileCallCount)
 		assertFalse(File(tempDir, "oversized.bin").exists())
 		val children = tempDir.listFiles() ?: emptyArray()
 		assertTrue(children.isEmpty())
 	}
 
 	@Test
+	fun understatedSizeChunkedStreamAbortsInFlightAtCapAndLeavesNoPartialFile() {
+		val client = loggedInClient()
+		val totalPlannedBytes = ConnectorFileDownloader.MAX_FILE_BYTES * 3L // 30 MiB
+		val serverBytesWritten = AtomicLong(0L)
+		val serverWriteFailed = CountDownLatch(1)
+		mediaServer.handler = { _, out ->
+			out.write(
+				(
+					"HTTP/1.1 200 OK\r\n" +
+						"Transfer-Encoding: chunked\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			out.flush()
+			val chunk = ByteArray(64 * 1024) { 0x42 }
+			try {
+				while (serverBytesWritten.get() < totalPlannedBytes) {
+					writeChunk(out, chunk)
+					serverBytesWritten.addAndGet(chunk.size.toLong())
+				}
+				out.write("0\r\n\r\n".toByteArray())
+				out.flush()
+			} catch (_: Exception) {
+				serverWriteFailed.countDown()
+			}
+		}
+
+		val attachment = ConnectorAttachmentMetadata(
+			fileName = "understated_chunked.bin",
+			mimeType = "application/octet-stream",
+			size = 100L, // event severely understates size
+			uri = "mxc://example.org/understated_chunked",
+		)
+
+		val result = client.downloadFile(attachment, tempDir)
+		assertEquals(DownloadResult.Failure(FailureCause.OVERSIZE), result)
+		assertTrue(
+			"Server should observe connection abort before sending full 30 MiB",
+			serverWriteFailed.await(5, TimeUnit.SECONDS),
+		)
+		assertTrue(
+			"Expected abort well below 30 MiB, but server wrote ${serverBytesWritten.get()} bytes",
+			serverBytesWritten.get() < totalPlannedBytes,
+		)
+		assertEquals(0, FakeMatrixSdkState.getMediaFileCallCount)
+		val children = tempDir.listFiles() ?: emptyArray()
+		assertTrue("No partial file or staging dir may remain", children.isEmpty())
+	}
+
+	@Test
+	fun exactBoundarySizeTransferSucceedsWithChunkedAndContentLength() {
+		val client = loggedInClient()
+		val exactCap = ConnectorFileDownloader.MAX_FILE_BYTES
+
+		// 1. Chunked transfer of exact MAX_FILE_BYTES
+		mediaServer.handler = { _, out ->
+			out.write(
+				(
+					"HTTP/1.1 200 OK\r\n" +
+						"Transfer-Encoding: chunked\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			val chunk = ByteArray(64 * 1024) { 0x33 }
+			var sent = 0L
+			while (sent < exactCap) {
+				val toSend = minOf(chunk.size.toLong(), exactCap - sent).toInt()
+				writeChunk(out, chunk, toSend)
+				sent += toSend
+			}
+			out.write("0\r\n\r\n".toByteArray())
+			out.flush()
+		}
+		val chunkedAttachment = ConnectorAttachmentMetadata(
+			fileName = "boundary_chunked.bin",
+			mimeType = "application/octet-stream",
+			size = exactCap,
+			uri = "mxc://example.org/boundary_chunked",
+		)
+		val chunkedResult = client.downloadFile(chunkedAttachment, tempDir)
+		assertTrue(chunkedResult is DownloadResult.Success)
+		val chunkedFile = (chunkedResult as DownloadResult.Success).file
+		assertTrue(chunkedFile.exists())
+		assertEquals(exactCap, chunkedFile.length())
+		chunkedFile.delete()
+
+		// 2. Content-Length transfer of exact MAX_FILE_BYTES
+		mediaServer.handler = { _, out ->
+			out.write(
+				(
+					"HTTP/1.1 200 OK\r\n" +
+						"Content-Length: $exactCap\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			val chunk = ByteArray(64 * 1024) { 0x44 }
+			var sent = 0L
+			while (sent < exactCap) {
+				val toSend = minOf(chunk.size.toLong(), exactCap - sent).toInt()
+				out.write(chunk, 0, toSend)
+				sent += toSend
+			}
+			out.flush()
+		}
+		val clAttachment = ConnectorAttachmentMetadata(
+			fileName = "boundary_cl.bin",
+			mimeType = "application/octet-stream",
+			size = exactCap,
+			uri = "mxc://example.org/boundary_cl",
+		)
+		val clResult = client.downloadFile(clAttachment, tempDir)
+		assertTrue(clResult is DownloadResult.Success)
+		val clFile = (clResult as DownloadResult.Success).file
+		assertTrue(clFile.exists())
+		assertEquals(exactCap, clFile.length())
+	}
+
+	@Test
+	fun nonMxcAndPathInjectionSourcesAreRejectedWithoutNetworkCall() {
+		val client = loggedInClient()
+		val badSources = listOf(
+			ConnectorAttachmentMetadata(
+				fileName = "a.bin",
+				size = 10L,
+				uri = "${mediaServer.baseUrl}/arbitrary/secret",
+			),
+			ConnectorAttachmentMetadata(
+				fileName = "b.bin",
+				size = 10L,
+				uri = "https://evil.example/payload",
+			),
+			ConnectorAttachmentMetadata(
+				fileName = "c.bin",
+				size = 10L,
+				uri = "mxc://example.org/valid",
+				mediaSourceJson = "{\"url\":\"${mediaServer.baseUrl}/override\"}",
+			),
+			ConnectorAttachmentMetadata(
+				fileName = "d.bin",
+				size = 10L,
+				uri = "mxc://example.org/../../admin",
+			),
+			ConnectorAttachmentMetadata(
+				fileName = "e.bin",
+				size = 10L,
+				uri = "mxc://example.org/id?query=1",
+			),
+		)
+
+		for (attachment in badSources) {
+			val result = client.downloadFile(attachment, tempDir)
+			assertEquals(
+				"Expected NOT_FOUND for ${attachment.uri} / ${attachment.mediaSourceJson}",
+				DownloadResult.Failure(FailureCause.NOT_FOUND),
+				result,
+			)
+		}
+		assertEquals(0, mediaServer.requestCount.get())
+		assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+	}
+
+	@Test
+	fun redirectIsRefusedAndDoesNotFollowOrLeakToken() {
+		val redirectTarget = FakeMatrixMediaServer().also {
+			it.start()
+			it.setStaticBody("secret".toByteArray())
+		}
+		try {
+			val client = loggedInClient()
+			mediaServer.handler = { _, out ->
+				out.write(
+					(
+						"HTTP/1.1 302 Found\r\n" +
+							"Location: ${redirectTarget.baseUrl}/stolen\r\n" +
+							"Content-Length: 0\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				out.flush()
+			}
+			val attachment = ConnectorAttachmentMetadata(
+				fileName = "redir.pdf",
+				size = 10L,
+				uri = "mxc://example.org/redir",
+			)
+
+			val result = client.downloadFile(attachment, tempDir)
+			assertEquals(DownloadResult.Failure(FailureCause.NETWORK_ERROR), result)
+			assertEquals(0, redirectTarget.requestCount.get())
+			assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+		} finally {
+			redirectTarget.close()
+		}
+	}
+
+	@Test
+	fun legacyMediaEndpointFallbackUsedOn404FromAuthenticatedEndpoint() {
+		val client = loggedInClient()
+		mediaServer.handler = { req, out ->
+			if (req.methodAndPath.contains("/_matrix/client/v1/media/download/")) {
+				out.write(
+					(
+						"HTTP/1.1 404 Not Found\r\n" +
+							"Content-Length: 0\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				out.flush()
+			} else {
+				val body = "legacy payload".toByteArray()
+				out.write(
+					(
+						"HTTP/1.1 200 OK\r\n" +
+							"Content-Length: ${body.size}\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				out.write(body)
+				out.flush()
+			}
+		}
+
+		val attachment = ConnectorAttachmentMetadata(
+			fileName = "legacy.txt",
+			size = 14L,
+			uri = "mxc://example.org/leg1",
+		)
+		val result = client.downloadFile(attachment, tempDir)
+		assertTrue(result is DownloadResult.Success)
+		assertEquals("legacy payload", (result as DownloadResult.Success).file.readText())
+		assertEquals(2, mediaServer.recordedRequests.size)
+		assertEquals(
+			"GET /_matrix/client/v1/media/download/example.org/leg1",
+			mediaServer.recordedRequests[0].methodAndPath,
+		)
+		assertEquals(
+			"GET /_matrix/media/v3/download/example.org/leg1",
+			mediaServer.recordedRequests[1].methodAndPath,
+		)
+	}
+
+	@Test
+	fun truncatedStreamFailsClosedWithoutLeavingPartialFile() {
+		val client = loggedInClient()
+		mediaServer.handler = { _, out ->
+			out.write(
+				(
+					"HTTP/1.1 200 OK\r\n" +
+						"Content-Length: 1000\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			out.write(ByteArray(200) { 0x11 })
+			out.flush()
+		}
+		val attachment = ConnectorAttachmentMetadata(
+			fileName = "truncated.bin",
+			size = 1000L,
+			uri = "mxc://example.org/trunc",
+		)
+
+		val result = client.downloadFile(attachment, tempDir)
+		assertEquals(DownloadResult.Failure(FailureCause.NETWORK_ERROR), result)
+		assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+	}
+
+	@Test
+	fun encryptedMatrixAttachmentDecryptsInFlightAndRejectsTamperedCiphertext() {
+		val client = loggedInClient()
+		val plaintext = "secret encrypted attachment content".toByteArray()
+		val key = ByteArray(32) { (it + 1).toByte() }
+		val iv = ByteArray(16) { if (it < 8) (it + 10).toByte() else 0 }
+		val cipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+			init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+		}
+		val ciphertext = cipher.doFinal(plaintext)
+		val sha256 = MessageDigest.getInstance("SHA-256").digest(ciphertext)
+
+		val keyB64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(key)
+		val ivB64 = Base64.getEncoder().withoutPadding().encodeToString(iv)
+		val shaB64 = Base64.getEncoder().withoutPadding().encodeToString(sha256)
+		val encryptedJson =
+			"""{"url":"mxc://example.org/enc1","file":{"url":"mxc://example.org/enc1",""" +
+				""""key":{"kty":"oct","key_ops":["encrypt","decrypt"],"alg":"A256CTR",""" +
+				""""k":"$keyB64Url","ext":true},"iv":"$ivB64",""" +
+				""""hashes":{"sha256":"$shaB64"},"v":"v2"}}"""
+
+		mediaServer.setStaticBody(ciphertext)
+		val attachment = ConnectorAttachmentMetadata(
+			fileName = "secret.txt",
+			mimeType = "text/plain",
+			size = plaintext.size.toLong(),
+			uri = "mxc://example.org/enc1",
+			mediaSourceJson = encryptedJson,
+		)
+
+		val okResult = client.downloadFile(attachment, tempDir)
+		assertTrue(okResult is DownloadResult.Success)
+		val file = (okResult as DownloadResult.Success).file
+		assertEquals("secret encrypted attachment content", file.readText())
+		file.delete()
+
+		// Tampered ciphertext must fail hash verification and leave no partial file
+		val tampered = ciphertext.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+		mediaServer.setStaticBody(tampered)
+		val badResult = client.downloadFile(attachment, tempDir)
+		assertEquals(DownloadResult.Failure(FailureCause.NETWORK_ERROR), badResult)
+		assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+	}
+
+	@Test
+	fun expiredToken401SignalsSessionExpiredAndLeavesNoPartialFile() {
+		val client = loggedInClient()
+		val expiredNotified = AtomicBoolean(false)
+		client.setOnSessionExpiredListener { expiredNotified.set(true) }
+		mediaServer.handler = { _, out ->
+			val body = """{"errcode":"M_UNKNOWN_TOKEN","error":"Invalid access token"}""".toByteArray()
+			out.write(
+				(
+					"HTTP/1.1 401 Unauthorized\r\n" +
+						"Content-Length: ${body.size}\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			out.write(body)
+			out.flush()
+		}
+		val attachment = ConnectorAttachmentMetadata(
+			fileName = "expired.pdf",
+			size = 100L,
+			uri = "mxc://example.org/expired",
+		)
+
+		val result = client.downloadFile(attachment, tempDir)
+		assertEquals(DownloadResult.Failure(FailureCause.LOGGED_OUT), result)
+		assertTrue(expiredNotified.get())
+		assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+	}
+
+	@Test
 	fun networkFailureCleansUpAndLeavesNoPartialFile() {
 		val client = loggedInClient()
-		FakeMatrixSdkState.getMediaFileException = ClientException.Generic("network failed", "timeout")
+		mediaServer.handler = { _, out ->
+			out.write(
+				(
+					"HTTP/1.1 500 Internal Server Error\r\n" +
+						"Content-Length: 0\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			out.flush()
+		}
 
 		val attachment = ConnectorAttachmentMetadata(
 			fileName = "network_fail.pdf",
@@ -372,6 +814,7 @@ class MatrixFileDownloadTest {
 		val result = client.downloadFile(attachment, tempDir)
 		assertEquals(DownloadResult.Failure(FailureCause.NETWORK_ERROR), result)
 		assertFalse(File(tempDir, "network_fail.pdf").exists())
+		assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
 	}
 
 	@Test
@@ -399,9 +842,9 @@ class MatrixFileDownloadTest {
 		assertEquals(DownloadResult.Failure(FailureCause.LOGGED_OUT), unauthResult)
 
 		// Authorize and login -> success
-		discoveryClient.login("https://matrix.example.org", "alice", "swordfish")
+		discoveryClient.login(mediaServer.baseUrl, "alice", "swordfish")
 		authSession.state = MatrixAuthState.READY
-		FakeMatrixSdkState.mediaContentToReturn = "authed file".toByteArray()
+		mediaServer.setStaticBody("authed file".toByteArray())
 
 		val authResult = connector.downloadFile("!room", "\$msg", attachment, tempDir)
 		assertTrue(authResult is DownloadResult.Success)
@@ -417,7 +860,7 @@ class MatrixFileDownloadTest {
 		val fiveMib = 5 * 1024 * 1024
 
 		// File 1: 6 MiB (valid, under 10 MiB limit)
-		FakeMatrixSdkState.mediaContentToReturn = ByteArray(sixMib) { 1 }
+		mediaServer.setStaticBody(ByteArray(sixMib) { 1 })
 		val attachment1 = ConnectorAttachmentMetadata(
 			fileName = "first_6mb.bin",
 			mimeType = "application/octet-stream",
@@ -431,7 +874,7 @@ class MatrixFileDownloadTest {
 		assertEquals(sixMib.toLong(), file1.length())
 
 		// File 2: 5 MiB (valid, under 10 MiB limit; previously would fail because 6MB + 5MB > 10MB)
-		FakeMatrixSdkState.mediaContentToReturn = ByteArray(fiveMib) { 2 }
+		mediaServer.setStaticBody(ByteArray(fiveMib) { 2 })
 		val attachment2 = ConnectorAttachmentMetadata(
 			fileName = "second_5mb.bin",
 			mimeType = "application/octet-stream",
@@ -452,7 +895,7 @@ class MatrixFileDownloadTest {
 	@Test
 	fun cancelledDownloadCleansUpOnlyItsOwnStagingDirWithoutAffectingOtherFiles() {
 		val client = loggedInClient()
-		FakeMatrixSdkState.mediaContentToReturn = "file1 data".toByteArray()
+		mediaServer.setStaticBody("file1 data".toByteArray())
 
 		// First file downloads successfully
 		val attachment1 = ConnectorAttachmentMetadata(
@@ -479,6 +922,117 @@ class MatrixFileDownloadTest {
 		// File 1 is still present and intact
 		assertTrue(file1.exists())
 		assertEquals("file1 data", file1.readText())
+	}
+
+	private fun writeChunk(out: OutputStream, bytes: ByteArray, length: Int = bytes.size) {
+		out.write("${Integer.toHexString(length)}\r\n".toByteArray())
+		out.write(bytes, 0, length)
+		out.write("\r\n".toByteArray())
+		out.flush()
+	}
+
+	private data class RecordedRequest(val methodAndPath: String, val headers: Map<String, String>)
+
+	private class FakeMatrixMediaServer : AutoCloseable {
+		private val serverSocket = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
+		private val running = AtomicBoolean(true)
+		private var acceptThread: Thread? = null
+		val requestCount = AtomicInteger(0)
+		val recordedRequests = CopyOnWriteArrayList<RecordedRequest>()
+
+		@Volatile
+		var handler: (RecordedRequest, OutputStream) -> Unit = { _, out ->
+			out.write(
+				"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(),
+			)
+			out.flush()
+		}
+
+		val baseUrl: String get() = "http://127.0.0.1:${serverSocket.localPort}"
+
+		fun setStaticBody(body: ByteArray) {
+			handler = { _, out ->
+				out.write(
+					(
+						"HTTP/1.1 200 OK\r\n" +
+							"Content-Length: ${body.size}\r\n" +
+							"Connection: close\r\n\r\n"
+						).toByteArray(),
+				)
+				out.write(body)
+				out.flush()
+			}
+		}
+
+		fun start() {
+			acceptThread = Thread({
+				while (running.get()) {
+					val socket = try {
+						serverSocket.accept()
+					} catch (_: Exception) {
+						break
+					}
+					Thread({ handleClient(socket) }, "fake-matrix-media-conn").apply {
+						isDaemon = true
+						start()
+					}
+				}
+			}, "fake-matrix-media-accept").apply {
+				isDaemon = true
+				start()
+			}
+		}
+
+		private fun handleClient(socket: Socket) {
+			socket.use { s ->
+				s.soTimeout = 5_000
+				val input = BufferedInputStream(s.getInputStream())
+				val requestLine = readLine(input) ?: return
+				val parts = requestLine.split(' ')
+				val methodAndPath = if (parts.size >= 2) "${parts[0]} ${parts[1]}" else requestLine
+				val headers = LinkedHashMap<String, String>()
+				while (true) {
+					val line = readLine(input) ?: break
+					if (line.isEmpty()) break
+					val colon = line.indexOf(':')
+					if (colon > 0) {
+						headers[line.substring(0, colon).trim().lowercase()] =
+							line.substring(colon + 1).trim()
+					}
+				}
+				val req = RecordedRequest(methodAndPath, headers)
+				requestCount.incrementAndGet()
+				recordedRequests.add(req)
+				try {
+					handler(req, s.getOutputStream())
+				} catch (_: Exception) {
+				}
+			}
+		}
+
+		private fun readLine(input: BufferedInputStream): String? {
+			val buf = ByteArrayOutputStream()
+			var prev = -1
+			while (true) {
+				val b = input.read()
+				if (b == -1) {
+					return if (buf.size() == 0) null else buf.toString("ISO-8859-1")
+				}
+				if (b == '\n'.code) {
+					val bytes = buf.toByteArray()
+					val len = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
+					return String(bytes, 0, len, Charsets.ISO_8859_1)
+				}
+				buf.write(b)
+				prev = b
+			}
+		}
+
+		override fun close() {
+			running.set(false)
+			runCatching { serverSocket.close() }
+			acceptThread?.join(1_000)
+		}
 	}
 
 	private class FakeMatrixAuthSession(var state: MatrixAuthState) : MatrixAuthSession {
