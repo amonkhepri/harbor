@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import com.github.chrisbanes.photoview.PhotoView
 import org.briarproject.briar.R
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -101,8 +102,12 @@ class ConnectorImageViewerActivityTest {
 		viewer.load(file) { it.run() }
 		assertSame(ImageState.Failed, viewer.image.value)
 		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
-		toolbar.menu.addImageDetails(toolbar.context, viewer.image.value as? ImageState.Loaded)
+		val loaded = viewer.image.value as? ImageState.Loaded
+		toolbar.menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
+		toolbar.menu.addImageDetails(toolbar.context, loaded)
 		assertEquals(0, toolbar.menu.size())
+		viewer.rotateQuarterTurn()
+		assertSame(ImageState.Failed, viewer.image.value)
 	}
 
 	@Test
@@ -307,5 +312,45 @@ class ConnectorImageViewerActivityTest {
 			ExifInterface.ORIENTATION_NORMAL,
 			ConnectorImageViewerActivity.readOrientation(File(dir, "gone.jpg")),
 		)
+	}
+
+	@Test
+	fun manualQuarterTurnsResetOnReopenAndPreserveBytes() {
+		val file = File(cacheDir, "matrix_attachments/rotate/sideways.jpg").apply {
+			parentFile!!.mkdirs()
+			outputStream().use { assertTrue(bitmap().compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+		}
+		ExifInterface(file.path).apply {
+			setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+			saveAttributes()
+		}
+		val originalBytes = file.readBytes()
+		val layout = viewerLayout()
+		val toolbar = layout.findViewById<Toolbar>(R.id.toolbar)
+		val photo = layout.findViewById<PhotoView>(R.id.connectorImageView).apply {
+			layout(0, 0, 800, 800)
+		}
+		fun assertOrientation(state: ImageState.Loaded, turns: Int) {
+			val sideways = turns % 2 == 1
+			assertEquals(turns, state.quarterTurns)
+			assertEquals(if (sideways) 4 else 2, state.bitmap.width)
+			assertEquals(if (sideways) 2 else 4, state.bitmap.height)
+			photo.showImage(state.bitmap)
+			assertEquals(if (sideways) 800f else 400f, photo.displayRect.width(), 0.1f)
+			assertEquals(if (sideways) 400f else 800f, photo.displayRect.height(), 0.1f)
+		}
+		val viewer = ConnectorImageViewerState().apply { load(file) { it.run() } }
+		val initial = viewer.image.value as ImageState.Loaded
+		assertOrientation(initial, 0)
+		toolbar.menu.addImageRotate(initial) { viewer.rotateQuarterTurn() }
+		val rotateId = toolbar.menu.getItem(0).itemId
+		for (step in 1..5) {
+			assertTrue(toolbar.menu.performIdentifierAction(rotateId, 0))
+			assertOrientation(viewer.image.value as ImageState.Loaded, step % 4)
+		}
+		val fresh = ConnectorImageViewerState().apply { load(file) { it.run() } }
+			.image.value as ImageState.Loaded
+		assertOrientation(fresh, 0)
+		assertArrayEquals(originalBytes, file.readBytes())
 	}
 }

@@ -79,7 +79,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		}
 
 		/** Rotates/flips the bitmap to upright for the EXIF orientation; unknown values are unchanged. */
-		internal fun orient(bitmap: Bitmap, orientation: Int): Bitmap {
+		internal fun orient(bitmap: Bitmap, orientation: Int, recycle: Boolean = true): Bitmap {
 			val matrix = Matrix()
 			when (orientation) {
 				ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
@@ -106,7 +106,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 				matrix,
 				true,
 			)
-			if (result !== bitmap) bitmap.recycle()
+			if (recycle && result !== bitmap) bitmap.recycle()
 			return result
 		}
 
@@ -147,11 +147,17 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		component.inject(this)
 	}
 
+	private val viewer by lazy {
+		ViewModelProvider(this)[ConnectorImageViewerState::class.java]
+	}
 	private var loaded: ImageState.Loaded? = null
 
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		super.onCreateOptionsMenu(menu)
-		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) menu.addImageDetails(this, loaded)
+		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
+			menu.addImageDetails(this, loaded)
+		}
 		return true
 	}
 
@@ -163,7 +169,6 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		val photoView: PhotoView = findViewById(R.id.connectorImageView)
 		val progress: ProgressBar = findViewById(R.id.connectorImageProgress)
 		val error: TextView = findViewById(R.id.connectorImageError)
-		val viewer = ViewModelProvider(this)[ConnectorImageViewerState::class.java]
 		viewer.image.observe(this) { image ->
 			progress.visibility = if (image is ImageState.Loading) View.VISIBLE else View.GONE
 			error.visibility = if (image is ImageState.Failed) View.VISIBLE else View.GONE
@@ -191,6 +196,14 @@ internal fun PhotoView.showImage(bitmap: Bitmap?) {
 	setImageBitmap(bitmap)
 }
 
+internal fun Menu.addImageRotate(image: ImageState.Loaded?, onRotate: () -> Unit) {
+	if (image == null) return
+	add(R.string.matrix_image_rotate).setOnMenuItemClickListener {
+		onRotate()
+		true
+	}
+}
+
 internal fun Menu.addImageDetails(context: Context, image: ImageState.Loaded?) {
 	if (image == null) return
 	add(R.string.matrix_image_details).setOnMenuItemClickListener {
@@ -210,8 +223,13 @@ internal fun Menu.addImageDetails(context: Context, image: ImageState.Loaded?) {
 internal sealed class ImageState {
 	object Loading : ImageState()
 	object Failed : ImageState()
-	class Loaded(val bitmap: Bitmap, val width: Int, val height: Int, val mimeType: String?) :
-		ImageState()
+	data class Loaded(
+		val bitmap: Bitmap,
+		val width: Int,
+		val height: Int,
+		val mimeType: String?,
+		val quarterTurns: Int = 0,
+	) : ImageState()
 }
 
 /** Retains the decoded image across rotation so it is decoded at most once per viewer. */
@@ -243,6 +261,18 @@ internal class ConnectorImageViewerState(
 		} catch (e: RuntimeException) {
 			image.value = ImageState.Failed
 		}
+	}
+
+	fun rotateQuarterTurn() {
+		val current = image.value as? ImageState.Loaded ?: return
+		val rotated = runCatching {
+			ConnectorImageViewerActivity.orient(
+				current.bitmap,
+				ExifInterface.ORIENTATION_ROTATE_90,
+				false,
+			)
+		}.getOrNull() ?: return
+		image.value = current.copy(bitmap = rotated, quarterTurns = (current.quarterTurns + 1) % 4)
 	}
 
 	override fun onCleared() {

@@ -2,5 +2,6 @@
 <resources>
 	<string name="matrix_image_details">Image details</string>
 	<string name="matrix_image_info">%1$d × %2$d px\n%3$s</string>
+	<string name="matrix_image_rotate">Rotate 90°</string>
 	<string name="matrix_image_unknown_format">Unknown format</string>
 </resources>
