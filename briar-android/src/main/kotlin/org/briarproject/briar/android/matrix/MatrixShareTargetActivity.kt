@@ -45,11 +45,15 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private lateinit var status: TextView
 	private lateinit var rooms: ListView
 	private lateinit var retry: Button
+	private lateinit var roomCount: TextView
+	private lateinit var roomLimitNote: TextView
 	private var activeConfirmDialog: AlertDialog? = null
 	private var selectedRoomId: String? = null
 	private var filterWatcher: TextWatcher? = null
 	private var loading = false
 	private var loadGeneration = 0
+
+	private data class LoadedRooms(val threads: List<ConnectorThread>, val reachedLimit: Boolean)
 
 	internal fun getActiveConfirmDialog(): AlertDialog? = activeConfirmDialog
 
@@ -94,6 +98,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 		status = findViewById(R.id.matrixShareStatus)
 		rooms = findViewById(R.id.matrixShareRooms)
 		retry = findViewById(R.id.matrixShareRetry)
+		roomCount = findViewById(R.id.matrixShareRoomCount)
+		roomLimitNote = findViewById(R.id.matrixShareRoomLimitNote)
 		retry.setOnClickListener { loadRooms(text) }
 		loadRooms(text)
 	}
@@ -105,6 +111,10 @@ class MatrixShareTargetActivity : BriarActivity() {
 		status.setText(R.string.matrix_share_loading)
 		retry.visibility = View.GONE
 		retry.isEnabled = false
+		roomCount.visibility = View.GONE
+		roomCount.text = ""
+		roomLimitNote.visibility = View.GONE
+		roomLimitNote.text = ""
 		try {
 			ioExecutor.execute {
 				// Null means signed out or unavailable; an exception means the rooms could not be read.
@@ -113,7 +123,12 @@ class MatrixShareTargetActivity : BriarActivity() {
 						.firstOrNull { it.source.id == ConnectorSources.MATRIX_ID }
 						?.takeIf { it.isEnabled() && it.isAuthorized() }
 						?.getRecentThreads(ROOM_LIMIT)
-						?.filterNot { it.isInvited }
+						?.let { rawThreads ->
+							LoadedRooms(
+								threads = rawThreads.filterNot { it.isInvited },
+								reachedLimit = rawThreads.size >= ROOM_LIMIT,
+							)
+						}
 				}
 				runOnUiThread {
 					if (!isFinishing && !isDestroyed && generation == loadGeneration) {
@@ -128,17 +143,17 @@ class MatrixShareTargetActivity : BriarActivity() {
 		}
 	}
 
-	private fun showRooms(result: Result<List<ConnectorThread>?>, text: String) {
+	private fun showRooms(result: Result<LoadedRooms?>, text: String) {
 		activeConfirmDialog?.dismiss()
 		activeConfirmDialog = null
 		retry.visibility = if (result.isFailure) View.VISIBLE else View.GONE
 		retry.isEnabled = result.isFailure
-		val loadedThreads = result.getOrNull()
-		val threads = loadedThreads.orEmpty()
+		val loadedRooms = result.getOrNull()
+		val threads = loadedRooms?.threads.orEmpty()
 		status.setText(
 			when {
 				result.isFailure -> R.string.matrix_share_failed
-				loadedThreads == null -> R.string.matrix_share_signed_out
+				loadedRooms == null -> R.string.matrix_share_signed_out
 				threads.isEmpty() -> R.string.matrix_share_no_rooms
 				else -> R.string.matrix_share_choose_room
 			},
@@ -161,11 +176,22 @@ class MatrixShareTargetActivity : BriarActivity() {
 			serverFilter.visibility = View.GONE
 			serverFilter.onItemSelectedListener = null
 			serverFilter.adapter = null
+			roomCount.visibility = View.GONE
+			roomCount.text = ""
+			roomLimitNote.visibility = View.GONE
+			roomLimitNote.text = ""
 			if (!result.isFailure) selectedRoomId = null
 			return
 		}
 
 		filterBar.visibility = View.VISIBLE
+		if (loadedRooms?.reachedLimit == true) {
+			roomLimitNote.text = getString(R.string.matrix_share_room_limit_note, ROOM_LIMIT)
+			roomLimitNote.visibility = View.VISIBLE
+		} else {
+			roomLimitNote.visibility = View.GONE
+			roomLimitNote.text = ""
+		}
 		val filter = findViewById<EditText>(R.id.matrixShareFilter)
 		val clear = findViewById<Button>(R.id.matrixShareClear)
 		val threadDomains = threads.map { roomServerDomain(it.threadId) }
@@ -192,6 +218,13 @@ class MatrixShareTargetActivity : BriarActivity() {
 					R.string.matrix_share_choose_room
 				},
 			)
+			roomCount.text = resources.getQuantityString(
+				R.plurals.matrix_share_room_count,
+				threads.size,
+				matches.size,
+				threads.size,
+			)
+			roomCount.visibility = View.VISIBLE
 			rooms.clearChoices()
 			adapter.setNotifyOnChange(false)
 			adapter.clear()
@@ -339,7 +372,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	internal companion object {
 		internal const val STATE_SELECTED_ROOM_ID = "matrixShareSelectedRoomId"
-		private const val ROOM_LIMIT = 100
+		internal const val ROOM_LIMIT = 100
 		private const val PREVIEW_LIMIT = 160
 		private val SERVER_NAME_PATTERN =
 			Regex("(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?")

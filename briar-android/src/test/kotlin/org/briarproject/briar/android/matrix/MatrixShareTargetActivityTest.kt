@@ -128,6 +128,12 @@ class MatrixShareTargetActivityTest {
 	private fun serverFilterLabel(activity: MatrixShareTargetActivity) =
 		activity.findViewById<TextView>(R.id.matrixShareServerFilterLabel)
 
+	private fun roomCount(activity: MatrixShareTargetActivity) =
+		activity.findViewById<TextView>(R.id.matrixShareRoomCount)
+
+	private fun roomLimitNote(activity: MatrixShareTargetActivity) =
+		activity.findViewById<TextView>(R.id.matrixShareRoomLimitNote)
+
 	private fun selectServer(activity: MatrixShareTargetActivity, server: String) {
 		val spinner = serverFilter(activity)
 		val options = (0 until spinner.adapter.count).map { spinner.adapter.getItem(it).toString() }
@@ -230,6 +236,8 @@ class MatrixShareTargetActivityTest {
 		assertEquals(application.getString(R.string.matrix_share_signed_out), status(activity))
 		assertEquals(0, rooms(activity).adapter.count)
 		assertEquals(View.GONE, retry(activity).visibility)
+		assertEquals(View.GONE, roomCount(activity).visibility)
+		assertEquals(View.GONE, roomLimitNote(activity).visibility)
 	}
 
 	@Test fun emptyRoomListHidesRetry() {
@@ -238,6 +246,8 @@ class MatrixShareTargetActivityTest {
 		assertEquals(View.GONE, retry(activity).visibility)
 		assertEquals(View.GONE, serverFilterLabel(activity).visibility)
 		assertEquals(View.GONE, serverFilter(activity).visibility)
+		assertEquals(View.GONE, roomCount(activity).visibility)
+		assertEquals(View.GONE, roomLimitNote(activity).visibility)
 	}
 
 	@Test fun retryRecoversRoomsAndPreservesSharedDraftWithoutOverlappingLoads() {
@@ -245,10 +255,14 @@ class MatrixShareTargetActivityTest {
 		connector.failing = true
 		val activity = show(executor = Executor { tasks.add(it) })
 		assertEquals(application.getString(R.string.matrix_share_loading), status(activity))
+		assertEquals(View.GONE, roomCount(activity).visibility)
+		assertEquals(View.GONE, roomLimitNote(activity).visibility)
 		tasks.removeAt(0).run()
 		shadowOf(activity.mainLooper).idle()
 		assertEquals(application.getString(R.string.matrix_share_failed), status(activity))
 		assertEquals(View.VISIBLE, retry(activity).visibility)
+		assertEquals(View.GONE, roomCount(activity).visibility)
+		assertEquals(View.GONE, roomLimitNote(activity).visibility)
 
 		connector.failing = false
 		connector.threads = listOf(room("!recovered:example.org", "Recovered"))
@@ -256,12 +270,20 @@ class MatrixShareTargetActivityTest {
 		assertEquals(application.getString(R.string.matrix_share_loading), status(activity))
 		assertEquals(View.GONE, retry(activity).visibility)
 		assertFalse(retry(activity).isEnabled)
+		assertEquals(View.GONE, roomCount(activity).visibility)
+		assertEquals(View.GONE, roomLimitNote(activity).visibility)
 		retry(activity).performClick()
 		assertEquals(1, tasks.size)
 		tasks.removeAt(0).run()
 		shadowOf(activity.mainLooper).idle()
 		assertEquals(application.getString(R.string.matrix_share_choose_room), status(activity))
 		assertEquals(View.GONE, retry(activity).visibility)
+		assertEquals(View.VISIBLE, roomCount(activity).visibility)
+		assertEquals(
+			activity.resources.getQuantityString(R.plurals.matrix_share_room_count, 1, 1, 1),
+			roomCount(activity).text.toString(),
+		)
+		assertEquals(View.GONE, roomLimitNote(activity).visibility)
 		assertEquals("Recovered", rooms(activity).adapter.getItem(0))
 		shadowOf(rooms(activity)).performItemClick(0)
 		confirmSelectedRoom(activity)
@@ -876,5 +898,123 @@ class MatrixShareTargetActivityTest {
 			)}\n\nhttps://example.org",
 			confirmMessage(rotated),
 		)
+	}
+
+	@Test fun roomCountUpdatesLiveAcrossTextAndServerFiltersAndClear() {
+		connector.threads = listOf(
+			room("!a:alpha.example", "General"),
+			room("!b:beta.example", "General"),
+			room("!c:beta.example", "News"),
+		)
+		val activity = show()
+		val filter = activity.findViewById<EditText>(R.id.matrixShareFilter)
+		val clear = activity.findViewById<Button>(R.id.matrixShareClear)
+		val count = roomCount(activity)
+		val limitNote = roomLimitNote(activity)
+		fun expectedCount(visible: Int) =
+			activity.resources.getQuantityString(R.plurals.matrix_share_room_count, 3, visible, 3)
+
+		assertEquals(View.VISIBLE, count.visibility)
+		assertEquals(expectedCount(3), count.text.toString())
+		assertEquals(View.GONE, limitNote.visibility)
+		assertEquals(1, connector.threadLoads)
+
+		selectServer(activity, "alpha.example")
+		assertEquals(expectedCount(1), count.text.toString())
+		assertEquals(View.GONE, limitNote.visibility)
+
+		filter.setText("missing")
+		assertEquals(expectedCount(0), count.text.toString())
+		assertEquals(activity.getString(R.string.matrix_share_no_matches), status(activity))
+		assertEquals(View.GONE, limitNote.visibility)
+
+		clear.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(expectedCount(3), count.text.toString())
+		assertEquals(activity.getString(R.string.matrix_share_choose_room), status(activity))
+
+		filter.setText("News")
+		assertEquals(expectedCount(1), count.text.toString())
+
+		selectServer(activity, "alpha.example")
+		assertEquals(expectedCount(0), count.text.toString())
+
+		clear.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(expectedCount(3), count.text.toString())
+		assertEquals(1, connector.threadLoads)
+	}
+
+	@Test fun boundNoteAppearsOnlyWhenLoadedRoomsReachRoomLimit() {
+		val limit = MatrixShareTargetActivity.ROOM_LIMIT
+		val belowLimitJoined = limit - 2
+		connector.threads = (1..belowLimitJoined).map { index ->
+			room("!room$index:example.org", "Room $index")
+		} + room("!invite:example.org", "Invited", invited = true)
+		val under = show()
+		assertEquals(View.VISIBLE, roomCount(under).visibility)
+		assertEquals(
+			under.resources.getQuantityString(
+				R.plurals.matrix_share_room_count,
+				belowLimitJoined,
+				belowLimitJoined,
+				belowLimitJoined,
+			),
+			roomCount(under).text.toString(),
+		)
+		assertEquals(View.GONE, roomLimitNote(under).visibility)
+
+		val atLimitJoined = limit - 1
+		connector.threadLoads = 0
+		connector.threads = (1..atLimitJoined).map { index ->
+			room("!room$index:example.org", "Room $index")
+		} + room("!invite:example.org", "Invited", invited = true)
+		val atLimitWithInvite = show()
+		assertEquals(View.VISIBLE, roomCount(atLimitWithInvite).visibility)
+		assertEquals(
+			atLimitWithInvite.resources.getQuantityString(
+				R.plurals.matrix_share_room_count,
+				atLimitJoined,
+				atLimitJoined,
+				atLimitJoined,
+			),
+			roomCount(atLimitWithInvite).text.toString(),
+		)
+		assertEquals(View.VISIBLE, roomLimitNote(atLimitWithInvite).visibility)
+		assertEquals(
+			atLimitWithInvite.getString(R.string.matrix_share_room_limit_note, limit),
+			roomLimitNote(atLimitWithInvite).text.toString(),
+		)
+
+		connector.threadLoads = 0
+		connector.threads = (1..limit).map { index ->
+			val server = if (index == 1) "alpha.example" else "beta.example"
+			room("!room$index:$server", "Room $index")
+		}
+		val atLimit = show()
+		val filter = atLimit.findViewById<EditText>(R.id.matrixShareFilter)
+		val clear = atLimit.findViewById<Button>(R.id.matrixShareClear)
+		val expectedNote = atLimit.getString(R.string.matrix_share_room_limit_note, limit)
+		fun expectedCount(visible: Int) =
+			atLimit.resources.getQuantityString(R.plurals.matrix_share_room_count, limit, visible, limit)
+
+		assertEquals(View.VISIBLE, roomCount(atLimit).visibility)
+		assertEquals(expectedCount(limit), roomCount(atLimit).text.toString())
+		assertEquals(View.VISIBLE, roomLimitNote(atLimit).visibility)
+		assertEquals(expectedNote, roomLimitNote(atLimit).text.toString())
+
+		selectServer(atLimit, "alpha.example")
+		assertEquals(expectedCount(1), roomCount(atLimit).text.toString())
+		assertEquals(View.VISIBLE, roomLimitNote(atLimit).visibility)
+
+		filter.setText("missing")
+		assertEquals(expectedCount(0), roomCount(atLimit).text.toString())
+		assertEquals(View.VISIBLE, roomLimitNote(atLimit).visibility)
+
+		clear.performClick()
+		shadowOf(atLimit.mainLooper).idle()
+		assertEquals(expectedCount(limit), roomCount(atLimit).text.toString())
+		assertEquals(View.VISIBLE, roomLimitNote(atLimit).visibility)
+		assertEquals(1, connector.threadLoads)
 	}
 }

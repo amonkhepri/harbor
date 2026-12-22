@@ -9,4 +9,9 @@
 	<string name="matrix_share_confirm_message">Add shared text as a draft to %1$s?</string>
 	<string name="matrix_share_confirm_action">Add draft</string>
 	<string name="matrix_share_selected_room_unavailable">Previously selected room is no longer available. Choose another room.</string>
+	<plurals name="matrix_share_room_count">
+		<item quantity="one">Showing %1$d of %2$d loaded room</item>
+		<item quantity="other">Showing %1$d of %2$d loaded rooms</item>
+	</plurals>
+	<string name="matrix_share_room_limit_note">Only the most recent %1$d rooms are loaded; older rooms may not be listed.</string>
 </resources>
