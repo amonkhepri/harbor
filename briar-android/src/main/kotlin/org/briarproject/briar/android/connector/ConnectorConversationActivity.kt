@@ -1117,6 +1117,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			forwardFailedSnackbar = null
 			editFailedSnackbar?.dismiss()
 			editFailedSnackbar = null
+			deleteFailedSnackbar?.dismiss()
+			deleteFailedSnackbar = null
 			activeDownloadNoticeDialog?.dismiss()
 			activeDownloadNoticeDialog = null
 			activeDownloadedFilesDialog?.dismiss()
@@ -2145,6 +2147,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		forwardFailedSnackbar = null
 		editFailedSnackbar?.dismiss()
 		editFailedSnackbar = null
+		deleteFailedSnackbar?.dismiss()
+		deleteFailedSnackbar = null
 		saveFileSnackbar?.dismiss()
 		saveFileSnackbar = null
 		loadFailedSnackbar?.dismiss()
@@ -3550,6 +3554,10 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	internal fun getEditFailedSnackbar(): Snackbar? = editFailedSnackbar
 
+	private var deleteFailedSnackbar: Snackbar? = null
+
+	internal fun getDeleteFailedSnackbar(): Snackbar? = deleteFailedSnackbar
+
 	private var forwardFailedSnackbar: Snackbar? = null
 
 	internal fun getForwardFailedSnackbar(): Snackbar? = forwardFailedSnackbar
@@ -3879,17 +3887,41 @@ class ConnectorConversationActivity : BriarActivity() {
 		targetThreadId: String,
 		connectorMessageId: String,
 	) {
+		val sourceConnector = connector
+		fun isStale() = isFinishing ||
+			isDestroyed ||
+			threadId != targetThreadId ||
+			connector !== sourceConnector ||
+			sourceConnector == null ||
+			!sourceConnector.isEnabled() ||
+			!sourceConnector.isAuthorized() ||
+			sourceConnector.isSessionExpired()
+
+		fun showFailure() {
+			if (isFinishing || isDestroyed || !::list.isInitialized) return
+			val builder = BriarSnackbarBuilder()
+			if (!isStale()) {
+				var retried = false
+				builder.setAction(R.string.connector_conversation_retry_refresh) {
+					if (!retried && !isStale()) {
+						retried = true
+						executeDeleteMessage(deleter, targetThreadId, connectorMessageId)
+					}
+				}
+			}
+			deleteFailedSnackbar = builder.make(
+				list,
+				R.string.connector_conversation_delete_failed,
+				Snackbar.LENGTH_LONG,
+			).apply { show() }
+		}
 		try {
 			ioExecutor.execute {
 				val success = deleter.deleteMessage(targetThreadId, connectorMessageId)
 				runOnUiThread {
 					if (isFinishing || isDestroyed) return@runOnUiThread
 					if (!success) {
-						Snackbar.make(
-							list,
-							R.string.connector_conversation_delete_failed,
-							Snackbar.LENGTH_LONG,
-						).show()
+						showFailure()
 						return@runOnUiThread
 					}
 					val item = messageState.messages.firstOrNull {
@@ -3901,9 +3933,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 			}
 		} catch (_: RuntimeException) {
-			if (!isFinishing && !isDestroyed && ::list.isInitialized) {
-				Snackbar.make(list, R.string.connector_conversation_delete_failed, Snackbar.LENGTH_LONG).show()
-			}
+			showFailure()
 		}
 	}
 
