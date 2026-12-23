@@ -1246,6 +1246,53 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun matrixAttachmentIconsStayDistinctAcrossRecycling() {
+		val context = RuntimeEnvironment.getApplication()
+		fun newView() = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)
+		fun item(mimeType: String, isAudio: Boolean = false) = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"event",
+			1_000L,
+			false,
+			"attachment",
+			ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(
+				fileName = "attachment",
+				mimeType = mimeType,
+				isAudio = isAudio,
+			),
+		)
+		val video = item("video/mp4")
+		val audio = item("audio/ogg", isAudio = true)
+		val pdf = item("application/pdf")
+		var downloads = 0
+		val view = newView()
+		val holder =
+			ConnectorConversationAdapter.MessageViewHolder(view, onFileClicked = { downloads++ })
+		val icon = view.findViewById<android.widget.ImageView>(R.id.connectorFileIcon)
+		val file = view.findViewById<View>(R.id.connectorFileLayout)
+
+		listOf(
+			video to R.drawable.ic_connector_video,
+			audio to R.drawable.ic_audio,
+			video to R.drawable.ic_connector_video,
+			pdf to R.drawable.ic_file,
+			video to R.drawable.ic_connector_video,
+		).forEach { (row, expectedIcon) ->
+			val freshView = newView()
+			ConnectorConversationAdapter.MessageViewHolder(freshView).bind(row)
+			holder.bind(row)
+			assertEquals(expectedIcon, shadowOf(icon.drawable).createdFromResId)
+			assertEquals(
+				freshView.findViewById<View>(R.id.connectorFileLayout).contentDescription.toString(),
+				file.contentDescription.toString(),
+			)
+		}
+		assertEquals(0, downloads)
+	}
+
+	@Test
 	fun testFileMessageWithMissingNameFallsBackSafely() {
 		val context = RuntimeEnvironment.getApplication()
 		val view = LayoutInflater.from(context)

@@ -476,7 +476,13 @@ internal class ConnectorConversationAdapter(
 				} else {
 					null
 				}
-				fileIcon.setImageResource(if (isAudio) R.drawable.ic_audio else R.drawable.ic_file)
+				fileIcon.setImageResource(
+					when {
+						isAudio -> R.drawable.ic_audio
+						isVideo -> R.drawable.ic_connector_video
+						else -> R.drawable.ic_file
+					},
+				)
 				fileName.text = decoratedText
 				val baseDetails = ConnectorFileMetadataFormatter.formatFileDetails(
 					text.resources,
