@@ -1,6 +1,7 @@
 package org.briarproject.briar.android.connector
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * In-memory store for room-qualified text drafts across conversation navigation (MX-049).
@@ -12,6 +13,16 @@ internal object ConnectorDraftStore {
 
 	private val drafts = ConcurrentHashMap<Key, String>()
 	private val generations = ConcurrentHashMap<String, Int>()
+	private val restoreListeners = CopyOnWriteArraySet<() -> Unit>()
+
+	/** [listener] runs after unsent text was put back, on the thread that restored it. */
+	fun addRestoreListener(listener: () -> Unit) {
+		restoreListeners.add(listener)
+	}
+
+	fun removeRestoreListener(listener: () -> Unit) {
+		restoreListeners.remove(listener)
+	}
 
 	fun getDraft(sourceId: String?, threadId: String?): String? {
 		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty()) return null
@@ -41,7 +52,9 @@ internal object ConnectorDraftStore {
 	fun restoreUnsentDraft(sourceId: String?, threadId: String?, draft: String, generation: Int) {
 		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty() || draft.isEmpty()) return
 		if (sourceGeneration(sourceId) != generation) return
-		drafts.putIfAbsent(Key(sourceId, threadId), draft)
+		if (drafts.putIfAbsent(Key(sourceId, threadId), draft) == null) {
+			restoreListeners.forEach { it() }
+		}
 	}
 
 	@Synchronized

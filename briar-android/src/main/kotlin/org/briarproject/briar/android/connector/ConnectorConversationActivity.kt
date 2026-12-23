@@ -715,6 +715,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var sendButton: Button
 	private lateinit var attachButton: ImageButton
 	private var sendInFlight = false
+	private val draftRestoreListener: () -> Unit = { showRestoredDraft() }
 	private lateinit var imageUpload: ConnectorImageUploadState
 	private lateinit var findBar: View
 	private val findBackCallback = object : OnBackPressedCallback(false) {
@@ -1349,6 +1350,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun reloadOnResume() {
+		// Covers a screen recreated from saved state that predates the restored text.
+		showRestoredDraft()
 		val returningFromBackground = consumeForegroundReturn()
 		if (connector?.isSessionExpired() == false &&
 			(returningFromBackground || messageState.visibleStatusText != null)
@@ -1367,7 +1370,15 @@ class ConnectorConversationActivity : BriarActivity() {
 		super.onPause()
 	}
 
+	/** Fills an empty, idle composer, whose next save would otherwise drop the draft (MX-277). */
+	private fun showRestoredDraft() {
+		if (::composeText.isInitialized && !sendInFlight && composeText.text.isNullOrEmpty()) {
+			restoreDraft(null)
+		}
+	}
+
 	internal fun restoreDraft(state: Bundle?) {
+		ConnectorDraftStore.addRestoreListener(draftRestoreListener)
 		if (state == null && ::composeText.isInitialized) {
 			val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
 			// Read before replacing the text, since the watcher saves even an empty edit.
@@ -2085,6 +2096,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	override fun onDestroy() {
+		ConnectorDraftStore.removeRestoreListener(draftRestoreListener)
 		roomDetailsDialog?.dismiss()
 		olderGeneration++
 		stopRoomObserver()
@@ -3390,7 +3402,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		setComposeEnabled(true)
 		if (sent) {
 			typing?.stop()
-			if (clearComposeText) composeText.setText("")
+			if (clearComposeText) {
+				// An earlier send may have failed back into the store while this one ran.
+				val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+				val earlier = ConnectorDraftStore.getDraft(sourceId, threadId)
+				composeText.setText(earlier.orEmpty())
+			}
 			if (!clearComposeText) {
 				BriarSnackbarBuilder().make(
 					composeBar,
@@ -3432,6 +3449,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (enabled) R.string.connector_conversation_send else R.string.connector_message_sending,
 		)
 		updateDiscardDraftItem()
+		// A failure restored during an upload had to wait until the composer was idle.
+		if (enabled) showRestoredDraft()
 	}
 
 	internal fun onCopyMessageClicked(

@@ -385,16 +385,27 @@ class ConnectorConversationDraftTest {
 		assertEquals(0, fakeConnector.sendCount)
 	}
 
-	/** Sends [text], destroys the activity while the send is gated, then runs [beforeResult]. */
-	private fun sendAndLeave(text: String, sent: Boolean, beforeResult: () -> Unit = {}): String {
-		fakeConnector.sendResult = sent
-		val activity = createActivity()
+	private fun send(activity: ConnectorConversationActivity, text: String) {
 		getComposeText(activity).setText(text)
 		ConnectorConversationActivity::class.java.getDeclaredMethod("onSendClicked")
 			.apply { isAccessible = true }
 			.invoke(activity)
+	}
+
+	private fun sendThenDestroy(text: String) {
+		val activity = createActivity()
+		send(activity, text)
 		pause(activity)
 		setField(activity, "mDestroyed", true)
+	}
+
+	private fun reopen(): ConnectorConversationActivity =
+		createActivity().also { it.restoreDraft(null) }
+
+	/** Sends [text], destroys the activity while the send is gated, then runs [beforeResult]. */
+	private fun sendAndLeave(text: String, sent: Boolean, beforeResult: () -> Unit = {}): String {
+		fakeConnector.sendResult = sent
+		sendThenDestroy(text)
 		beforeResult()
 		work.removeAt(0).run()
 
@@ -443,5 +454,77 @@ class ConnectorConversationDraftTest {
 		}
 
 		assertEquals("", composer)
+	}
+
+	@Test
+	fun lateFailureReachesAlreadyReopenedComposer() {
+		fakeConnector.sendResult = false
+		sendThenDestroy("Unsent text")
+		val reopened = reopen()
+
+		work.removeAt(0).run()
+		pause(reopened)
+
+		assertEquals("Unsent text", getComposeText(reopened).text.toString())
+		assertEquals("Unsent text", getComposeText(reopen()).text.toString())
+	}
+
+	@Test
+	fun lateFailureLeavesTextBeingTypedAlone() {
+		fakeConnector.sendResult = false
+		sendThenDestroy("Old text")
+		val reopened = reopen()
+		getComposeText(reopened).setText("Newer text")
+
+		work.removeAt(0).run()
+
+		assertEquals("Newer text", getComposeText(reopened).text.toString())
+	}
+
+	@Test
+	fun lateFailureSurvivesNewerSendSucceeding() {
+		fakeConnector.sendResult = false
+		sendThenDestroy("Unsent text")
+		val reopened = reopen()
+		send(reopened, "Newer message")
+
+		work.removeAt(0).run()
+		fakeConnector.sendResult = true
+		work.removeAt(0).run()
+
+		assertEquals("Unsent text", getComposeText(reopened).text.toString())
+		assertEquals("Unsent text", getComposeText(reopen()).text.toString())
+	}
+
+	@Test
+	fun resumeShowsRestoredTextInEmptyComposer() {
+		val activity = createActivity()
+		ConnectorDraftStore.setDraft(
+			ConnectorSources.MATRIX_ID,
+			"!room1:matrix.org",
+			"Unsent text",
+		)
+
+		activity.reloadOnResume()
+
+		assertEquals("Unsent text", getComposeText(activity).text.toString())
+	}
+
+	@Test
+	fun lateFailureDuringUploadShowsWhenComposerIsEnabledAgain() {
+		fakeConnector.sendResult = false
+		sendThenDestroy("Unsent text")
+		val reopened = reopen()
+		setField(reopened, "sendInFlight", true)
+		work.removeAt(0).run()
+		assertEquals("", getComposeText(reopened).text.toString())
+
+		setField(reopened, "sendInFlight", false)
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("setComposeEnabled", Boolean::class.javaPrimitiveType)
+			.apply { isAccessible = true }
+			.invoke(reopened, true)
+
+		assertEquals("Unsent text", getComposeText(reopened).text.toString())
 	}
 }
