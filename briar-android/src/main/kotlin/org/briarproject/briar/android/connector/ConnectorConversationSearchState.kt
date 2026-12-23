@@ -61,6 +61,9 @@ internal data class ConnectorSearchDateRange(
 	}
 }
 
+// Offsets into the stored body of the text to mark on the selected row.
+internal data class ConnectorSearchHighlight(val rowId: String, val range: IntRange)
+
 // MX-030: tracks matches by stable id, not list index, so a refresh/redaction can't select a stale row.
 internal data class ConnectorConversationSearchState(
 	val query: String = "",
@@ -73,6 +76,7 @@ internal data class ConnectorConversationSearchState(
 	val matchCase: Boolean = false,
 	val attachmentExtension: String = "",
 	val outgoingOnly: Boolean = false,
+	val acrossLines: Boolean = false,
 ) {
 	val isActive: Boolean
 		get() = query.isNotEmpty() ||
@@ -95,6 +99,7 @@ internal data class ConnectorConversationSearchState(
 		matchCase: Boolean = false,
 		attachmentSuffix: String = "",
 		outgoingOnly: Boolean = false,
+		acrossLines: Boolean = false,
 	): ConnectorConversationSearchState {
 		val extension = normalizeExtension(attachmentSuffix)
 		if (query.isEmpty() &&
@@ -104,7 +109,11 @@ internal data class ConnectorConversationSearchState(
 			!dateRange.isActive &&
 			extension.isEmpty()
 		) {
-			return ConnectorConversationSearchState(wholeWord = wholeWord, matchCase = matchCase)
+			return ConnectorConversationSearchState(
+				wholeWord = wholeWord,
+				matchCase = matchCase,
+				acrossLines = acrossLines,
+			)
 		}
 		val matches = findMatches(
 			messages,
@@ -117,6 +126,7 @@ internal data class ConnectorConversationSearchState(
 			matchCase,
 			extension,
 			outgoingOnly,
+			acrossLines,
 		)
 		return ConnectorConversationSearchState(
 			query = query,
@@ -129,6 +139,7 @@ internal data class ConnectorConversationSearchState(
 			matchCase = matchCase,
 			attachmentExtension = extension,
 			outgoingOnly = outgoingOnly,
+			acrossLines = acrossLines,
 		)
 	}
 
@@ -146,6 +157,7 @@ internal data class ConnectorConversationSearchState(
 		matchCase,
 		attachmentExtension,
 		outgoingOnly,
+		acrossLines,
 	)
 
 	fun withMessages(
@@ -164,6 +176,7 @@ internal data class ConnectorConversationSearchState(
 			matchCase,
 			attachmentExtension,
 			outgoingOnly,
+			acrossLines,
 		)
 		val selected = selectedId?.takeIf { it in matches } ?: matches.firstOrNull()
 		return copy(matchIds = matches, selectedId = selected)
@@ -173,6 +186,15 @@ internal data class ConnectorConversationSearchState(
 	fun selectedRowIndex(rows: List<ConnectorConversationRow>): Int {
 		val id = selectedId ?: return -1
 		return rows.indexOfFirst { it is ConnectorConversationRow.Message && it.rowId == id }
+	}
+
+	/** Phrase matching only: the selected text body's match, or null when there is none to mark. */
+	fun highlight(messages: List<ConnectorConversationMessageItem>): ConnectorSearchHighlight? {
+		if (!acrossLines || query.isEmpty()) return null
+		val item = messages.firstOrNull { it.stableId == selectedId } ?: return null
+		if (item.type != ConnectorMessageType.TEXT) return null
+		val range = item.text.matchRange(query, wholeWord, matchCase, acrossLines) ?: return null
+		return ConnectorSearchHighlight(item.stableId, range)
 	}
 
 	fun next(): ConnectorConversationSearchState = move(1)
@@ -197,6 +219,7 @@ internal data class ConnectorConversationSearchState(
 			matchCase: Boolean = false,
 			attachmentSuffix: String = "",
 			outgoingOnly: Boolean = false,
+			acrossLines: Boolean = false,
 		): List<String> = messages
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.PENDING }
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.FAILED }
@@ -211,7 +234,10 @@ internal data class ConnectorConversationSearchState(
 			.filter { !linksOnly || it.hasClickableWebLink() }
 			.filter { dateRange.contains(it.dateMillis, timeZone) }
 			.filter { it.hasAttachmentExtension(normalizeExtension(attachmentSuffix)) }
-			.filter { it.searchableText()?.matchesQuery(query, wholeWord, matchCase) == true }
+			.filter {
+				val body = it.searchableText() ?: return@filter false
+				query.isEmpty() || body.matchRange(query, wholeWord, matchCase, acrossLines) != null
+			}
 			.map { it.stableId }
 
 		// "pdf" and ".pdf" both select the extension; a bare dot selects nothing.
@@ -224,27 +250,57 @@ internal data class ConnectorConversationSearchState(
 						searchableText()?.endsWith(".$extension", ignoreCase = true) == true
 					)
 
-		private fun String.matchesQuery(query: String, wholeWord: Boolean, matchCase: Boolean): Boolean {
-			if (query.isEmpty()) return true
-			if (!wholeWord) return contains(query, ignoreCase = !matchCase)
-			val requireLeadingBoundary = isWordCodePoint(query.codePointAt(0))
-			val requireTrailingBoundary = isWordCodePoint(query.codePointBefore(query.length))
-			var fromIndex = 0
-			while (fromIndex <= length - query.length) {
-				val index = indexOf(query, fromIndex, ignoreCase = !matchCase)
-				if (index < 0) return false
-				val end = index + query.length
-				val leadingOk = !requireLeadingBoundary ||
-					index == 0 ||
-					!isWordCodePoint(codePointBefore(index))
-				val trailingOk = !requireTrailingBoundary ||
-					end == length ||
-					!isWordCodePoint(codePointAt(end))
-				if (leadingOk && trailingOk) return true
-				fromIndex = index + 1
+		// With acrossLines, any whitespace run in the body satisfies a gap between query words.
+		private fun String.matchRange(
+			query: String,
+			wholeWord: Boolean,
+			matchCase: Boolean,
+			acrossLines: Boolean,
+		): IntRange? {
+			val words = if (acrossLines) {
+				String(CharArray(query.length) { if (isPhraseSpace(query[it])) ' ' else query[it] })
+					.split(' ')
+					.filter { it.isNotEmpty() }
+					.ifEmpty { listOf(query) }
+			} else {
+				listOf(query)
 			}
-			return false
+			val first = words.first()
+			val last = words.last()
+			val requireLeadingBoundary = wholeWord && isWordCodePoint(first.codePointAt(0))
+			val requireTrailingBoundary = wholeWord && isWordCodePoint(last.codePointBefore(last.length))
+			var index = indexOf(first, ignoreCase = !matchCase)
+			while (index >= 0) {
+				val end = phraseEnd(index, words, matchCase)
+				if (end != null) {
+					val leadingOk = !requireLeadingBoundary ||
+						index == 0 ||
+						!isWordCodePoint(codePointBefore(index))
+					val trailingOk = !requireTrailingBoundary ||
+						end == length ||
+						!isWordCodePoint(codePointAt(end))
+					if (leadingOk && trailingOk) return index until end
+				}
+				index = indexOf(first, index + 1, ignoreCase = !matchCase)
+			}
+			return null
 		}
+
+		// Exclusive end of the phrase whose first word starts at [start], or null if it breaks off.
+		private fun String.phraseEnd(start: Int, words: List<String>, matchCase: Boolean): Int? {
+			var end = start + words.first().length
+			for (word in words.drop(1)) {
+				var next = end
+				while (next < length && isPhraseSpace(this[next])) next++
+				if (next == end || !startsWith(word, next, ignoreCase = !matchCase)) return null
+				end = next + word.length
+			}
+			return end
+		}
+
+		// Includes the no-break spaces and NEL that pasted prose can carry.
+		private fun isPhraseSpace(char: Char): Boolean =
+			char.isWhitespace() || Character.isSpaceChar(char) || char == '\u0085'
 
 		private fun isWordCodePoint(codePoint: Int): Boolean {
 			if (Character.isAlphabetic(codePoint) || Character.isDigit(codePoint)) return true

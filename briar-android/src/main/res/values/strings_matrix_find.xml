@@ -4,6 +4,7 @@
 	<string name="connector_conversation_find_attachment_suffix_hint">Attachment extension (e.g. .pdf)</string>
 	<string name="connector_conversation_find_whole_word">Match whole words</string>
 	<string name="connector_conversation_find_match_case">Match capitalization</string>
+	<string name="connector_conversation_find_across_lines">Match phrases across line breaks</string>
 	<string name="connector_conversation_find_links_only">Only messages with links</string>
 	<string name="connector_conversation_find_outgoing_only">Only my messages</string>
 	<string name="connector_conversation_find_from_date">From date</string>
