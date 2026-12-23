@@ -1,12 +1,16 @@
 package org.briarproject.briar.android.connector
 
+import android.app.Activity
 import android.app.Application
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.view.ContextThemeWrapper
@@ -16,6 +20,7 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
+import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.Toolbar
 import androidx.core.graphics.ColorUtils
@@ -38,6 +43,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.robolectric.Robolectric
 import org.junit.runner.RunWith
+import org.mockito.Mockito
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -46,7 +52,10 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowBitmapFactory
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -499,6 +508,105 @@ class ConnectorImageViewerActivityTest {
 			)
 		}
 		assertArrayEquals(originalBytes, file.readBytes())
+	}
+
+	private val destination = Uri.parse("content://synthetic/copy.png")
+	private val resolver = Mockito.mock(ContentResolver::class.java)
+
+	private fun picked(code: Int = Activity.RESULT_OK) =
+		ActivityResult(code, Intent().setData(destination))
+
+	private fun stagedPng(folder: String) = File(cacheDir, "matrix_attachments/$folder/photo.png")
+		.apply {
+			parentFile!!.mkdirs()
+			outputStream().use { assertTrue(bitmap().compress(Bitmap.CompressFormat.PNG, 100, it)) }
+		}
+
+	private fun outputTo(stream: OutputStream) =
+		Mockito.`when`(resolver.openOutputStream(destination, "wt")).thenReturn(stream)
+
+	private fun resultOf(activity: ConnectorImageViewerActivity) =
+		ViewModelProvider(activity)[ConnectorSaveFileState::class.java].result.value
+
+	private fun assertFeedback(activity: ConnectorImageViewerActivity, expected: Int) {
+		shadowOf(Looper.getMainLooper()).idle()
+		ShadowToast.reset()
+		activity.onSaveResult(resultOf(activity))
+		assertEquals(activity.getString(expected), ShadowToast.getTextOfLatestToast())
+		assertNull(resultOf(activity))
+	}
+
+	@Test
+	fun saveCopyWritesStagedBytesWithoutRotationAcrossRecreation() {
+		val file = stagedPng("save")
+		val (first, viewer) = openViewer(file, null)
+		viewer.rotateQuarterTurn()
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		toolbar.menu.addImageSave(null, first::saveCopy)
+		assertEquals(0, toolbar.menu.size())
+		val saved = Bundle().also { first.saveViewer(it) }
+
+		val (recreated, _) = openViewer(file, saved)
+		val output = ByteArrayOutputStream()
+		outputTo(output)
+		recreated.saveResolver = resolver
+		recreated.onSaveDocumentResult(picked())
+
+		assertArrayEquals(file.readBytes(), output.toByteArray())
+		assertFeedback(recreated, R.string.connector_file_saved)
+	}
+
+	@Test
+	fun saveMenuLaunchesCreateDocumentOnceAndCancelWritesNothing() {
+		val (activity, viewer) = openViewer(stagedPng("cancel"), null)
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		toolbar.menu.addImageSave(viewer.image.value as ImageState.Loaded, activity::saveCopy)
+		val item = toolbar.menu.getItem(0)
+		assertEquals(activity.getString(R.string.connector_file_save_copy), item.title)
+		activity.saveResolver = resolver
+
+		assertTrue(toolbar.menu.performIdentifierAction(item.itemId, 0))
+		val picker = shadowOf(activity).nextStartedActivityForResult.intent
+		assertEquals(Intent.ACTION_CREATE_DOCUMENT, picker.action)
+		assertEquals("image/png", picker.type)
+		assertEquals("photo.png", picker.getStringExtra(Intent.EXTRA_TITLE))
+		assertTrue(toolbar.menu.performIdentifierAction(item.itemId, 0))
+		assertNull(shadowOf(activity).nextStartedActivityForResult)
+		activity.onSaveDocumentResult(picked(Activity.RESULT_CANCELED))
+
+		Mockito.verifyNoInteractions(resolver)
+		assertNull(resultOf(activity))
+	}
+
+	@Test
+	fun saveCopyReportsMissingSourceAndWriteFailureAfterRecreation() {
+		val failing = stagedPng("failure")
+		val (failed, _) = openViewer(failing, null)
+		outputTo(object : OutputStream() {
+			override fun write(b: Int) = throw IOException("synthetic")
+		})
+		failed.saveResolver = resolver
+		failed.onSaveDocumentResult(picked())
+		assertFeedback(failed, R.string.connector_file_save_failed)
+
+		val gone = stagedPng("missing")
+		val (missing, _) = openViewer(gone, null)
+		assertTrue(gone.delete())
+		missing.saveResolver = resolver
+		missing.onSaveDocumentResult(picked())
+		assertFeedback(missing, R.string.connector_file_save_missing)
+	}
+
+	@Test
+	fun saveCopyNeverReadsOutsideTheAttachmentDirectory() {
+		val outside = File(cacheDir, "outside.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+		val (activity, _) = openViewer(outside, null)
+		activity.saveResolver = resolver
+
+		activity.onSaveDocumentResult(picked())
+
+		Mockito.verifyNoInteractions(resolver)
+		assertFeedback(activity, R.string.connector_file_save_missing)
 	}
 
 	private fun openViewer(

@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -16,6 +17,8 @@ import android.view.View
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.appcompat.app.AlertDialog
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.MutableLiveData
@@ -35,7 +38,8 @@ import javax.inject.Inject
 
 /**
  * Shows a downloaded connector image full screen (MX-056). The image file is owned by the
- * conversation's attachment staging directory; this screen only reads it and never persists it.
+ * conversation's attachment staging directory; this screen only reads it, and copies it elsewhere
+ * only to a document the user picks (MX-275).
  */
 class ConnectorImageViewerActivity : BriarActivity() {
 
@@ -157,6 +161,10 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		ViewModelProvider(this)[ConnectorImageViewerState::class.java]
 	}
 	private var loaded: ImageState.Loaded? = null
+	private val saveFile by lazy { ViewModelProvider(this)[ConnectorSaveFileState::class.java] }
+	private val saveLauncher =
+		registerForActivityResult(StartActivityForResult(), ::onSaveDocumentResult)
+	internal var saveResolver: ContentResolver? = null
 
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		super.onCreateOptionsMenu(menu)
@@ -169,6 +177,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 				invalidateOptionsMenu()
 			}
 			menu.addImageDetails(this, loaded)
+			menu.addImageSave(loaded, ::saveCopy)
 		}
 		return true
 	}
@@ -194,9 +203,47 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			photoView.showImage(loaded?.bitmap)
 			invalidateOptionsMenu()
 		}
-		val file = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
+		saveFile.result.observe(this, ::onSaveResult)
+		val file = stagedSource()
 		viewer.restoredQuarterTurns = state?.getInt(STATE_QUARTER_TURNS) ?: 0
 		viewer.load(file, ioExecutor)
+	}
+
+	private fun stagedSource() = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
+
+	internal fun saveCopy(image: ImageState.Loaded) {
+		val source = stagedSource()?.takeIf { it.isFile }
+			?: return onSaveResult(ConnectorCachedFileCopy.Result.MISSING_SOURCE)
+		if (!saveFile.beginPick("", source, null)) return
+		val mime = ConnectorCachedFileCopy.mimeType(image.mimeType, source.name)
+		val name = ConnectorCachedFileCopy.suggestedName(source.name, mime)
+		val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+			.setType(mime).putExtra(Intent.EXTRA_TITLE, name)
+		runCatching { saveLauncher.launch(intent) }.onFailure {
+			saveFile.finish(ConnectorCachedFileCopy.Result.FAILED, ConnectorSaveFileState.Phase.PICKING)
+		}
+	}
+
+	internal fun onSaveDocumentResult(result: ActivityResult) {
+		val uri = result.data?.data?.takeIf { result.resultCode == RESULT_OK }
+		// A recreated process has lost the pending pick, but the intent still names the source.
+		if (!saveFile.isBusy) stagedSource()?.let { saveFile.beginPick("", it, null) }
+		val request = saveFile.beginCopy(uri != null) ?: return
+		val resolver = saveResolver ?: contentResolver
+		runCatching {
+			ConnectorCachedFileCopy.copy(request.source, uri!!, resolver, ioExecutor, saveFile::deliver)
+		}.onFailure { saveFile.deliver(ConnectorCachedFileCopy.Result.FAILED) }
+	}
+
+	internal fun onSaveResult(result: ConnectorCachedFileCopy.Result?) {
+		val message = when (result) {
+			ConnectorCachedFileCopy.Result.SAVED -> R.string.connector_file_saved
+			ConnectorCachedFileCopy.Result.MISSING_SOURCE -> R.string.connector_file_save_missing
+			ConnectorCachedFileCopy.Result.FAILED -> R.string.connector_file_save_failed
+			null -> return
+		}
+		Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+		saveFile.acknowledge()
 	}
 
 	override fun onSaveInstanceState(outState: Bundle) {
@@ -262,6 +309,14 @@ internal fun Menu.addImageBackdrop(
 			onToggle()
 			true
 		}
+	}
+}
+
+internal fun Menu.addImageSave(image: ImageState.Loaded?, onSave: (ImageState.Loaded) -> Unit) {
+	if (image == null) return
+	add(R.string.connector_file_save_copy).setOnMenuItemClickListener {
+		onSave(image)
+		true
 	}
 }
 
