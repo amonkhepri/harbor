@@ -8,6 +8,8 @@ import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.text.method.PasswordTransformationMethod
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -119,6 +121,13 @@ class MatrixSetupActivity : BriarActivity() {
 		copyHomeserver = findViewById(R.id.matrixCopyHomeserver)
 		signOut = findViewById(R.id.matrixSignOut)
 		roomIdentifier = findViewById(R.id.matrixRoomIdentifier)
+		roomIdentifier.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				roomIdentifier.error = null
+			}
+		})
 		joinRoom = findViewById(R.id.matrixJoinRoom)
 		joinRoom.setOnClickListener { handleJoinRoomClick() }
 		deviceTrust = findViewById(R.id.matrixDeviceTrust)
@@ -177,7 +186,8 @@ class MatrixSetupActivity : BriarActivity() {
 		val trimmed = roomIdentifier.text.toString().trim()
 		val directChat = isDirectChatUserId(trimmed)
 		if (!directChat && !isRoomJoinDestination(trimmed)) {
-			model.joinRoom(trimmed)
+			roomIdentifier.error = getString(R.string.matrix_invalid_room_identifier)
+			roomIdentifier.requestFocus()
 			return
 		}
 		if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return
@@ -236,6 +246,7 @@ class MatrixSetupActivity : BriarActivity() {
 		roomIdentifier.visibility = signOut.visibility
 		joinRoom.visibility = signOut.visibility
 		roomIdentifier.isEnabled = !state.busy
+		if (step != MatrixSetupStep.READY) roomIdentifier.error = null
 		joinRoom.isEnabled = !state.busy
 		val openRoom = state.openedRoomId
 		if (openRoom != null) {

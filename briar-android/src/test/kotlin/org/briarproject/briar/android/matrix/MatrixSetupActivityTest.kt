@@ -745,7 +745,6 @@ class MatrixSetupActivityTest {
 		val (activity, model) = attachReadySetupActivity(session)
 		val roomInput = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
 		val joinButton = activity.findViewById<Button>(R.id.matrixJoinRoom)
-		val status = activity.findViewById<TextView>(R.id.matrixStatus)
 
 		for (invalid in listOf(
 			"@bad",
@@ -756,21 +755,14 @@ class MatrixSetupActivityTest {
 			"@a b:example.org",
 			"@alice:ex ample.org",
 		)) {
-			roomInput.setText(invalid)
-			joinButton.performClick()
-			shadowOf(Looper.getMainLooper()).idle()
-			assertNull(shownDirectChatDialog(activity))
-			assertNull(shownJoinDialog(activity))
-			assertEquals(
-				activity.getString(R.string.matrix_direct_chat_failed),
-				status.text.toString(),
-			)
+			assertRejectedIdentifier(activity, model, invalid)
 		}
 		assertTrue(session.preparedDirectChats.isEmpty())
 		assertTrue(session.executedDirectChats.isEmpty())
 		assertTrue(isDirectChatUserId("@alice.test:example.org:8448"))
 
 		roomInput.setText("@alice:example.org")
+		assertNull(roomInput.error)
 		joinButton.performClick()
 		assertNotNull(shownDirectChatDialog(activity))
 		model.logout(true)
@@ -780,23 +772,46 @@ class MatrixSetupActivityTest {
 		assertTrue(session.preparedDirectChats.isEmpty())
 	}
 
+	private fun assertRejectedIdentifier(
+		activity: MatrixSetupActivity,
+		model: MatrixSetupViewModel,
+		identifier: String,
+	) {
+		val input = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+		input.setText(identifier)
+		val before = model.state.value
+		activity.findViewById<Button>(R.id.matrixJoinRoom).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(shownJoinDialog(activity))
+		assertNull(shownDirectChatDialog(activity))
+		assertEquals(
+			activity.getString(R.string.matrix_invalid_room_identifier),
+			input.error?.toString(),
+		)
+		assertEquals(before, model.state.value)
+	}
+
 	@Test fun invalidRoomInputsSkipConfirmationAndSignOutDismissesOpenJoinDialog() {
 		val session = FakeJoinSession()
 		val (activity, model) = attachReadySetupActivity(session)
 		val roomInput = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
 		val joinButton = activity.findViewById<Button>(R.id.matrixJoinRoom)
-		val status = activity.findViewById<TextView>(R.id.matrixStatus)
 
-		for (invalid in listOf("", "   ", "room", "#missingserver", "!a b:example.org")) {
-			roomInput.setText(invalid)
-			joinButton.performClick()
-			shadowOf(Looper.getMainLooper()).idle()
-			assertNull(shownJoinDialog(activity))
-			assertEquals(activity.getString(R.string.matrix_join_failed), status.text.toString())
+		for (invalid in listOf(
+			"",
+			"   ",
+			"room",
+			"#missingserver",
+			"!",
+			"#",
+			"!a b:example.org",
+		)) {
+			assertRejectedIdentifier(activity, model, invalid)
 		}
 		assertTrue(session.preparedJoins.isEmpty())
 
 		roomInput.setText("#general:example.org")
+		assertNull(roomInput.error)
 		joinButton.performClick()
 		assertNotNull(shownJoinDialog(activity))
 		model.logout(true)
