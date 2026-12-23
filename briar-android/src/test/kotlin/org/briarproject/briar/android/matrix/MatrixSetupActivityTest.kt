@@ -41,12 +41,39 @@ import java.util.concurrent.Executor
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class MatrixSetupActivityTest {
-	@Test fun rateLimitMessageExplainsWait() {
-		val app = RuntimeEnvironment.getApplication()
-		assertEquals(
-			"Homeserver rate limit reached. Please wait before retrying.",
-			app.getString(rateLimitMessage()),
-		)
+	@Test fun rateLimitedStatusShowsBoundedRoundedUpWaitAndKeepsRetryInput() {
+		val generic = "Homeserver rate limit reached. Please wait before retrying."
+		for ((retryAfterMs, expected) in listOf(
+			null to generic,
+			0L to generic,
+			-5L to generic,
+			1L to "Homeserver rate limit reached. Please wait 1 second before retrying.",
+			1500L to "Homeserver rate limit reached. Please wait 2 seconds before retrying.",
+			45000L to "Homeserver rate limit reached. Please wait 45 seconds before retrying.",
+			Long.MAX_VALUE to
+				"Homeserver rate limit reached. Please wait 300 seconds before retrying.",
+		)) {
+			val session = FakeJoinSession()
+			session.current = Snapshot(
+				MatrixAuthState.RECOVERABLE_ERROR,
+				RecoverableErrorDetail.RATE_LIMITED,
+				"https://matrix.example.org",
+				retryAfterMs = retryAfterMs,
+			)
+			val (activity, _) = attachReadySetupActivity(session)
+			assertEquals(
+				expected,
+				activity.findViewById<TextView>(R.id.matrixStatus).text.toString(),
+			)
+			val username = activity.findViewById<EditText>(R.id.matrixUsername)
+			val submit = activity.findViewById<Button>(R.id.matrixSubmit)
+			assertTrue(username.isEnabled)
+			assertTrue(submit.isEnabled)
+			username.setText("retry")
+			submit.performClick()
+			shadowOf(Looper.getMainLooper()).idle()
+			assertEquals(listOf("retry"), session.submittedUsernames)
+		}
 	}
 
 	@Test fun copiesFullSensitiveMatrixIdAndRemovesActionOnSignOut() {

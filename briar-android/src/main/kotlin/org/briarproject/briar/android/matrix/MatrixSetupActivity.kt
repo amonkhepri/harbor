@@ -232,7 +232,7 @@ class MatrixSetupActivity : BriarActivity() {
 				error == RecoverableErrorDetail.PERSISTED_SESSION_IDENTITY_UNVERIFIED ->
 				R.string.matrix_store_failed
 			error == RecoverableErrorDetail.SESSION_EXPIRED -> R.string.matrix_session_expired
-			error == RecoverableErrorDetail.RATE_LIMITED -> rateLimitMessage()
+			error == RecoverableErrorDetail.RATE_LIMITED -> R.string.matrix_rate_limited
 			step == MatrixSetupStep.UNAVAILABLE -> R.string.matrix_unavailable
 			// A thrown action keeps the previous snapshot, so its error detail may be stale.
 			state.actionFailed -> R.string.matrix_setup_failed
@@ -245,7 +245,16 @@ class MatrixSetupActivity : BriarActivity() {
 			credentialsVisible -> R.string.matrix_sign_in
 			else -> R.string.matrix_homeserver
 		}
-		status.setText(message)
+		val waitSeconds = rateLimitWaitSeconds(state.snapshot?.retryAfterMs)
+		if (message == R.string.matrix_rate_limited && waitSeconds != null) {
+			status.text = resources.getQuantityString(
+				R.plurals.matrix_rate_limited_wait,
+				waitSeconds,
+				waitSeconds,
+			)
+		} else {
+			status.setText(message)
+		}
 		renderAccount(account, copyId, state.snapshot)
 		renderConnectedHomeserver(connectedHomeserver, state.snapshot)
 		renderSignInHomeserver(signInHomeserver, state.snapshot)
@@ -512,7 +521,14 @@ private fun isSafeHost(host: String): Boolean {
 	return true
 }
 
-internal fun rateLimitMessage(): Int = R.string.matrix_rate_limited
+private const val MAX_RATE_LIMIT_WAIT_SECONDS = 300
+
+/** Whole seconds to show for a server retry hint, rounded up and capped; null if unusable. */
+internal fun rateLimitWaitSeconds(retryAfterMs: Long?): Int? {
+	if (retryAfterMs == null || retryAfterMs <= 0) return null
+	val seconds = retryAfterMs / 1000 + if (retryAfterMs % 1000 == 0L) 0 else 1
+	return minOf(seconds, MAX_RATE_LIMIT_WAIT_SECONDS.toLong()).toInt()
+}
 
 internal fun renderRecoveryUnavailable(view: TextView, state: MatrixSetupState) {
 	val ready = state.snapshot?.let(::setupStep) == MatrixSetupStep.READY
