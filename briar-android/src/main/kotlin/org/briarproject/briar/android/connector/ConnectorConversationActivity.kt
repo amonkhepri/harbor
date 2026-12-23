@@ -477,6 +477,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_REPLY_PREVIEW = "replyPreview"
 		private const val STATE_LAST_MENTION_ID = "lastMentionId"
 		private const val STATE_EXACT_TIMES = "exactTimes"
+		private const val STATE_MEMBERS_ROOM = "membersRoom"
+		private const val STATE_MEMBERS_FILTER = "membersFilter"
 
 		private fun emptyTextForState(state: ConnectorConversationAvailabilityState): Int = when (state) {
 			LOADING ->
@@ -768,6 +770,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var loadFailedSnackbar: Snackbar? = null
 
 	@Volatile internal var activeMembersDialog: AlertDialog? = null
+	private var membersSessionValid: (() -> Boolean)? = null
 	private var lastLoadFailed = false
 	private var roomObserverSubscription: ConnectorRoomObserver.RoomSubscription? = null
 	private var roomUpdateCoalescer: ConnectorRoomUpdateCoalescer? = null
@@ -1052,6 +1055,9 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		loadMessages(isInitialOpen = true)
 		refreshRoomMutedState()
+		if (state?.getString(STATE_MEMBERS_ROOM) == threadId) {
+			showRoomMembers(state.getString(STATE_MEMBERS_FILTER).orEmpty())
+		}
 	}
 
 	private var decryptionRetryGeneration = 0
@@ -1309,6 +1315,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		outState.putString(STATE_UNREAD_ANCHOR, unreadAnchorId)
 		outState.putString(STATE_LAST_MENTION_ID, lastMentionId)
 		outState.putBoolean(STATE_EXACT_TIMES, adapter.showExactTimes)
+		activeMembersDialog?.takeIf { it.isShowing && membersSessionValid?.invoke() == true }?.let {
+			outState.putString(STATE_MEMBERS_ROOM, threadId)
+			val filter = MemberListView.findIn(it)?.filter?.text?.toString()
+			outState.putString(STATE_MEMBERS_FILTER, filter)
+		}
 		replyTarget?.let {
 			outState.putString(STATE_REPLY_TO_ID, it.messageId)
 			outState.putString(STATE_REPLY_PREVIEW, it.preview)
@@ -1543,7 +1554,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal data class RoomMemberRow(val member: ConnectorRoomMembers.Member, val label: String)
 
 	internal fun bindMemberFilter(content: MemberListView, page: ConnectorRoomMembers.MemberPage) {
-		renderRoomMembers(content, page, "")
+		renderRoomMembers(content, page, content.filter.text.toString().trim())
 		if (page.members.isEmpty()) {
 			content.filter.visibility = View.GONE
 			content.count.visibility = View.GONE
@@ -1795,7 +1806,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	internal fun showRoomMembers() {
+	internal fun showRoomMembers(initialFilter: String = "") {
 		val active = connector as? ConnectorRoomMembers ?: return
 		if (!canViewRoomMembers() ||
 			isFinishing ||
@@ -1811,6 +1822,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		val requestId = AtomicLong(0)
 		val builder = AlertDialog.Builder(this)
 		val content = MemberListView(builder.context)
+		content.filter.setText(initialFilter)
+		content.filter.setSelection(content.filter.length())
 		val dialog = builder
 			.setView(content)
 			.setTitle(R.string.connector_room_members)
@@ -1836,6 +1849,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (activeMembersDialog === dialog) activeMembersDialog = null
 		}
 		fun isSessionValid() = connector === owner && threadId == room && prepared.isCurrent()
+		membersSessionValid = ::isSessionValid
 		fun load() {
 			val req = requestId.incrementAndGet()
 			loadedMembers = false

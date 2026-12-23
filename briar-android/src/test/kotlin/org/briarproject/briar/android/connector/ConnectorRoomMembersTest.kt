@@ -2,6 +2,8 @@ package org.briarproject.briar.android.connector
 
 import android.app.Application
 import android.content.DialogInterface
+import android.content.Intent
+import android.os.Bundle
 import android.view.View
 import android.widget.TextView
 import androidx.appcompat.view.menu.MenuBuilder
@@ -16,18 +18,22 @@ import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOIN
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
+import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito.`when`
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -261,6 +267,69 @@ class ConnectorRoomMembersTest {
 			activity.getString(R.string.connector_room_members_loading),
 			memberText(dialog2),
 		)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun recreationReopensFilteredMembersOnlyWhileOpenAndSessionCurrent() {
+		val app = RuntimeEnvironment.getApplication()
+			as ConnectorConversationActivityTest.LifecycleApplication
+		val page = MemberPage(
+			listOf(
+				Member("@alice:example.org", "Alice", JOINED),
+				Member("@bob:example.org", "Bob", JOINED),
+			),
+		)
+		val connector = FakeMembersConnector(pages = ArrayDeque(List(3) { page }))
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+		fun open(state: Bundle? = null) =
+			Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent).also {
+				it.get().setTheme(R.style.BriarTheme)
+				it.create(state).start().resume().visible()
+				shadowOf(it.get().mainLooper).idle()
+			}
+		fun recreate(
+			from: ActivityController<ConnectorConversationActivity>,
+		): ActivityController<ConnectorConversationActivity> {
+			val saved = Bundle()
+			from.saveInstanceState(saved).pause().stop().destroy()
+			return open(saved)
+		}
+
+		val first = open()
+		first.get().showRoomMembers()
+		shadowOf(first.get().mainLooper).idle()
+		val original = first.get().activeMembersDialog!!
+		ConnectorConversationActivity.MemberListView.findIn(original)!!.filter.setText("bo")
+
+		val second = recreate(first)
+		val reopened = second.get().activeMembersDialog!!
+		assertFalse(original.isShowing)
+		assertTrue(reopened.isShowing)
+		assertEquals(2, connector.loadCalls)
+		val content = ConnectorConversationActivity.MemberListView.findIn(reopened)!!
+		assertEquals("bo", content.filter.text.toString())
+		assertTrue(content.renderedText().contains("@bob:example.org"))
+		assertFalse(content.renderedText().contains("Alice"))
+		content.filter.setText("")
+		assertTrue(content.renderedText().contains("Alice"))
+
+		reopened.dismiss()
+		shadowOf(second.get().mainLooper).idle()
+		val third = recreate(second)
+		assertNull(third.get().activeMembersDialog)
+
+		third.get().showRoomMembers()
+		shadowOf(third.get().mainLooper).idle()
+		connector.current = false
+		assertNull(recreate(third).get().activeMembersDialog)
+		assertEquals(3, connector.loadCalls)
 	}
 
 	@Test
