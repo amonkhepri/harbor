@@ -2,6 +2,7 @@ package org.briarproject.briar.android.contact
 
 import android.app.Activity
 import android.app.Application
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -132,11 +133,7 @@ internal class MatrixActiveNotifications(
 			)
 			.setContentIntent(pending)
 			.build()
-		try {
-			manager.notify("matrix:${room.threadId}", 0, notification)
-		} catch (e: SecurityException) {
-			// Permission can be revoked between the check and notify().
-		}
+		MatrixPostedNotifications.post(app, room.threadId, notification)
 	}
 
 	fun close() {
@@ -151,6 +148,62 @@ internal class MatrixActiveNotifications(
 	override fun onActivityPaused(activity: Activity) {
 		if (resumed === activity) resumed = null
 	}
+	override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+	override fun onActivityStarted(activity: Activity) = Unit
+	override fun onActivityStopped(activity: Activity) = Unit
+	override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+	override fun onActivityDestroyed(activity: Activity) = Unit
+}
+
+/**
+ * Remembers which room alerts this process posted, so they can be dismissed once stale. It outlives
+ * the inbox-scoped notifier: tapping an alert rebuilds the task and closes that notifier.
+ */
+internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbacks {
+	private var app: Application? = null
+	private val rooms = HashSet<String>()
+
+	@Synchronized
+	fun post(application: Application, room: String, notification: Notification) {
+		if (app !== application) {
+			app?.unregisterActivityLifecycleCallbacks(this)
+			application.registerActivityLifecycleCallbacks(this)
+			app = application
+			rooms.clear()
+		}
+		try {
+			NotificationManagerCompat.from(application).notify(tag(room), 0, notification)
+			rooms.add(room)
+		} catch (e: SecurityException) {
+			// Permission can be revoked between the check and notify().
+		}
+	}
+
+	@Synchronized
+	fun cancelAll() {
+		rooms.toList().forEach(::cancel)
+	}
+
+	@Synchronized
+	private fun cancel(room: String) {
+		val application = app ?: return
+		if (rooms.remove(room)) NotificationManagerCompat.from(application).cancel(tag(room), 0)
+	}
+
+	private fun tag(room: String) = "matrix:$room"
+
+	override fun onActivityResumed(activity: Activity) {
+		if (activity !is ConnectorConversationActivity) return
+		val intent = activity.intent
+		if (intent.getStringExtra(ConnectorConversationActivity.SOURCE_ID) !=
+			ConnectorSources.MATRIX_ID
+		) {
+			return
+		}
+		intent.getStringExtra(ConnectorConversationActivity.THREAD_ID)?.let(::cancel)
+	}
+
+	override fun onActivityPaused(activity: Activity) = Unit
 	override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
 	override fun onActivityStarted(activity: Activity) = Unit
 	override fun onActivityStopped(activity: Activity) = Unit

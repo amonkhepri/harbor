@@ -1,6 +1,9 @@
 package org.briarproject.briar.android.matrix
 
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.os.Looper
@@ -22,6 +25,7 @@ import androidx.savedstate.SavedStateRegistryController
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
+import org.briarproject.briar.android.contact.MatrixPostedNotifications
 import org.briarproject.briar.api.android.LockManager
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
@@ -155,6 +159,32 @@ class MatrixSetupActivityTest {
 		shadowOf(Looper.getMainLooper()).idle()
 		assertEquals(View.GONE, copy.visibility)
 		assertFalse(copy.performClick())
+	}
+
+	@Test fun onlyConfirmedSignOutCancelsPostedMatrixAlerts() {
+		val (activity, _) = attachReadySetupActivity(FakeJoinSession())
+		val manager = activity.getSystemService(NotificationManager::class.java)!!
+		manager.createNotificationChannel(
+			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
+		)
+		val alert = Notification.Builder(activity, "contacts")
+			.setSmallIcon(R.drawable.notification_private_message)
+			.build()
+		listOf("room-a", "room-b").forEach {
+			MatrixPostedNotifications.post(activity.application, it, alert)
+		}
+		manager.notify(7, alert)
+		manager.notify("unrelated", 0, alert)
+
+		activity.confirmSignOut(false)
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(4, manager.activeNotifications.size)
+		activity.confirmSignOut(true)
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(
+			setOf(null, "unrelated"),
+			manager.activeNotifications.map { it.tag }.toSet(),
+		)
 	}
 
 	@Test fun signInHomeserverShowsDiscoveredHostBesideCredentialsAndClearsOnBackNavigation() {

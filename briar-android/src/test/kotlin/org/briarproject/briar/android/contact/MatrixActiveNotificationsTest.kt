@@ -2,9 +2,11 @@ package org.briarproject.briar.android.contact
 
 import android.app.Activity
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.api.connector.ConnectorMessage
@@ -312,6 +314,40 @@ class MatrixActiveNotificationsTest {
 		notifier.update(connector, session2, listOf(room)) { true }
 		Mockito.verify(connector, Mockito.never()).getRecentMessageReadResult("room", 50)
 		assertEquals(1, scheduled)
+	}
+
+	@Test fun resumingARoomCancelsOnlyItsPostedAlert() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = app.getSystemService(NotificationManager::class.java)
+		manager.createNotificationChannel(
+			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
+		)
+		val alert = Notification.Builder(app, "contacts")
+			.setSmallIcon(R.drawable.notification_private_message)
+			.build()
+		listOf("room-a", "room-b").forEach { MatrixPostedNotifications.post(app, it, alert) }
+		// Neither a Briar alert nor a Matrix tag from an earlier process is tracked.
+		manager.notify(7, alert)
+		manager.notify("matrix:room-earlier", 0, alert)
+		fun tags() = manager.activeNotifications.map { it.tag }.toSet()
+		val conversation = Mockito.mock(ConnectorConversationActivity::class.java)
+		fun resume(source: String, room: String) {
+			Mockito.`when`(conversation.intent).thenReturn(
+				Intent()
+					.putExtra(ConnectorConversationActivity.SOURCE_ID, source)
+					.putExtra(ConnectorConversationActivity.THREAD_ID, room),
+			)
+			MatrixPostedNotifications.onActivityResumed(conversation)
+		}
+
+		resume(ConnectorSources.TELEGRAM.id, "room-a")
+		resume(ConnectorSources.MATRIX_ID, "room-earlier")
+		assertEquals(setOf(null, "matrix:room-a", "matrix:room-b", "matrix:room-earlier"), tags())
+		resume(ConnectorSources.MATRIX_ID, "room-a")
+		assertEquals(setOf(null, "matrix:room-b", "matrix:room-earlier"), tags())
+		// onNewIntent replaces the intent before the activity resumes again.
+		resume(ConnectorSources.MATRIX_ID, "room-b")
+		assertEquals(setOf(null, "matrix:room-earlier"), tags())
 	}
 
 	@Test fun sourceQualifiedNotificationIntentStructureAndNoContentExposure() {

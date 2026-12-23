@@ -4,6 +4,7 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import org.briarproject.briar.android.connector.ConnectorDraftStore
+import org.briarproject.briar.android.contact.MatrixPostedNotifications
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -289,6 +290,8 @@ internal class MatrixSetupViewModel(
 			try {
 				handle?.cancel()
 				session.logout()
+				// On the main thread, so it cannot interleave with a pending alert post.
+				mainExecutor.execute { MatrixPostedNotifications.cancelAll() }
 			} finally {
 				ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID)
 			}
