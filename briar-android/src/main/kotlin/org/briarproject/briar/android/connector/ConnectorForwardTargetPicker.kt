@@ -3,14 +3,17 @@ package org.briarproject.briar.android.connector
 import android.content.Context
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.Spinner
 import android.widget.TextView
-import android.view.View
 import androidx.appcompat.app.AlertDialog
 import org.briarproject.briar.R
+import org.briarproject.briar.android.matrix.MatrixShareTargetActivity.Companion.roomServerDomain
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 
@@ -74,6 +77,9 @@ internal object ConnectorForwardTargetPicker {
 		val snapshot = targets.toList()
 		val labels = pickerLabels(snapshot)
 		var visibleTargets = snapshot
+		val domains = snapshot.map { roomServerDomain(it.threadId) }
+		val servers = domains.filterNotNull().distinct().sorted()
+		var selectedServer: String? = null
 		val search = EditText(context).apply {
 			setSingleLine()
 			id = android.R.id.input
@@ -88,8 +94,11 @@ internal object ConnectorForwardTargetPicker {
 		}
 		fun updateResults(query: String) {
 			val visible = snapshot.indices.filter {
-				labels[it].contains(query, ignoreCase = true) ||
-					snapshot[it].threadId.contains(query, ignoreCase = true)
+				(selectedServer == null || domains[it] == selectedServer) &&
+					(
+						labels[it].contains(query, ignoreCase = true) ||
+							snapshot[it].threadId.contains(query, ignoreCase = true)
+						)
 			}
 			visibleTargets = visible.map { snapshot[it] }
 			adapter.clear()
@@ -116,6 +125,14 @@ internal object ConnectorForwardTargetPicker {
 		val content = LinearLayout(context).apply {
 			orientation = LinearLayout.VERTICAL
 			addView(search)
+			if (servers.size > 1) {
+				addServerFilter(this, servers) { server ->
+					if (server != selectedServer) {
+						selectedServer = server
+						updateResults(search.text.toString())
+					}
+				}
+			}
 			addView(
 				list,
 				LinearLayout.LayoutParams(
@@ -160,6 +177,37 @@ internal object ConnectorForwardTargetPicker {
 		}
 		dialog.show()
 		return dialog
+	}
+
+	/** Adds a labelled server Spinner; [onSelected] receives null for all servers. */
+	private fun addServerFilter(
+		parent: LinearLayout,
+		servers: List<String>,
+		onSelected: (String?) -> Unit,
+	) {
+		val context = parent.context
+		val options = listOf(context.getString(R.string.matrix_share_all_servers)) + servers
+		val adapter = ArrayAdapter(context, android.R.layout.simple_list_item_1, options)
+		adapter.setDropDownViewResource(android.R.layout.simple_list_item_activated_1)
+		val spinner = Spinner(context).apply {
+			id = R.id.connectorForwardServerFilter
+			prompt = context.getString(R.string.matrix_share_server_filter)
+			minimumHeight = (48 * resources.displayMetrics.density).toInt()
+			this.adapter = adapter
+			onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+				override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) =
+					onSelected(servers.getOrNull(position - 1))
+
+				override fun onNothingSelected(parent: AdapterView<*>?) = onSelected(null)
+			}
+		}
+		parent.addView(
+			TextView(context).apply {
+				setText(R.string.matrix_share_server_filter)
+				labelFor = spinner.id
+			},
+		)
+		parent.addView(spinner)
 	}
 
 	private fun preview(text: String): String {

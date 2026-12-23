@@ -6,6 +6,7 @@ import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ListView
+import android.widget.Spinner
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import org.briarproject.briar.R
@@ -192,6 +193,71 @@ class ConnectorForwardTargetPickerTest {
 			untitledConfirm.findViewById<android.widget.TextView>(android.R.id.message)!!
 		assertTrue(untitledMessage.text.contains("!u:example.org"))
 		assertFalse(untitledMessage.text.contains("(!u:example.org)"))
+	}
+
+	@Test
+	fun testServerFilterNarrowsDuplicateTitlesAndCombinesWithText() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val alpha = createThread("!a:Alpha.example", "Team")
+		val beta = createThread("!b:beta.example:8448", "Team")
+		val other = createThread("!c:alpha.example", "Other")
+		val malformed = createThread("!broken", "Team")
+		var selected: ConnectorThread? = null
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+			activity,
+			listOf(beta, alpha, other, malformed),
+			{ selected = it },
+		)
+		val server = picker.findViewById<Spinner>(R.id.connectorForwardServerFilter)!!
+		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		assertEquals(
+			listOf(
+				activity.getString(R.string.matrix_share_all_servers),
+				"alpha.example",
+				"beta.example:8448",
+			),
+			(0 until server.adapter.count).map { server.adapter.getItem(it) },
+		)
+		fun choose(position: Int) {
+			server.setSelection(position)
+			ShadowLooper.idleMainLooper()
+		}
+
+		fun shown() = (0 until list.adapter.count).map { list.adapter.getItem(it) }
+
+		choose(1)
+		assertEquals(listOf("Team (!a:Alpha.example)", "Other"), shown())
+		search.setText("team")
+		assertEquals(listOf("Team (!a:Alpha.example)"), shown())
+		choose(2)
+		assertEquals(listOf("Team (!b:beta.example:8448)"), shown())
+		search.setText("other")
+		assertFalse(list.adapter.isEnabled(0))
+		search.setText("")
+		choose(0)
+		assertEquals(4, list.adapter.count)
+		choose(2)
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
+		assertEquals(beta, selected)
+	}
+
+	@Test
+	fun testSingleServerPickerHasNoServerFilter() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+			activity,
+			listOf(
+				createThread("!a:example.org", "Team"),
+				createThread("!b:EXAMPLE.org", "Team"),
+				createThread("!broken", "Broken"),
+			),
+			{},
+		)
+		assertNull(picker.findViewById<Spinner>(R.id.connectorForwardServerFilter))
+		assertEquals(3, picker.findViewById<ListView>(android.R.id.list)!!.adapter.count)
 	}
 
 	@Test
