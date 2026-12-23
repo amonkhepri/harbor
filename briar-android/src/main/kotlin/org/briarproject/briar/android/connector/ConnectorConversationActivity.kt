@@ -1626,6 +1626,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			visibility = View.GONE
 		}
 		val footer = TextView(context).apply { visibility = View.GONE }
+		val findMessages = Button(context).apply {
+			setText(R.string.connector_room_member_find_messages)
+			visibility = View.GONE
+		}
 		val scroll = ScrollView(context)
 		private val scrollContent = LinearLayout(context).apply { orientation = VERTICAL }
 		private var filterWatcher: TextWatcher? = null
@@ -1658,6 +1662,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 			scroll.addView(scrollContent, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+			addView(findMessages, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
 		}
 
 		fun setFilterWatcher(watcher: TextWatcher?) {
@@ -1773,14 +1778,16 @@ class ConnectorConversationActivity : BriarActivity() {
 			.create()
 		activeMembersDialog = dialog
 		var loadedMembers = false
-		fun updateCopyButton(selected: ConnectorRoomMembers.Member?) {
+		fun updateMemberActions(selected: ConnectorRoomMembers.Member?) {
+			content.findMessages.visibility = if (loadedMembers) View.VISIBLE else View.GONE
+			content.findMessages.isEnabled = loadedMembers && selected != null
 			val copyButton = dialog.getButton(DialogInterface.BUTTON_NEUTRAL) ?: return
 			copyButton.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			copyButton.isEnabled = loadedMembers &&
 				selected != null &&
 				canonicalMemberUserId(selected.userId) != null
 		}
-		content.onSelectionChanged = ::updateCopyButton
+		content.onSelectionChanged = ::updateMemberActions
 		dialog.setOnCancelListener { cancelled.set(true) }
 		dialog.setOnDismissListener {
 			cancelled.set(true)
@@ -1859,6 +1866,14 @@ class ConnectorConversationActivity : BriarActivity() {
 			onAction { content.selectedMember?.let { copyRoomMemberId(it.userId) } }
 		}
 		dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.setOnClickListener { onAction(::load) }
+		content.findMessages.setOnClickListener {
+			onAction {
+				content.selectedMember?.let {
+					dialog.dismiss()
+					findMessagesFrom(it)
+				}
+			}
+		}
 		load()
 	}
 
@@ -2861,6 +2876,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		findOutgoingOnly?.isChecked = false
 		findAcrossLines?.isChecked = false
 		updateFindUi()
+	}
+
+	/** Starts a fresh find over loaded messages, using the name that timeline rows show. */
+	private fun findMessagesFrom(member: ConnectorRoomMembers.Member) {
+		closeFind()
+		toggleFind()
+		findSender?.setText(member.label)
 	}
 
 	private fun toggleFind() {
