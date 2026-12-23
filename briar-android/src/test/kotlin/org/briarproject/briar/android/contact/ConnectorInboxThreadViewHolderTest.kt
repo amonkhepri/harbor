@@ -301,6 +301,35 @@ class ConnectorInboxThreadViewHolderTest {
 		)
 	}
 
+	@Test
+	fun videoPreviewKeepsOutgoingPrefixAndRebindsRecycledRows() {
+		val holder = createHolder()
+		val context = holder.itemView.context
+		val preview = holder.itemView.findViewById<TextView>(R.id.connectorThreadPreview)
+		val video = FakeConnectorInboxThreadItem(
+			connectorSource = ConnectorSources.MATRIX,
+			previewType = ConnectorMessageType.FILE,
+			previewText = "clip.mp4",
+			previewMediaKind = ConnectorMediaKind.VIDEO,
+		)
+		for (outgoing in listOf(false, true)) {
+			fun assertPreview(kind: ConnectorMediaKind?, expected: String) {
+				val item = video.copy(previewMediaKind = kind, isLastMessageOutgoing = outgoing)
+				holder.bind(item) { _, _ -> }
+				val label = if (outgoing) {
+					context.getString(R.string.connector_thread_preview_outgoing, expected)
+				} else {
+					expected
+				}
+				assertEquals(label, preview.text.toString())
+			}
+			assertPreview(ConnectorMediaKind.VIDEO, "Video")
+			assertPreview(ConnectorMediaKind.AUDIO, "Audio")
+			assertPreview(null, "File")
+			assertPreview(ConnectorMediaKind.VIDEO, "Video")
+		}
+	}
+
 	private fun createHolder(): ConnectorInboxThreadViewHolder {
 		RuntimeEnvironment.getApplication().setTheme(R.style.BriarTheme)
 		EmojiManager.install(GoogleEmojiProvider())

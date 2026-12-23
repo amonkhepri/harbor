@@ -204,7 +204,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 				latestMessageText = latest?.bodyText ?: "",
 				isLatestMessageOutgoing = latest?.isOutgoing ?: false,
 				latestMessageType = latest?.type ?: ConnectorMessageType.TEXT,
-				latestMediaKind = if (latest?.isAudio == true) ConnectorMediaKind.AUDIO else null,
+				latestMediaKind = latest?.let(::mediaKind),
 				unreadCount = snapshot.unreadCount,
 				isMarkedUnread = snapshot.isMarkedUnread,
 				topic = snapshot.topic,
@@ -467,7 +467,18 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		return client.downloadFile(attachment, destinationDir, isCancelled)
 	}
 
+	private fun mediaKind(message: MatrixMessageSnapshot): ConnectorMediaKind? {
+		if (message.isAudio) return ConnectorMediaKind.AUDIO
+		if (message.type != ConnectorMessageType.FILE) return null
+		val mimeType = message.attachment?.mimeType?.trim() ?: return null
+		val isVideo = mimeType.matches(MIME_TYPE_REGEX) &&
+			mimeType.startsWith("video/", ignoreCase = true)
+		return if (isVideo) ConnectorMediaKind.VIDEO else null
+	}
+
 	companion object {
+		private val MIME_TYPE_REGEX = Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+")
+
 		/** Overall wall-clock budget for [getRecentThreads]'s per-room preview loop (MX-034). */
 		const val DEFAULT_RECENT_THREADS_BUDGET_MS: Long = 10_000L
 

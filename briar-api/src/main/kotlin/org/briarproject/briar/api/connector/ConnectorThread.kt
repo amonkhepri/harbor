@@ -23,4 +23,5 @@ data class ConnectorThread(
 
 enum class ConnectorMediaKind {
 	AUDIO,
+	VIDEO,
 }
