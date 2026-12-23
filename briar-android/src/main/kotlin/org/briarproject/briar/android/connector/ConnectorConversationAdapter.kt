@@ -800,6 +800,21 @@ internal class ConnectorConversationAdapter(
 					reaction.key,
 					reaction.count,
 				)
+				val countDescription = resources.getQuantityString(
+					R.plurals.connector_reaction_chip_description,
+					reaction.count,
+					reaction.key,
+					reaction.count,
+				)
+				contentDescription = if (reaction.isOwn) {
+					resources.getString(
+						R.string.connector_reaction_chip_description_own,
+						countDescription,
+						resources.getString(R.string.connector_reaction_own_state),
+					)
+				} else {
+					countDescription
+				}
 				isSelected = reaction.isOwn
 				ViewCompat.setStateDescription(
 					this,

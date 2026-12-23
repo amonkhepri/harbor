@@ -2476,6 +2476,59 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun reactionChipsAnnouncePluralizedCountAndOwnStateAndClearOnRecycle() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val ownState = activity.getString(R.string.connector_reaction_own_state)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$chips",
+			1_000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+			reactions = listOf(
+				ConnectorReactionSummary("👍", 1, isOwn = true, senderIds = listOf("@me:example.org")),
+				ConnectorReactionSummary("🎉", 3, senderIds = listOf("@a:example.org")),
+				ConnectorReactionSummary("🔥", 1, senderIds = listOf("@b:example.org")),
+				ConnectorReactionSummary("❤️", 3, isOwn = true, senderIds = listOf("@me:example.org")),
+			),
+		)
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		holder.bind(item)
+		val chips = view.findViewById<ViewGroup>(R.id.connectorReactionChips)
+
+		fun chip(index: Int) = chips.getChildAt(index) as TextView
+		assertEquals("👍, 1 reaction, You reacted", chip(0).contentDescription.toString())
+		assertEquals("🎉, 3 reactions", chip(1).contentDescription.toString())
+		assertEquals("🔥, 1 reaction", chip(2).contentDescription.toString())
+		assertEquals("❤️, 3 reactions, You reacted", chip(3).contentDescription.toString())
+		assertEquals("👍 1", chip(0).text.toString())
+		assertTrue(chip(0).isSelected)
+		assertEquals(ownState, ViewCompat.getStateDescription(chip(0))?.toString())
+		assertFalse(chip(1).isSelected)
+		assertNull(ViewCompat.getStateDescription(chip(1)))
+		assertTrue(chip(1).isLongClickable)
+
+		holder.bind(item.copy(reactions = emptyList()))
+		assertEquals(0, chips.childCount)
+		assertEquals(View.GONE, chips.visibility)
+
+		holder.bind(item)
+		assertEquals(4, chips.childCount)
+		holder.bind(
+			item.copy(
+				reactions = listOf(ConnectorReactionSummary("🎉", 3, senderIds = listOf("@a:example.org"))),
+			),
+		)
+		assertEquals(1, chips.childCount)
+		assertEquals("🎉, 3 reactions", chip(0).contentDescription.toString())
+		assertFalse(chip(0).isSelected)
+		assertNull(ViewCompat.getStateDescription(chip(0)))
+	}
+
+	@Test
 	fun ownedAndRemoteReactionChipsOfEqualCountStayDistinctAfterRecycling() {
 		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
 		val parent = FrameLayout(activity)

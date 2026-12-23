@@ -6,5 +6,10 @@
 	<string name="connector_link_inspect_copy">Copy link</string>
 	<string name="connector_link_copied_toast">Link copied</string>
 	<string name="connector_reaction_own_state">You reacted</string>
+	<plurals name="connector_reaction_chip_description">
+		<item quantity="one">%1$s, %2$d reaction</item>
+		<item quantity="other">%1$s, %2$d reactions</item>
+	</plurals>
+	<string name="connector_reaction_chip_description_own">%1$s, %2$s</string>
 	<string name="connector_show_exact_times">Show exact times</string>
 </resources>
