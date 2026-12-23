@@ -4,6 +4,7 @@
 	<string name="connector_message_show_less">Show less</string>
 	<string name="connector_link_inspect_title">Inspect link</string>
 	<string name="connector_link_inspect_copy">Copy link</string>
+	<string name="connector_link_inspect_open">Open link</string>
 	<string name="connector_link_copied_toast">Link copied</string>
 	<string name="connector_reaction_own_state">You reacted</string>
 	<plurals name="connector_reaction_chip_description">

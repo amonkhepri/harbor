@@ -762,11 +762,20 @@ internal class ConnectorConversationAdapter(
 		private fun showLinkInspectionDialog(url: String) {
 			val activity = findActivity(itemView.context)
 			if (activity != null && (activity.isFinishing || activity.isDestroyed)) return
+			// Captured now because recycling the row clears the holder's callback.
+			val openHandler = onLinkClicked
 			val dialog = AlertDialog.Builder(itemView.context, R.style.BriarDialogTheme)
 				.setTitle(R.string.connector_link_inspect_title)
 				.setMessage(url)
 				.setPositiveButton(R.string.connector_link_inspect_copy) { _, _ ->
 					copyLinkToClipboard(itemView.context, url)
+				}
+				.setNeutralButton(R.string.connector_link_inspect_open) { _, _ ->
+					if (openHandler != null) {
+						openHandler(url)
+					} else {
+						ConnectorMessageLinks.showLinkDialog(itemView, url)
+					}
 				}
 				.setNegativeButton(R.string.close, null)
 				.show()

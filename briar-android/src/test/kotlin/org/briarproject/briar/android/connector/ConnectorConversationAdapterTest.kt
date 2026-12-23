@@ -2330,7 +2330,7 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
-	fun longPressSecondLinkShowsLiteralTargetAndCopiesWithoutLaunchingBrowser() {
+	fun longPressSecondLinkShowsLiteralTargetAndOpensOnlyOnExplicitAction() {
 		ShadowDialog.reset()
 		ShadowToast.reset()
 		ShadowLog.clear()
@@ -2340,9 +2340,11 @@ class ConnectorConversationAdapterTest {
 		val firstUrl = "https://first.example/overview"
 		val secondUrl =
 			"https://second.example:8443/path/to/doc?ref=1&next=https%3A%2F%2Fother.test#details"
+		val openedUrls = mutableListOf<String>()
 		val adapter = ConnectorConversationAdapter(
 			onReplyClicked = { },
 			onCopyClicked = { },
+			onLinkClicked = { openedUrls.add(it) },
 		)
 		val item = ConnectorConversationMessageItem(
 			ConnectorSources.MATRIX,
@@ -2408,6 +2410,7 @@ class ConnectorConversationAdapterTest {
 		assertTrue(activity.supportFragmentManager.fragments.isEmpty())
 		assertNull(shadowOf(activity).nextStartedActivity)
 		assertNull(holder.latestPopupMenu)
+		assertTrue(openedUrls.isEmpty())
 
 		val copyButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
 		assertEquals(
@@ -2437,6 +2440,33 @@ class ConnectorConversationAdapterTest {
 		shadowOf(Looper.getMainLooper()).idle()
 		assertEquals("keep-me", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
 		assertNull(shadowOf(activity).nextStartedActivity)
+		assertTrue("Copy link and Close must not open", openedUrls.isEmpty())
+
+		longPressAt(3_000L, x, y)
+		val openDialog = ShadowDialog.getLatestDialog() as AlertDialog
+		val openButton = openDialog.getButton(DialogInterface.BUTTON_NEUTRAL)
+		assertEquals(
+			activity.getString(R.string.connector_link_inspect_open),
+			openButton.text.toString(),
+		)
+		assertTrue(openedUrls.isEmpty())
+		openButton.performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(listOf(secondUrl), openedUrls)
+		assertFalse(openDialog.isShowing)
+
+		adapter.onLinkClicked = null
+		adapter.onBindViewHolder(holder, 0)
+		longPressAt(4_000L, x, y)
+		assertTrue(activity.supportFragmentManager.fragments.isEmpty())
+		(ShadowDialog.getLatestDialog() as AlertDialog)
+			.getButton(DialogInterface.BUTTON_NEUTRAL)
+			.performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		activity.supportFragmentManager.executePendingTransactions()
+		val fallback = activity.supportFragmentManager.fragments.single() as LinkDialogFragment
+		assertEquals(secondUrl, fallback.arguments?.getString("url"))
+		assertEquals(listOf(secondUrl), openedUrls)
 
 		ShadowToast.reset()
 		ConnectorConversationAdapter.copyLinkToClipboard(activity, secondUrl, sdkInt = 33)
