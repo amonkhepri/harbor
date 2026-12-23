@@ -1,6 +1,13 @@
 package org.briarproject.briar.android.contact
 
 import android.app.Application
+import android.app.Activity
+import android.os.Looper.getMainLooper
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import org.briarproject.briar.android.connector.ConnectorDraftStore
+import org.junit.After
+import org.robolectric.Robolectric
 import android.view.LayoutInflater
 import android.widget.TextView
 import android.widget.ImageView
@@ -329,6 +336,75 @@ class ConnectorInboxThreadViewHolderTest {
 			assertPreview(ConnectorMediaKind.VIDEO, "Video")
 		}
 	}
+
+	@After
+	fun clearDrafts() = ConnectorDraftStore.clearAll()
+
+	@Test
+	fun returningToInboxRebindsAddedChangedAndClearedDrafts() {
+		val room = matrixItem(null).copy(previewText = "last message")
+		val controller = Robolectric.buildActivity(Activity::class.java)
+		val activity = controller.get()
+		activity.setTheme(R.style.BriarTheme)
+		EmojiManager.install(GoogleEmojiProvider())
+		controller.setup()
+		val list = RecyclerView(activity)
+		list.layoutManager = LinearLayoutManager(activity)
+		val adapter = InboxThreadAdapter(object : OnInboxThreadClickListener {
+			override fun onBriarItemClick(view: android.view.View, item: ContactListItem) = Unit
+			override fun onConnectorItemClick(view: android.view.View, item: ConnectorInboxThreadItem) = Unit
+		})
+		list.adapter = adapter
+		activity.setContentView(list)
+		adapter.submitList(listOf(room))
+
+		fun returnAndRead(): String {
+			controller.windowFocusChanged(false).windowFocusChanged(true)
+			shadowOf(getMainLooper()).idle()
+			val row = list.findViewHolderForAdapterPosition(0)!!.itemView
+			return row.findViewById<TextView>(R.id.connectorThreadPreview).text.toString()
+		}
+
+		assertEquals("last message", returnAndRead())
+		setDraft("first")
+		assertEquals("Draft: first", returnAndRead())
+		setDraft(" second\n\n line\u2028end ")
+		assertEquals("Draft: second line end", returnAndRead())
+		setDraft(" \n\u200B\u00A0")
+		assertEquals("last message", returnAndRead())
+		setDraft("third")
+		assertEquals("Draft: third", returnAndRead())
+		ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID)
+		assertEquals("last message", returnAndRead())
+	}
+
+	@Test
+	fun draftPreviewIsBoundedAndLimitedToJoinedMatrixRooms() {
+		val room = matrixItem(null)
+		setDraft("a".repeat(119) + "\uD83D\uDE00tail")
+		assertEquals(
+			"a".repeat(119) + "\uD83D\uDE00",
+			matrixDraftPreview(room),
+		)
+		ConnectorDraftStore.setDraft(ConnectorSources.TELEGRAM_ID, "123", "synthetic")
+		val others = listOf(
+			room.copy(isInvited = true),
+			room.copy(connectorSource = ConnectorSources.TELEGRAM),
+			room.copy(connectorThreadId = "456"),
+		)
+		val holder = createHolder()
+		val preview = holder.itemView.findViewById<TextView>(R.id.connectorThreadPreview)
+		for (other in others) {
+			assertEquals(null, matrixDraftPreview(other))
+			holder.bind(room) { _, _ -> }
+			holder.bind(other) { _, _ -> }
+			val expected = if (other.isInvited) "Invitation" else "No recent text"
+			assertEquals(expected, preview.text.toString())
+		}
+	}
+
+	private fun setDraft(draft: String) =
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "123", draft)
 
 	private fun createHolder(): ConnectorInboxThreadViewHolder {
 		RuntimeEnvironment.getApplication().setTheme(R.style.BriarTheme)
