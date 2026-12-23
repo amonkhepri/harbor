@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Matrix
 import android.os.Bundle
 import android.view.Menu
@@ -157,6 +158,11 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) {
 			menu.addImageFit(loaded) { findViewById<PhotoView>(R.id.connectorImageView).fitImage() }
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
+			menu.addImageBackdrop(loaded, viewer.lightBackdrop) {
+				viewer.lightBackdrop = !viewer.lightBackdrop
+				findViewById<View>(R.id.connectorImageRoot).showBackdrop(viewer.lightBackdrop)
+				invalidateOptionsMenu()
+			}
 			menu.addImageDetails(this, loaded)
 		}
 		return true
@@ -167,6 +173,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		setContentView(R.layout.activity_connector_image_viewer)
 		// The overlay theme has no window action bar, so supply the toolbar for title and up.
 		setUpCustomToolbar(false)
+		findViewById<View>(R.id.connectorImageRoot).showBackdrop(viewer.lightBackdrop)
 		val photoView: PhotoView = findViewById(R.id.connectorImageView)
 		val progress: ProgressBar = findViewById(R.id.connectorImageProgress)
 		val error: TextView = findViewById(R.id.connectorImageError)
@@ -219,6 +226,26 @@ internal fun Menu.addImageRotate(image: ImageState.Loaded?, onRotate: () -> Unit
 	}
 }
 
+/** Colours only the view behind the image, so transparent artwork stays visible. */
+internal fun View.showBackdrop(light: Boolean) =
+	setBackgroundColor(if (light) Color.WHITE else Color.BLACK)
+
+internal fun Menu.addImageBackdrop(
+	image: ImageState.Loaded?,
+	light: Boolean,
+	onToggle: () -> Unit,
+) {
+	if (image == null) return
+	add(R.string.matrix_image_light_background).apply {
+		isCheckable = true
+		isChecked = light
+		setOnMenuItemClickListener {
+			onToggle()
+			true
+		}
+	}
+}
+
 internal fun Menu.addImageDetails(context: Context, image: ImageState.Loaded?) {
 	if (image == null) return
 	add(R.string.matrix_image_details).setOnMenuItemClickListener {
@@ -254,6 +281,9 @@ internal class ConnectorImageViewerState(
 	) -> ImageState.Loaded? = { ConnectorImageViewerActivity.decodeImage(it) },
 ) : ViewModel() {
 	val image = MutableLiveData<ImageState>()
+
+	/** Kept for this viewer only, across recreation; never written to settings. */
+	var lightBackdrop = false
 
 	@Volatile private var cleared = false
 

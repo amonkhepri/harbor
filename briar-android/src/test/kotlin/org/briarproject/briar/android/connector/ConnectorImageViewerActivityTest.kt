@@ -3,6 +3,8 @@ package org.briarproject.briar.android.connector
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
 import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
@@ -301,6 +303,44 @@ class ConnectorImageViewerActivityTest {
 	private fun exactly(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
 
 	private fun bitmap() = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888)
+
+	@Test
+	fun backdropSwitchKeepsZoomAndTransparentPixels() {
+		val source = bitmap().apply { setPixel(1, 0, Color.argb(128, 0, 0, 0)) }
+		fun pixels() = IntArray(8).also { source.getPixels(it, 0, 4, 0, 0, 4, 2) }
+		val original = pixels()
+		val layout = viewerLayout()
+		val photo = layout.findViewById<PhotoView>(R.id.connectorImageView).apply {
+			layout(0, 0, 800, 800)
+			showImage(source)
+			setScale(2f, false)
+		}
+		val zoomed = photo.displayRect.let { listOf(it.left, it.top, it.right, it.bottom) }
+		val toolbar = layout.findViewById<Toolbar>(R.id.toolbar)
+		val viewer = ConnectorImageViewerState()
+		toolbar.menu.addImageBackdrop(null, false) {}
+		assertEquals(0, toolbar.menu.size())
+
+		for (light in listOf(true, false)) {
+			toolbar.menu.clear()
+			val loaded = ImageState.Loaded(source, 4, 2, "image/png")
+			toolbar.menu.addImageBackdrop(loaded, viewer.lightBackdrop) {
+				viewer.lightBackdrop = !viewer.lightBackdrop
+				layout.showBackdrop(viewer.lightBackdrop)
+			}
+			val item = toolbar.menu.getItem(0)
+			assertEquals(!light, item.isChecked)
+			assertTrue(toolbar.menu.performIdentifierAction(item.itemId, 0))
+
+			val expected = if (light) Color.WHITE else Color.BLACK
+			assertEquals(expected, (layout.background as ColorDrawable).color)
+			assertEquals(2f, photo.scale, 0.01f)
+			val rect = photo.displayRect
+			assertEquals(zoomed, listOf(rect.left, rect.top, rect.right, rect.bottom))
+			assertSame(source, (photo.drawable as BitmapDrawable).bitmap)
+			assertArrayEquals(original, pixels())
+		}
+	}
 
 	@Test
 	fun normalOrientationIsUnchanged() {
