@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
 import android.os.Looper
+import android.text.Editable
 import android.text.Spanned
+import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
 import android.view.KeyEvent
 import android.view.View
@@ -88,6 +90,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
+import org.robolectric.util.ReflectionHelpers.callInstanceMethod
 import org.robolectric.util.ReflectionHelpers.getField
 import org.robolectric.util.ReflectionHelpers.setField
 import java.io.File
@@ -1067,6 +1070,23 @@ class ConnectorConversationActivityTest {
 		assertEquals(before, selected())
 		assertEquals("draft", compose.text.toString())
 		assertTrue(connector.sentTexts.isEmpty())
+
+		val countView = activity.findViewById<TextView>(R.id.connectorConversationFindCount)
+		var countWrites = 0
+		countView.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				countWrites++
+			}
+		})
+		query.setText("absent")
+		callInstanceMethod<Unit>(activity, "updateFindUi")
+		assertEquals(
+			app.getString(R.string.connector_conversation_find_no_matches),
+			countView.text.toString(),
+		)
+		assertEquals(1, countWrites)
 	}
 
 	@Test

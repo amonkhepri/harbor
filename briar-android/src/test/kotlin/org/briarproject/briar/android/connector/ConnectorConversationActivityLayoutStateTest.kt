@@ -1,12 +1,24 @@
 package org.briarproject.briar.android.connector
 
+import android.app.Application
 import android.os.Parcel
 import android.os.Parcelable
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.TextView
+import org.briarproject.briar.R
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
 class ConnectorConversationActivityLayoutStateTest {
 
 	private class FakeParcelable : Parcelable {
@@ -58,5 +70,17 @@ class ConnectorConversationActivityLayoutStateTest {
 		assertTrue(shouldShowJumpToLatest(lastVisibleItemPosition = 0, itemCount = 2))
 		assertTrue(shouldShowJumpToLatest(lastVisibleItemPosition = 8, itemCount = 10))
 		assertTrue(shouldShowJumpToLatest(lastVisibleItemPosition = 25, itemCount = 50))
+	}
+
+	@Test
+	fun findMatchCountIsAPoliteLiveRegion() {
+		val app = RuntimeEnvironment.getApplication()
+		app.setTheme(R.style.BriarTheme)
+		val layout = LayoutInflater.from(app)
+			.inflate(R.layout.activity_connector_conversation, null)
+
+		val count = layout.findViewById<TextView>(R.id.connectorConversationFindCount)
+
+		assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, count.accessibilityLiveRegion)
 	}
 }
