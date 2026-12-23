@@ -14,10 +14,11 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.matrix.MatrixSetupViewModel
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
+import org.briarproject.briar.api.connector.ConnectorReplySender
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver.PreparedLeave
-import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorTextSender
+import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.briarproject.briar.api.matrix.MatrixAuthSession
@@ -51,6 +52,7 @@ class ConnectorConversationDraftTest {
 		var sendResult: Boolean = true,
 	) : ReadOnlyConnector,
 		ConnectorTextSender,
+		ConnectorReplySender,
 		ConnectorRoomLeaver {
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = enabled
@@ -64,6 +66,12 @@ class ConnectorConversationDraftTest {
 		override fun sendText(threadId: String, text: String): Boolean {
 			sendCount++
 			lastSentText = text
+			return sendResult
+		}
+
+		val repliedTo = mutableListOf<String>()
+		override fun sendReply(threadId: String, replyToMessageId: String, text: String): Boolean {
+			repliedTo.add(replyToMessageId)
 			return sendResult
 		}
 
@@ -144,6 +152,7 @@ class ConnectorConversationDraftTest {
 		setField(activity, "findNext", ImageButton(activity))
 		setField(activity, "connector", fakeConnector)
 		setField(activity, "textSender", fakeConnector)
+		setField(activity, "replySender", fakeConnector)
 		setField(activity, "sourceName", fakeConnector.source.displayName)
 		setField(activity, "threadId", threadId)
 		activity.ioExecutor = Executor { work.add(it) }
@@ -552,5 +561,115 @@ class ConnectorConversationDraftTest {
 
 		assertEquals("Unsent text", getComposeText(recreated).text.toString())
 		assertEquals("Unsent text", getComposeText(reopen()).text.toString())
+	}
+
+	private val target = ConnectorReplyTarget("\$event1", "Synthetic preview")
+
+	private fun leaveReplyDraft() {
+		val activity = createActivity()
+		activity.setReplyTarget(target)
+		getComposeText(activity).setText("Reply text")
+		pause(activity)
+	}
+
+	private fun storedReply() =
+		ConnectorDraftStore.getReply(ConnectorSources.MATRIX_ID, "!room1:matrix.org")
+
+	@Test
+	fun reopenedDraftIsSentAsReplyToSameEvent() {
+		leaveReplyDraft()
+
+		send(reopen(), "Reply text, edited")
+		work.removeAt(0).run()
+
+		assertEquals(listOf(target.messageId), fakeConnector.repliedTo)
+		assertEquals(0, fakeConnector.sendCount)
+		assertNull(storedReply())
+	}
+
+	@Test
+	fun cancelledReplyIsNotRestored() {
+		leaveReplyDraft()
+		val reopened = reopen()
+		reopened.setReplyTarget(null)
+		pause(reopened)
+
+		send(reopen(), "Reply text")
+		work.removeAt(0).run()
+
+		assertEquals(emptyList<String>(), fakeConnector.repliedTo)
+		assertEquals(1, fakeConnector.sendCount)
+	}
+
+	@Test
+	fun discardingDraftDropsSelectedReply() {
+		leaveReplyDraft()
+		val reopened = reopen()
+
+		ConnectorConversationActivity::class.java.getDeclaredMethod("confirmDiscardDraft")
+			.apply { isAccessible = true }
+			.invoke(reopened)
+		reopened.activeDiscardDraftDialog!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+		org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+		send(reopened, "Fresh text")
+		work.removeAt(0).run()
+
+		assertEquals(emptyList<String>(), fakeConnector.repliedTo)
+		assertNull(storedReply())
+	}
+
+	@Test
+	fun failedReplyAfterLeavingIsRetriedAsReply() {
+		leaveReplyDraft()
+		fakeConnector.sendResult = false
+		val activity = reopen()
+		send(activity, "Reply text")
+		setField(activity, "mDestroyed", true)
+		val reopened = reopen()
+		work.removeAt(0).run()
+
+		fakeConnector.sendResult = true
+		send(reopened, getComposeText(reopened).text.toString())
+		work.removeAt(0).run()
+
+		assertEquals(listOf(target.messageId, target.messageId), fakeConnector.repliedTo)
+		assertEquals(0, fakeConnector.sendCount)
+	}
+
+	@Test
+	fun earlierFailedReplyKeepsTargetWhenLaterSendSucceeds() {
+		leaveReplyDraft()
+		fakeConnector.sendResult = false
+		val activity = reopen()
+		send(activity, "Reply text")
+		setField(activity, "mDestroyed", true)
+		val reopened = reopen()
+		send(reopened, "Newer message")
+		work.removeAt(0).run()
+		fakeConnector.sendResult = true
+		work.removeAt(0).run()
+		pause(reopened)
+
+		assertEquals("Reply text", getComposeText(reopened).text.toString())
+		assertEquals(target, storedReply())
+	}
+
+	@Test
+	fun recreationFromEmptyViewStateKeepsStoredReply() {
+		fun attached() = createActivity().also {
+			getComposeText(it).id = 1
+			it.window.setContentView(getComposeText(it))
+		}
+		val state = Bundle()
+		state.putBundle("android:viewHierarchyState", attached().window.saveHierarchyState())
+		leaveReplyDraft()
+		val recreated = attached()
+
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onRestoreInstanceState", Bundle::class.java)
+			.apply { isAccessible = true }
+			.invoke(recreated, state)
+
+		assertEquals(target, storedReply())
 	}
 }

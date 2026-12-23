@@ -6,13 +6,15 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * In-memory store for room-qualified text drafts across conversation navigation (MX-049).
- * Preserves unsent text drafts per (sourceId, threadId) without disk persistence.
+ * Preserves unsent text drafts per (sourceId, threadId), each with its selected reply (MX-278),
+ * without disk persistence.
  */
 internal object ConnectorDraftStore {
 
 	private data class Key(val sourceId: String, val threadId: String)
 
 	private val drafts = ConcurrentHashMap<Key, String>()
+	private val replies = ConcurrentHashMap<Key, ConnectorReplyTarget>()
 	private val sends = AtomicInteger()
 	private val clearedAt = ConcurrentHashMap<String, Int>()
 	private val restored = ConcurrentHashMap<Key, Pair<String, Int>>()
@@ -37,14 +39,33 @@ internal object ConnectorDraftStore {
 		val key = Key(sourceId, threadId)
 		if (draft.isNullOrEmpty()) {
 			drafts.remove(key)
+			replies.remove(key)
 		} else {
 			drafts[key] = draft
 		}
 	}
 
+	fun getReply(sourceId: String?, threadId: String?): ConnectorReplyTarget? {
+		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty()) return null
+		return replies[Key(sourceId, threadId)]
+	}
+
+	/** Keeps [reply] only alongside a text draft, so set the draft first. */
+	fun setReply(sourceId: String?, threadId: String?, reply: ConnectorReplyTarget?) {
+		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty()) return
+		val key = Key(sourceId, threadId)
+		if (reply == null || !drafts.containsKey(key)) {
+			replies.remove(key)
+		} else {
+			replies[key] = reply
+		}
+	}
+
 	fun clearDraft(sourceId: String?, threadId: String?) {
 		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty()) return
-		drafts.remove(Key(sourceId, threadId))
+		val key = Key(sourceId, threadId)
+		drafts.remove(key)
+		replies.remove(key)
 	}
 
 	/** Numbers a send, ordering it against other sends and [clearSource]. */
@@ -52,7 +73,13 @@ internal object ConnectorDraftStore {
 
 	/** Puts unsent text over nothing or an older send's restored text, never a typed draft. */
 	@Synchronized
-	fun restoreUnsentDraft(sourceId: String?, threadId: String?, draft: String, send: Int) {
+	fun restoreUnsentDraft(
+		sourceId: String?,
+		threadId: String?,
+		draft: String,
+		send: Int,
+		reply: ConnectorReplyTarget? = null,
+	) {
 		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty() || draft.isEmpty()) return
 		if (send < (clearedAt[sourceId] ?: 0)) return
 		val key = Key(sourceId, threadId)
@@ -61,6 +88,7 @@ internal object ConnectorDraftStore {
 		if (current != null && (current != text || send < from)) return
 		drafts[key] = draft
 		restored[key] = draft to send
+		setReply(sourceId, threadId, reply)
 		restoreListeners.forEach { it(current) }
 	}
 
@@ -69,6 +97,7 @@ internal object ConnectorDraftStore {
 		if (sourceId.isNullOrEmpty()) return
 		clearedAt[sourceId] = nextSend()
 		restored.keys.removeAll { it.sourceId == sourceId }
+		replies.keys.removeAll { it.sourceId == sourceId }
 		val iterator = drafts.entries.iterator()
 		while (iterator.hasNext()) {
 			if (iterator.next().key.sourceId == sourceId) {
@@ -79,6 +108,7 @@ internal object ConnectorDraftStore {
 
 	fun clearAll() {
 		drafts.clear()
+		replies.clear()
 		restored.clear()
 	}
 }

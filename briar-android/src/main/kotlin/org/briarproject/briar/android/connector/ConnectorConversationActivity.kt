@@ -989,6 +989,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (replySender != null && restoredReplyId != null) {
 			val preview = state.getString(STATE_REPLY_PREVIEW).orEmpty()
 			setReplyTarget(ConnectorReplyTarget(restoredReplyId, preview))
+		} else {
+			// A stored draft's reply was selected before the reply views were bound.
+			setReplyTarget(replyTarget)
 		}
 		attachButton = findViewById(R.id.connectorConversationAttachButton)
 		attachButton.setOnClickListener { onAttachImageClicked() }
@@ -1249,6 +1252,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			.setMessage(R.string.connector_discard_draft_message)
 			.setPositiveButton(R.string.connector_discard_draft_confirm) { _, _ ->
 				if (canDiscardDraft()) {
+					setReplyTarget(null)
 					composeText.setText("")
 					saveDraft()
 					updateDiscardDraftItem()
@@ -1305,10 +1309,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		// View state can be older than the stored draft, and the watcher saves over the draft.
 		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
 		val draft = ConnectorDraftStore.getDraft(sourceId, threadId)
+		val reply = ConnectorDraftStore.getReply(sourceId, threadId)
 		super.onRestoreInstanceState(savedInstanceState)
 		layoutManagerState = savedInstanceState.getParcelable(STATE_LAYOUT_MANAGER)
 		if (draft != null && draft != composeText.text?.toString()) {
+			setReplyTarget(reply)
 			ConnectorDraftStore.setDraft(sourceId, threadId, draft)
+			ConnectorDraftStore.setReply(sourceId, threadId, reply)
 			restoreDraft(null)
 		}
 	}
@@ -1391,6 +1398,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
 			// Read before replacing the text, since the watcher saves even an empty edit.
 			val draft = ConnectorDraftStore.getDraft(sourceId, threadId).orEmpty()
+			val reply = ConnectorDraftStore.getReply(sourceId, threadId)
+			// Restored text brings its reply; an empty composer otherwise keeps its selection.
+			if (draft.isNotEmpty() && (reply != null || composeText.length() > 0)) {
+				setReplyTarget(reply)
+			}
 			composeText.setText(draft)
 			composeText.setSelection(composeText.length())
 		}
@@ -1400,6 +1412,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (::composeText.isInitialized && !sendInFlight) {
 			val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
 			ConnectorDraftStore.setDraft(sourceId, threadId, composeText.text?.toString())
+			ConnectorDraftStore.setReply(sourceId, threadId, replyTarget)
 		}
 	}
 
@@ -3090,7 +3103,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		fun keepUnsentText() {
 			if (owner?.isEnabled() == true && owner.isAuthorized()) {
 				ConnectorDraftStore
-					.restoreUnsentDraft(sourceId, activeThreadId, composed, sendNumber)
+					.restoreUnsentDraft(sourceId, activeThreadId, composed, sendNumber, target)
 			}
 		}
 		try {
@@ -3408,9 +3421,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			typing?.stop()
 			if (clearComposeText) {
 				// An earlier send may have failed back into the store while this one ran.
-				val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
-				val earlier = ConnectorDraftStore.getDraft(sourceId, threadId)
-				composeText.setText(earlier.orEmpty())
+				restoreDraft(null)
 			}
 			if (!clearComposeText) {
 				BriarSnackbarBuilder().make(

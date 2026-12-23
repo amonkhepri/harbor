@@ -96,6 +96,27 @@ class ConnectorDraftStoreTest {
 	}
 
 	@Test
+	fun replyLivesOnlyAlongsideItsTextDraft() {
+		val source = ConnectorSources.MATRIX_ID
+		val room = "!room1:matrix.org"
+		val reply = ConnectorReplyTarget("\$event1", "Synthetic preview")
+		ConnectorDraftStore.setReply(source, room, reply)
+		assertNull(ConnectorDraftStore.getReply(source, room))
+
+		for (drop in listOf<() -> Unit>(
+			{ ConnectorDraftStore.setDraft(source, room, "") },
+			{ ConnectorDraftStore.clearDraft(source, room) },
+			{ ConnectorDraftStore.clearSource(source) },
+		)) {
+			ConnectorDraftStore.setDraft(source, room, "Draft")
+			ConnectorDraftStore.setReply(source, room, reply)
+			assertEquals(reply, ConnectorDraftStore.getReply(source, room))
+			drop()
+			assertNull(ConnectorDraftStore.getReply(source, room))
+		}
+	}
+
+	@Test
 	fun invalidKeysAreSafelyIgnored() {
 		ConnectorDraftStore.setDraft(null, "!room:matrix.org", "Draft")
 		ConnectorDraftStore.setDraft("", "!room:matrix.org", "Draft")
