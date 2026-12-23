@@ -698,7 +698,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var fileButton: ImageButton
 	private lateinit var fileUpload: ConnectorFileUploadState
 	private val fileLauncher =
-		registerForActivityResult(ActivityResultContracts.GetContent(), ::onFileChosen)
+		registerForActivityResult(ActivityResultContracts.GetContent(), ::onFilePicked)
 	internal lateinit var saveFile: ConnectorSaveFileState
 	internal var saveFileSnackbar: Snackbar? = null
 	internal var saveFileContentResolver: ContentResolver? = null
@@ -757,9 +757,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	private val inFlightRetryIds = mutableSetOf<String>()
 	private val retryOwner = ConnectorConversationRetryOwner()
 
-	private val imageContentLauncher = registerForActivityResult(GetImageAdvanced(), ::onImageChosen)
+	private val imageContentLauncher = registerForActivityResult(GetImageAdvanced(), ::onImagePicked)
 	private val imageDocumentLauncher =
-		registerForActivityResult(OpenImageDocumentAdvanced(), ::onImageChosen)
+		registerForActivityResult(OpenImageDocumentAdvanced(), ::onImagePicked)
 	private var messageState = ConnectorConversationMessageListState()
 	private var retryRequested = false
 	private val retryCoalescer = ConnectorRoomUpdateCoalescer {
@@ -3320,12 +3320,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		connector?.isAuthorized() == true &&
 		hasValidThreadId(threadId)
 
-	private fun onFileChosen(uri: Uri?) {
+	private fun onFilePicked(uri: Uri?) {
 		// Without a pending pick there is nothing to confirm, so the send path reports failure.
 		if (uri != null && fileUpload.status.value == ConnectorFileUploadState.Status.PICKING) {
 			confirmAttachment(uri, isImage = false)
 		} else {
-			sendChosenFile(uri)
+			onFileChosen(uri)
 		}
 	}
 
@@ -3340,7 +3340,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	internal fun onAttachmentConfirmed(confirmedThreadId: String, uri: Uri, isImage: Boolean) {
 		if (confirmedThreadId != threadId) return
-		if (isImage) sendImage(uri) else sendChosenFile(uri)
+		if (isImage) onImageChosen(uri) else onFileChosen(uri)
 	}
 
 	internal fun onAttachmentCancelled(isImage: Boolean) {
@@ -3357,7 +3357,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		onAttachmentCancelled(isImage = false)
 	}
 
-	private fun sendChosenFile(uri: Uri?) {
+	private fun onFileChosen(uri: Uri?) {
 		val prepared = fileUpload.choose(uri != null) ?: return
 		if (!canSendFile() || uri?.scheme != "content") {
 			fileUpload.complete(false)
@@ -3394,12 +3394,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		imageSender,
 	)
 
-	private fun onImageChosen(uri: Uri?) {
+	private fun onImagePicked(uri: Uri?) {
 		if (uri == null || sendInFlight) return
 		confirmAttachment(uri, isImage = true)
 	}
 
-	private fun sendImage(uri: Uri?) {
+	private fun onImageChosen(uri: Uri?) {
 		if (uri == null || sendInFlight) return
 		if (!imageUpload.begin(uri.toString())) return
 		if (!canSendImage()) {
@@ -3555,7 +3555,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				snackbar.setAction(R.string.connector_reconnect) { launchReconnect() }
 			} else if (!clearComposeText) {
 				snackbar.setAction(R.string.connector_image_retry) {
-					sendImage(imageUpload.pendingImage?.let(Uri::parse))
+					onImageChosen(imageUpload.pendingImage?.let(Uri::parse))
 				}
 			}
 			snackbar.make(
@@ -4641,6 +4641,55 @@ class ConnectorLeaveRoomDialogFragment : DialogFragment() {
 				activity.confirmLeaveRoom(threadId)
 			}
 			.create()
+	}
+}
+
+/** Asks before a picked attachment is read. Only the selection survives recreation. */
+class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
+	companion object {
+		const val TAG = "ConnectorAttachmentConfirmDialogFragment"
+		private const val ARG_THREAD_ID = "threadId"
+		private const val ARG_ROOM_NAME = "roomName"
+		private const val ARG_URI = "uri"
+		private const val ARG_IS_IMAGE = "isImage"
+
+		fun newInstance(threadId: String, roomName: String, uri: Uri, isImage: Boolean) =
+			ConnectorAttachmentConfirmDialogFragment().apply {
+				arguments = Bundle().apply {
+					putString(ARG_THREAD_ID, threadId)
+					putString(ARG_ROOM_NAME, roomName)
+					putString(ARG_URI, uri.toString())
+					putBoolean(ARG_IS_IMAGE, isImage)
+				}
+			}
+	}
+
+	private val isImage get() = requireArguments().getBoolean(ARG_IS_IMAGE)
+
+	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+		val activity = requireActivity() as ConnectorConversationActivity
+		val args = requireArguments()
+		val message = if (isImage) {
+			R.string.connector_attach_confirm_image
+		} else {
+			R.string.connector_attach_confirm_file
+		}
+		return AlertDialog.Builder(activity, R.style.BriarDialogTheme)
+			.setMessage(getString(message, args.getString(ARG_ROOM_NAME)))
+			.setPositiveButton(R.string.connector_attach_confirm_send) { _, _ ->
+				activity.onAttachmentConfirmed(
+					args.getString(ARG_THREAD_ID)!!,
+					Uri.parse(args.getString(ARG_URI)),
+					isImage,
+				)
+			}
+			.setNegativeButton(R.string.cancel) { dialog, _ -> dialog.cancel() }
+			.create()
+	}
+
+	override fun onCancel(dialog: DialogInterface) {
+		super.onCancel(dialog)
+		(activity as? ConnectorConversationActivity)?.onAttachmentCancelled(isImage)
 	}
 }
 

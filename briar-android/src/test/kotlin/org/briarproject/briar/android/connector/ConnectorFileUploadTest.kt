@@ -1,13 +1,21 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Application
+import android.content.DialogInterface
 import android.content.Intent
+import android.os.Bundle
 import android.view.LayoutInflater
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import java.io.ByteArrayInputStream
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicLong
 import org.briarproject.bramble.test.SettableClock
 import org.briarproject.briar.R
+import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorFileSender
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.Success
@@ -15,8 +23,6 @@ import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ReadOnlyConnector
-import org.briarproject.briar.android.Localizer
-import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthState
 import org.briarproject.briar.matrix.MatrixRoomConnector
@@ -39,13 +45,13 @@ import org.matrix.rustcomponents.sdk.RoomException
 import org.matrix.rustcomponents.sdk.TimelineDiff
 import org.matrix.rustcomponents.sdk.TimelineItem
 import org.matrix.rustcomponents.sdk.UploadSource
+import org.mockito.Mockito
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.io.ByteArrayInputStream
-import java.util.concurrent.Executor
-import java.util.concurrent.atomic.AtomicLong
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
@@ -364,6 +370,82 @@ class ConnectorFileUploadTest {
 		val field = target.javaClass.getDeclaredField(name)
 		field.isAccessible = true
 		field.set(target, value)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun fileIsSentOnceOnlyAfterConfirmAcrossRecreation() = with(AttachmentConfirmHarness()) {
+		val first = open()
+		pickFile(first)
+		val second = recreate(first)
+		assertEquals(text(R.string.connector_attach_confirm_file), message(second))
+		assertEquals(false, attachButton(second).isEnabled)
+		assertEquals(0, connector.fileSends)
+
+		click(second, DialogInterface.BUTTON_POSITIVE)
+
+		assertEquals(1, connector.fileSends)
+		assertNull(dialog(recreate(second)))
+		assertEquals(1, connector.fileSends)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun cancelledFileIsDiscardedAndComposerIsReleased() = with(AttachmentConfirmHarness()) {
+		val activity = open()
+		pickFile(activity)
+
+		click(activity, DialogInterface.BUTTON_NEGATIVE)
+
+		assertEquals(true, attachButton(activity).isEnabled)
+		assertNull(dialog(recreate(activity)))
+		Mockito.verify(provider, Mockito.never()).getType(file)
+		assertEquals(0, connector.fileSends)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun roomSwitchDiscardsTheUnconfirmedFile() = with(AttachmentConfirmHarness()) {
+		val activity = open()
+		pickFile(activity)
+
+		activity.newIntent(intent("!other:example.org"))
+		ShadowLooper.idleMainLooper()
+
+		assertNull(dialog(activity))
+		assertEquals(true, attachButton(activity).isEnabled)
+		assertEquals(0, connector.fileSends)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun retryingAFailedFileDoesNotAskAgain() = with(AttachmentConfirmHarness()) {
+		connector.succeed = false
+		val activity = open()
+		pickFile(activity)
+		click(activity, DialogInterface.BUTTON_POSITIVE)
+		assertEquals(1, connector.fileSends)
+
+		connector.succeed = true
+		retry(activity)
+
+		assertNull(dialog(activity))
+		assertEquals(2, connector.fileSends)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun fileConfirmationRestoredWithoutItsSessionSendsNothing() = with(AttachmentConfirmHarness()) {
+		val first = open()
+		pickFile(first)
+		val saved = Bundle()
+		first.saveInstanceState(saved).pause().stop().destroy()
+		val restored = open(saved)
+
+		click(restored, DialogInterface.BUTTON_POSITIVE)
+
+		assertEquals(0, connector.fileSends)
+		assertEquals(true, attachButton(restored).isEnabled)
 	}
 
 	private fun connector(): MatrixRoomConnector {
