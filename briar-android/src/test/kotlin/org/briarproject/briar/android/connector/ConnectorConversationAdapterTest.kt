@@ -884,6 +884,61 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun removeFailedActionIsOfferedOnlyForFailedMatrixTextEchoes() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false)
+		parent.addView(view)
+		var removed: ConnectorConversationMessageItem? = null
+		var retried: ConnectorConversationMessageItem? = null
+		val holder = ConnectorConversationAdapter.MessageViewHolder(
+			view,
+			onDeleteClicked = null,
+			onRetrySendClicked = { retried = it },
+			onFileClicked = null,
+			thumbnailManager = null,
+		)
+		holder.onRemoveFailedClicked = { removed = it }
+		val failed = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "!room:example.org",
+			connectorMessageId = "local",
+			dateMillis = 1_000L,
+			isOutgoing = true,
+			text = "synthetic",
+			type = ConnectorMessageType.TEXT,
+			localEchoStatus = ConnectorLocalEchoStatus.FAILED,
+		)
+		val action = ConnectorConversationAdapter.MessageViewHolder.ACTION_REMOVE_FAILED
+
+		holder.bind(failed)
+		view.performClick()
+		assertEquals(failed, retried)
+		assertTrue(view.performLongClick())
+		assertNull(removed)
+		val menu = holder.latestPopupMenu!!.menu
+		assertEquals(
+			activity.getString(R.string.connector_conversation_remove_failed),
+			menu.findItem(action).title,
+		)
+		menu.performIdentifierAction(action, 0)
+		assertEquals(failed, removed)
+
+		val others = listOf(
+			failed.copy(localEchoStatus = ConnectorLocalEchoStatus.PENDING),
+			failed.copy(localEchoStatus = ConnectorLocalEchoStatus.SENT),
+			failed.copy(localEchoStatus = null),
+		)
+		for (item in others) {
+			holder.recycle()
+			holder.bind(item)
+			view.performLongClick()
+			assertNull(holder.latestPopupMenu?.menu?.findItem(action))
+		}
+	}
+
+	@Test
 	fun testCopyAffordancePresentForTextAndAbsentForDeletedPhotoAndFile() {
 		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
 		val parent = FrameLayout(activity)

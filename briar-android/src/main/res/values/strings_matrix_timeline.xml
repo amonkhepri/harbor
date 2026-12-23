@@ -13,4 +13,5 @@
 	</plurals>
 	<string name="connector_reaction_chip_description_own">%1$s, %2$s</string>
 	<string name="connector_show_exact_times">Show exact times</string>
+	<string name="connector_conversation_remove_failed">Remove failed message</string>
 </resources>

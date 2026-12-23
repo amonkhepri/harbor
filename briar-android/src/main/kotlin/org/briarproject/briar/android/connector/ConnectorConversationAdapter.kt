@@ -60,6 +60,7 @@ internal class ConnectorConversationAdapter(
 	var onDecryptClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onLinkLongClicked: ((String) -> Unit)? = null,
 	var onCopyQuoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+	var onRemoveFailedClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
 
 	private val expandedEventKeys = LinkedHashSet<Pair<String, String>>()
@@ -150,6 +151,7 @@ internal class ConnectorConversationAdapter(
 				it.onLinkLongClicked = onLinkLongClicked
 				it.onCopyClicked = onCopyClicked
 				it.onCopyQuoteClicked = onCopyQuoteClicked
+				it.onRemoveFailedClicked = onRemoveFailedClicked
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.onExpandToggleClicked = ::toggleExpanded
@@ -223,6 +225,7 @@ internal class ConnectorConversationAdapter(
 
 		var onReplyPreviewClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onCopyQuoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onRemoveFailedClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		var onLinkLongClicked: ((String) -> Unit)? = null
@@ -707,6 +710,8 @@ internal class ConnectorConversationAdapter(
 					(item.type == ConnectorMessageType.FILE || item.type == ConnectorMessageType.PHOTO) &&
 					item.downloadState == ConnectorDownloadState.DOWNLOADED &&
 					item.downloadedFile != null
+				val canRemoveFailed =
+					onRemoveFailedClicked != null && item.isRemovableFailedSend()
 				val actionCount =
 					(if (canDelete) 1 else 0) +
 						(if (canReply) 1 else 0) +
@@ -714,9 +719,11 @@ internal class ConnectorConversationAdapter(
 						(if (canCopy) 1 else 0) +
 						(if (canCopyQuote) 1 else 0) +
 						(if (canForward) 1 else 0) +
-						(if (canSaveCopy) 1 else 0)
+						(if (canSaveCopy) 1 else 0) +
+						(if (canRemoveFailed) 1 else 0)
 				when {
-					actionCount > 1 ->
+					// Removal always goes through the menu so a long press alone drops nothing.
+					actionCount > 1 || canRemoveFailed ->
 						showMessageActions(
 							item,
 							canDelete,
@@ -726,6 +733,7 @@ internal class ConnectorConversationAdapter(
 							canForward,
 							canSaveCopy,
 							canCopyQuote,
+							canRemoveFailed,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
@@ -896,6 +904,7 @@ internal class ConnectorConversationAdapter(
 			canForward: Boolean = false,
 			canSaveCopy: Boolean = false,
 			canCopyQuote: Boolean = false,
+			canRemoveFailed: Boolean = false,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -935,6 +944,14 @@ internal class ConnectorConversationAdapter(
 				}
 				popup.menu.add(Menu.NONE, ACTION_OWN, 6, ownAction)
 			}
+			if (canRemoveFailed) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_REMOVE_FAILED,
+					7,
+					R.string.connector_conversation_remove_failed,
+				)
+			}
 			popup.setOnMenuItemClickListener { menuItem ->
 				when (menuItem.itemId) {
 					ACTION_REACT -> onReactClicked?.invoke(item)
@@ -944,6 +961,7 @@ internal class ConnectorConversationAdapter(
 					ACTION_FORWARD -> onForwardClicked?.invoke(item)
 					ACTION_SAVE_COPY -> onSaveCopyClicked?.invoke(item)
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
+					ACTION_REMOVE_FAILED -> onRemoveFailedClicked?.invoke(item)
 				}
 				true
 			}
@@ -959,6 +977,7 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_FORWARD = 5
 			const val ACTION_SAVE_COPY = 6
 			const val ACTION_COPY_QUOTE = 7
+			const val ACTION_REMOVE_FAILED = 8
 		}
 	}
 

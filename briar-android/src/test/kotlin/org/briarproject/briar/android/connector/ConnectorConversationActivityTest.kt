@@ -1924,6 +1924,44 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun removeFailedMessageSkipsRetryInFlightAndSurvivesRefresh() {
+		val connector = SyntheticMatrixReplyConnector(
+			{ listOf(matrixMessage("\$server", 1_700_000_000)) },
+			sendResult = false,
+		)
+		val activity = attachActivityForDownloads(connector, emptyList())
+		setField(activity, "textSender", connector)
+		var state = ConnectorConversationMessageListState()
+		for (text in listOf("first", "second")) {
+			state = state.beginTextSend(ConnectorSources.MATRIX, "!room:example.org", text)
+			state = state.completeSend(state.localEchoes.last().item.stableId, false)
+		}
+		setField(activity, "messageState", state)
+		val (first, second) = state.messages
+		val queued = mutableListOf<Runnable>()
+		activity.ioExecutor = Executor { queued.add(it) }
+		fun messageState() = getField<ConnectorConversationMessageListState>(activity, "messageState")
+
+		activity.onRetrySendClicked(first)
+		activity.onRemoveFailedClicked(first)
+		assertEquals(2, messageState().localEchoes.size)
+		queued.removeAt(0).run()
+		ShadowLooper.idleMainLooper()
+
+		activity.onRemoveFailedClicked(first)
+		assertTrue(queued.isEmpty())
+		assertEquals(listOf("!room:example.org" to "first"), connector.sentTexts)
+		activity.ioExecutor = Executor { it.run() }
+		activity.retryRefresh()
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>()
+				.map { it.item.text } == listOf("msg-\$server", second.text)
+		}
+		assertEquals(listOf(second.stableId), messageState().localEchoes.map { it.item.stableId })
+	}
+
+	@Test
 	fun exactTimesMenuItemTogglesAdapterForMatrixRoom() {
 		val connector = object : ReadOnlyConnector {
 			override val source = ConnectorSources.MATRIX

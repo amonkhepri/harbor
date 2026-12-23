@@ -832,6 +832,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onSaveCopyClicked else null
 		adapter.onCopyQuoteClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyQuoteClicked else null
+		adapter.onRemoveFailedClicked = ::onRemoveFailedClicked
 		imageSender = connector as? ConnectorImageSender
 		fileSender = connector as? ConnectorFileSender
 		readMarker = connector as? ConnectorReadMarker
@@ -3809,6 +3810,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		} catch (_: RuntimeException) {
 			finishRetry(false)
 		}
+	}
+
+	internal fun onRemoveFailedClicked(item: ConnectorConversationMessageItem) {
+		// The menu may be stale: a retry can have started since it was opened.
+		if (item.stableId in inFlightRetryIds) return
+		val next = messageState.removeFailedSend(item.stableId)
+		if (next !== messageState) submitMessageState(next)
 	}
 
 	private fun clearMessageDownload(id: String) {
