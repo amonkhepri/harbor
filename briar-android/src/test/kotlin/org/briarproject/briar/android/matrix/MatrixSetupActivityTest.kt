@@ -4,11 +4,14 @@ import android.app.Application
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.os.Looper
+import android.os.Parcelable
+import android.text.method.PasswordTransformationMethod
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
@@ -19,6 +22,7 @@ import androidx.savedstate.SavedStateRegistryController
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
+import org.briarproject.briar.api.android.LockManager
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -36,12 +40,20 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
+import org.robolectric.util.ReflectionHelpers.callInstanceMethod
 import org.robolectric.util.ReflectionHelpers.getField
+import org.robolectric.util.ReflectionHelpers.setField
+import java.lang.reflect.Proxy
 import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class MatrixSetupActivityTest {
+	private companion object {
+		const val SYNTHETIC_PASSWORD = "synthetic-Passw0rd"
+	}
+
 	@Test fun rateLimitedStatusShowsBoundedRoundedUpWaitAndKeepsRetryInput() {
 		val generic = "Homeserver rate limit reached. Please wait before retrying."
 		for ((retryAfterMs, expected) in listOf(
@@ -278,6 +290,101 @@ class MatrixSetupActivityTest {
 			assertEquals(View.GONE, signInHomeserver.visibility)
 			assertEquals("", signInHomeserver.text.toString())
 		}
+	}
+
+	@Test fun showPasswordTogglesMaskingAndKeepsCursor() {
+		val (activity, _) = attachReadySetupActivity(credentialSession())
+		val password = activity.findViewById<EditText>(R.id.matrixPassword)
+		val show = activity.findViewById<CheckBox>(R.id.matrixShowPassword)
+		assertEquals(View.VISIBLE, show.visibility)
+		assertEquals("Show password", show.contentDescription.toString())
+		password.setText(SYNTHETIC_PASSWORD)
+		password.setSelection(3, 5)
+		assertMasked(activity)
+
+		show.performClick()
+		assertTrue(show.isChecked)
+		assertNull(password.transformationMethod)
+		assertEquals(3, password.selectionStart)
+		assertEquals(5, password.selectionEnd)
+
+		password.setSelection(4)
+		show.performClick()
+		assertMasked(activity)
+		assertEquals(4, password.selectionStart)
+		assertEquals(4, password.selectionEnd)
+	}
+
+	@Test fun submitStopAndStepChangeHidePasswordAgain() {
+		val resets = listOf<(MatrixSetupActivity) -> Unit>(
+			{ it.findViewById<Button>(R.id.matrixSubmit).performClick() },
+			{ it.findViewById<EditText>(R.id.matrixPassword).onEditorAction(EditorInfo.IME_ACTION_GO) },
+			{ stopWithoutLock(it) },
+			{ it.findViewById<Button>(R.id.matrixChangeHomeserver).performClick() },
+		)
+		for (reset in resets) {
+			val (activity, _) = attachReadySetupActivity(credentialSession())
+			activity.findViewById<EditText>(R.id.matrixPassword).setText(SYNTHETIC_PASSWORD)
+			activity.findViewById<CheckBox>(R.id.matrixShowPassword).performClick()
+
+			reset(activity)
+			shadowOf(Looper.getMainLooper()).idle()
+
+			assertMasked(activity)
+			assertEquals("", activity.findViewById<EditText>(R.id.matrixPassword).text.toString())
+		}
+	}
+
+	@Test fun shownPasswordIsNeitherSavedNorLoggedAndRecreationHidesIt() {
+		ShadowLog.clear()
+		val (activity, _) = attachReadySetupActivity(credentialSession())
+		activity.findViewById<EditText>(R.id.matrixUsername).setText("synthetic-user")
+		activity.findViewById<EditText>(R.id.matrixPassword).setText(SYNTHETIC_PASSWORD)
+		activity.findViewById<CheckBox>(R.id.matrixShowPassword).performClick()
+
+		val saved = requireNotNull(activity.window.saveHierarchyState())
+		// The saved username shows that these fields do reach the hierarchy state.
+		val views = requireNotNull(saved.getSparseParcelableArray<Parcelable>("android:views"))
+		assertNotNull(views.get(R.id.matrixUsername))
+		assertNull(views.get(R.id.matrixPassword))
+		assertNull(views.get(R.id.matrixShowPassword))
+		assertFalse(views.toString().contains(SYNTHETIC_PASSWORD))
+
+		val (recreated, _) = attachReadySetupActivity(credentialSession())
+		recreated.window.restoreHierarchyState(saved)
+		assertMasked(recreated)
+		assertEquals("", recreated.findViewById<EditText>(R.id.matrixPassword).text.toString())
+		assertTrue(
+			ShadowLog.getLogs().none {
+				it.msg.orEmpty().contains(SYNTHETIC_PASSWORD) ||
+					it.throwable?.toString().orEmpty().contains(SYNTHETIC_PASSWORD)
+			},
+		)
+	}
+
+	private fun stopWithoutLock(activity: MatrixSetupActivity) {
+		val lockManager = Proxy.newProxyInstance(
+			LockManager::class.java.classLoader,
+			arrayOf(LockManager::class.java),
+		) { _, _, _ -> null }
+		setField(activity, "lockManager", lockManager)
+		callInstanceMethod<Unit>(activity, "onStop")
+	}
+
+	private fun assertMasked(activity: MatrixSetupActivity) {
+		assertFalse(activity.findViewById<CheckBox>(R.id.matrixShowPassword).isChecked)
+		assertTrue(
+			activity.findViewById<EditText>(R.id.matrixPassword).transformationMethod
+				is PasswordTransformationMethod,
+		)
+	}
+
+	private fun credentialSession() = FakeJoinSession().apply {
+		current = Snapshot(
+			MatrixAuthState.CREDENTIAL_ENTRY,
+			RecoverableErrorDetail.NONE,
+			"https://matrix.example.org",
+		)
 	}
 
 	private class FakeJoinSession : MatrixAuthSession {

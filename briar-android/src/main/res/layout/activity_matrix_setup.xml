@@ -67,6 +67,14 @@
 			android:inputType="textPassword"
 			android:imeOptions="actionGo"
 			android:singleLine="true" />
+		<CheckBox
+			android:id="@+id/matrixShowPassword"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:contentDescription="@string/matrix_show_password"
+			android:saveEnabled="false"
+			android:text="@string/matrix_show_password"
+			android:visibility="gone" />
 		<Button
 			android:id="@+id/matrixSubmit"
 			android:layout_width="match_parent"

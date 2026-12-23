@@ -3,6 +3,7 @@
 	<string name="matrix_copy_id">Copy Matrix ID</string>
 	<string name="matrix_copy_homeserver">Copy homeserver</string>
 	<string name="matrix_change_homeserver">Change homeserver</string>
+	<string name="matrix_show_password">Show password</string>
 	<string name="matrix_sign_in_homeserver">Signing in to %1$s</string>
 	<string name="matrix_join_room_confirm_alias">Join room alias %1$s?</string>
 	<string name="matrix_join_room_confirm_id">Join room ID %1$s?</string>

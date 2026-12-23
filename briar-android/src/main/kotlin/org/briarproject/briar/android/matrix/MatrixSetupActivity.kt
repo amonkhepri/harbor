@@ -8,10 +8,12 @@ import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.text.method.PasswordTransformationMethod
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.TextView.OnEditorActionListener
@@ -48,6 +50,7 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var signInHomeserver: TextView
 	private lateinit var username: EditText
 	private lateinit var password: EditText
+	private lateinit var showPassword: CheckBox
 	private lateinit var submit: Button
 	private lateinit var changeHomeserver: Button
 	private lateinit var status: TextView
@@ -99,6 +102,8 @@ class MatrixSetupActivity : BriarActivity() {
 		signInHomeserver = findViewById(R.id.matrixSignInHomeserver)
 		username = findViewById(R.id.matrixUsername)
 		password = findViewById(R.id.matrixPassword)
+		showPassword = findViewById(R.id.matrixShowPassword)
+		showPassword.setOnCheckedChangeListener { _, checked -> revealPassword(checked) }
 		submit = findViewById(R.id.matrixSubmit)
 		changeHomeserver = findViewById(R.id.matrixChangeHomeserver)
 		changeHomeserver.setOnClickListener {
@@ -134,6 +139,7 @@ class MatrixSetupActivity : BriarActivity() {
 			when (setupStep(snapshot)) {
 				MatrixSetupStep.HOMESERVER -> model.submitHomeserver(homeserver.text.toString())
 				MatrixSetupStep.CREDENTIALS -> {
+					showPassword.isChecked = false
 					val secret = password.text.toString()
 					password.text.clear()
 					model.submitCredentials(username.text.toString(), secret)
@@ -155,6 +161,14 @@ class MatrixSetupActivity : BriarActivity() {
 			if (model.state.value?.busy == true) return@setOnClickListener
 			MatrixSignOutDialogFragment().show(supportFragmentManager, MatrixSignOutDialogFragment.TAG)
 		}
+	}
+
+	private fun revealPassword(reveal: Boolean) {
+		val start = password.selectionStart
+		val end = password.selectionEnd
+		password.transformationMethod =
+			if (reveal) null else PasswordTransformationMethod.getInstance()
+		if (start >= 0 && end >= 0) password.setSelection(start, end)
 	}
 
 	private fun handleJoinRoomClick() {
@@ -211,7 +225,9 @@ class MatrixSetupActivity : BriarActivity() {
 		val credentialsVisible = step == MatrixSetupStep.CREDENTIALS
 		username.visibility = if (credentialsVisible) View.VISIBLE else View.GONE
 		password.visibility = username.visibility
+		showPassword.visibility = username.visibility
 		if (!credentialsVisible) {
+			showPassword.isChecked = false
 			username.text.clear()
 			password.text.clear()
 		}
@@ -241,6 +257,7 @@ class MatrixSetupActivity : BriarActivity() {
 		homeserver.isEnabled = !state.busy
 		username.isEnabled = !state.busy
 		password.isEnabled = !state.busy
+		showPassword.isEnabled = !state.busy
 		submit.setText(if (credentialsVisible) R.string.matrix_sign_in else R.string.matrix_continue)
 		val error = state.snapshot?.errorDetail
 		val message = when {
@@ -358,7 +375,10 @@ class MatrixSetupActivity : BriarActivity() {
 	}
 
 	override fun onStop() {
-		if (::password.isInitialized) password.text.clear()
+		if (::password.isInitialized) {
+			showPassword.isChecked = false
+			password.text.clear()
+		}
 		super.onStop()
 	}
 }
