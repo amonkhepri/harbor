@@ -338,7 +338,7 @@ class MatrixSetupActivity : BriarActivity() {
 			is MatrixVerificationState.Requesting, is MatrixVerificationState.AwaitingPeer -> {
 				verifyDevice.visibility = View.GONE
 				verificationData.visibility = View.VISIBLE
-				verificationData.setText(R.string.matrix_verification_waiting)
+				showVerificationText(getString(R.string.matrix_verification_waiting))
 				verificationActions.visibility = View.GONE
 				cancelVerification.visibility = View.VISIBLE
 				cancelVerification.isEnabled = !state.busy
@@ -349,8 +349,7 @@ class MatrixSetupActivity : BriarActivity() {
 				val list = vState.emojis.withIndex().joinToString("\n") { (index, emoji) ->
 					"${index + 1}. ${emoji.symbol} ${emoji.description}"
 				}
-				// Setting equal text again would make screen readers repeat the whole list.
-				if (verificationData.text.toString() != list) verificationData.text = list
+				showVerificationText(list)
 				verificationActions.visibility = View.VISIBLE
 				confirmVerification.isEnabled = !state.busy && vState.emojis.isNotEmpty()
 				declineVerification.isEnabled = !state.busy
@@ -360,7 +359,7 @@ class MatrixSetupActivity : BriarActivity() {
 			is MatrixVerificationState.Verified -> {
 				verifyDevice.visibility = View.GONE
 				verificationData.visibility = View.VISIBLE
-				verificationData.setText(R.string.matrix_verification_success)
+				showVerificationText(getString(R.string.matrix_verification_success))
 				verificationActions.visibility = View.GONE
 				cancelVerification.visibility = View.GONE
 			}
@@ -376,7 +375,7 @@ class MatrixSetupActivity : BriarActivity() {
 					MatrixVerificationState.TimedOut -> R.string.matrix_verification_timed_out
 					else -> R.string.matrix_verification_cancelled
 				}
-				verificationData.setText(res)
+				showVerificationText(getString(res))
 				verificationActions.visibility = View.GONE
 				cancelVerification.visibility = View.GONE
 			}
@@ -386,6 +385,11 @@ class MatrixSetupActivity : BriarActivity() {
 			(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
 				.hideSoftInputFromWindow(password.windowToken, 0)
 		}
+	}
+
+	/** Setting equal text again would make screen readers repeat this live region. */
+	private fun showVerificationText(text: String) {
+		if (verificationData.text.toString() != text) verificationData.text = text
 	}
 
 	override fun onStop() {

@@ -1,6 +1,8 @@
 package org.briarproject.briar.android.matrix
 
 import android.app.Application
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.TextView
@@ -73,12 +75,30 @@ class MatrixRecoveryUnavailableTest {
 			),
 		)
 		fun visibility(id: Int) = activity.findViewById<View>(id).visibility
+		var textWrites = 0
+		data.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				textWrites++
+			}
+		})
+		fun renderTwiceAndCheckOneWrite(verification: MatrixVerificationState) {
+			val before = textWrites
+			render(verification)
+			render(verification)
+			assertEquals(before + 1, textWrites)
+		}
 
 		val emojis = listOf(
 			MatrixVerificationEmoji("\uD83D\uDC36", "Dog"),
 			MatrixVerificationEmoji("\uD83D\uDC31", "Cat"),
 		)
-		render(MatrixVerificationState.Comparing(emojis))
+		renderTwiceAndCheckOneWrite(MatrixVerificationState.Requesting)
+		// AwaitingPeer shows the same waiting message, so it must not be written again.
+		render(MatrixVerificationState.AwaitingPeer)
+		assertEquals(1, textWrites)
+		renderTwiceAndCheckOneWrite(MatrixVerificationState.Comparing(emojis))
 		assertEquals("1. \uD83D\uDC36 Dog\n2. \uD83D\uDC31 Cat", data.text.toString())
 		assertEquals(View.VISIBLE, data.visibility)
 		assertEquals(View.VISIBLE, visibility(R.id.matrixVerificationActions))
@@ -91,7 +111,7 @@ class MatrixRecoveryUnavailableTest {
 			Triple(MatrixVerificationState.Failed, R.string.matrix_verification_failed, true),
 			Triple(MatrixVerificationState.TimedOut, R.string.matrix_verification_timed_out, true),
 		)) {
-			render(verification)
+			renderTwiceAndCheckOneWrite(verification)
 			assertEquals(app.getString(message), data.text.toString())
 			assertEquals(View.VISIBLE, data.visibility)
 			assertEquals(View.GONE, visibility(R.id.matrixVerificationActions))
