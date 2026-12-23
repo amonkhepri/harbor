@@ -7,6 +7,7 @@ import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -333,6 +334,7 @@ class MatrixSetupActivityTest {
 
 	private fun attachReadySetupActivity(
 		session: FakeJoinSession,
+		executor: Executor = Executor { it.run() },
 	): Pair<MatrixSetupActivity, MatrixSetupViewModel> {
 		val app = RuntimeEnvironment.getApplication()
 		Localizer.initialize(app.getSharedPreferences("test", 0))
@@ -352,7 +354,7 @@ class MatrixSetupActivityTest {
 		lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
 		val direct = Executor { it.run() }
-		val model = MatrixSetupViewModel(session, direct, enabled = true, mainExecutor = direct)
+		val model = MatrixSetupViewModel(session, executor, enabled = true, mainExecutor = direct)
 		activity.bindSetupUi(model)
 		model.start()
 		shadowOf(Looper.getMainLooper()).idle()
@@ -448,6 +450,73 @@ class MatrixSetupActivityTest {
 		activity.findViewById<Button>(R.id.matrixSubmit).performClick()
 		shadowOf(Looper.getMainLooper()).idle()
 		assertEquals(listOf("second.example.org"), session.submittedHomeservers)
+		assertTrue(session.submittedUsernames.isEmpty())
+	}
+
+	@Test fun keyboardGoAndDoneSubmitHomeserverOnceAndNotWhileBusy() {
+		for (action in listOf(EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_DONE)) {
+			val session = FakeJoinSession()
+			session.current = Snapshot(MatrixAuthState.HOMESERVER_ENTRY, RecoverableErrorDetail.NONE)
+			val queued = mutableListOf<Runnable>()
+			val (activity, _) = attachReadySetupActivity(session, Executor { queued.add(it) })
+			queued.removeAt(0).run()
+			shadowOf(Looper.getMainLooper()).idle()
+			val homeserver = activity.findViewById<EditText>(R.id.matrixHomeserver)
+			assertEquals(EditorInfo.IME_ACTION_GO, homeserver.imeOptions)
+			homeserver.setText("example.org")
+
+			homeserver.onEditorAction(action)
+			assertFalse(activity.findViewById<Button>(R.id.matrixSubmit).isEnabled)
+			homeserver.onEditorAction(action)
+
+			assertEquals(1, queued.size)
+			queued.removeAt(0).run()
+			assertEquals(listOf("example.org"), session.submittedHomeservers)
+			assertTrue(session.submittedUsernames.isEmpty())
+		}
+	}
+
+	@Test fun keyboardNextMovesToPasswordAndGoSignsInOnceThenClearsIt() {
+		val session = FakeJoinSession()
+		session.current = Snapshot(
+			MatrixAuthState.CREDENTIAL_ENTRY,
+			RecoverableErrorDetail.NONE,
+			"https://matrix.example.org",
+		)
+		val queued = mutableListOf<Runnable>()
+		val (activity, _) = attachReadySetupActivity(session, Executor { queued.add(it) })
+		queued.removeAt(0).run()
+		shadowOf(Looper.getMainLooper()).idle()
+		val username = activity.findViewById<EditText>(R.id.matrixUsername)
+		val password = activity.findViewById<EditText>(R.id.matrixPassword)
+		username.setText("alice")
+		assertTrue(username.requestFocus())
+
+		username.onEditorAction(EditorInfo.IME_ACTION_NEXT)
+		assertTrue(password.isFocused)
+		assertTrue(queued.isEmpty())
+
+		password.setText("secret")
+		password.onEditorAction(EditorInfo.IME_ACTION_GO)
+		assertEquals("", password.text.toString())
+		password.onEditorAction(EditorInfo.IME_ACTION_GO)
+
+		assertEquals(1, queued.size)
+		queued.removeAt(0).run()
+		assertEquals(listOf("alice"), session.submittedUsernames)
+		assertTrue(session.submittedHomeservers.isEmpty())
+	}
+
+	@Test fun keyboardGoDoesNothingOnceSubmitIsHidden() {
+		val session = FakeJoinSession()
+		val (activity, _) = attachReadySetupActivity(session)
+		assertEquals(View.GONE, activity.findViewById<Button>(R.id.matrixSubmit).visibility)
+		activity.findViewById<EditText>(R.id.matrixHomeserver)
+			.onEditorAction(EditorInfo.IME_ACTION_GO)
+		activity.findViewById<EditText>(R.id.matrixPassword)
+			.onEditorAction(EditorInfo.IME_ACTION_GO)
+		shadowOf(Looper.getMainLooper()).idle()
+		assertTrue(session.submittedHomeservers.isEmpty())
 		assertTrue(session.submittedUsernames.isEmpty())
 	}
 

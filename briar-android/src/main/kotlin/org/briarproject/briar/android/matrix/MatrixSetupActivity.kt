@@ -9,10 +9,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
+import android.widget.TextView.OnEditorActionListener
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.ViewModel
@@ -139,6 +141,16 @@ class MatrixSetupActivity : BriarActivity() {
 				else -> Unit
 			}
 		}
+		val submitFromKeyboard = OnEditorActionListener { _, actionId, _ ->
+			val isSubmit = actionId == EditorInfo.IME_ACTION_GO ||
+				actionId == EditorInfo.IME_ACTION_DONE
+			if (isSubmit && submit.visibility == View.VISIBLE && submit.isEnabled) {
+				submit.performClick()
+			}
+			isSubmit
+		}
+		homeserver.setOnEditorActionListener(submitFromKeyboard)
+		password.setOnEditorActionListener(submitFromKeyboard)
 		signOut.setOnClickListener {
 			if (model.state.value?.busy == true) return@setOnClickListener
 			MatrixSignOutDialogFragment().show(supportFragmentManager, MatrixSignOutDialogFragment.TAG)

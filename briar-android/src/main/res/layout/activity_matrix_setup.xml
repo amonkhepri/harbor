@@ -41,6 +41,7 @@
 			android:layout_height="wrap_content"
 			android:hint="@string/matrix_homeserver"
 			android:inputType="textUri"
+			android:imeOptions="actionGo"
 			android:singleLine="true" />
 		<TextView
 			android:id="@+id/matrixSignInHomeserver"
@@ -53,6 +54,8 @@
 			android:layout_height="wrap_content"
 			android:hint="@string/matrix_username"
 			android:inputType="textNoSuggestions"
+			android:imeOptions="actionNext"
+			android:nextFocusForward="@+id/matrixPassword"
 			android:singleLine="true" />
 		<EditText
 			android:id="@+id/matrixPassword"
@@ -62,6 +65,7 @@
 			android:importantForAutofill="no"
 			android:saveEnabled="false"
 			android:inputType="textPassword"
+			android:imeOptions="actionGo"
 			android:singleLine="true" />
 		<Button
 			android:id="@+id/matrixSubmit"
