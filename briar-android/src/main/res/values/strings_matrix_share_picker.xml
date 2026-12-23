@@ -22,4 +22,8 @@
 		<item quantity="other">Showing %1$d of %2$d loaded rooms</item>
 	</plurals>
 	<string name="matrix_share_room_limit_note">Only the most recent %1$d rooms are loaded; older rooms may not be listed.</string>
+	<string name="matrix_share_image_confirm_message">Send shared image to %1$s?</string>
+	<string name="matrix_share_image_confirm_action">Send</string>
+	<string name="matrix_share_image_sending">Sending image…</string>
+	<string name="matrix_share_image_failed">Could not send the image</string>
 </resources>

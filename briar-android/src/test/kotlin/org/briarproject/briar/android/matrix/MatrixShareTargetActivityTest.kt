@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
@@ -26,6 +27,7 @@ import org.mockito.Mockito.verify
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
+import org.briarproject.briar.api.connector.ConnectorImageSender
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorRegistry
@@ -38,6 +40,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,9 +48,30 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import java.io.InputStream
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
+import java.util.function.Supplier
+
+private data class SentImage(
+	val threadId: String,
+	val bytes: List<Byte>,
+	val fileName: String,
+	val mimeType: String,
+)
+
+/** Synthetic image source; [open] may throw to stand in for a revoked grant. */
+private class ImageProvider(
+	private val open: () -> InputStream,
+	private val application: Application,
+) {
+	val uri: Uri = Uri.parse("content://synthetic.images/1")
+
+	fun register() = shadowOf(application.contentResolver)
+		.registerInputStreamSupplier(uri, Supplier { open() })
+}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -56,8 +80,20 @@ class MatrixShareTargetActivityTest {
 		var authorized: Boolean = true,
 		var threads: List<ConnectorThread> = emptyList(),
 		var failing: Boolean = false,
-	) : ReadOnlyConnector {
+	) : ReadOnlyConnector,
+		ConnectorImageSender {
 		var threadLoads = 0
+		var sendResult = true
+		val sentImages = mutableListOf<SentImage>()
+		override fun sendImage(
+			threadId: String,
+			bytes: ByteArray,
+			fileName: String,
+			mimeType: String,
+		): Boolean {
+			sentImages.add(SentImage(threadId, bytes.toList(), fileName, mimeType))
+			return sendResult
+		}
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
 		override fun isAuthorized() = authorized
@@ -1297,5 +1333,167 @@ class MatrixShareTargetActivityTest {
 			assertEquals("$kinds", View.GONE, label.visibility)
 			assertEquals(2, rooms(activity).count)
 		}
+	}
+
+	private fun imageShare(uri: Uri) =
+		Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
+
+	private fun imageUri(open: () -> InputStream = { byteArrayOf(1, 2, 3).inputStream() }): Uri =
+		ImageProvider(open, application).also { it.register() }.uri
+
+	/** Runs the real lifecycle, which the send result is delivered through. */
+	private fun launchImage(
+		uri: Uri,
+		executor: Executor = Executor { it.run() },
+	): ActivityController<MatrixShareTargetActivity> {
+		val app = application as LifecycleApplication
+		Localizer.initialize(app.defaultSharedPreferences)
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(executor)
+		val controller =
+			Robolectric.buildActivity(MatrixShareTargetActivity::class.java, imageShare(uri))
+		controller.get().setTheme(R.style.BriarTheme)
+		controller.create().start().resume().visible()
+		shadowOf(controller.get().mainLooper).idle()
+		return controller
+	}
+
+	private fun chooseRoomAndSend(activity: MatrixShareTargetActivity) {
+		shadowOf(rooms(activity)).performItemClick(0)
+		confirmSelectedRoom(activity)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun imageIsSentOnceOnlyAfterConfirmationThenTheRoomOpens() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val activity = launchImage(imageUri()).get()
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertEquals(
+			activity.getString(
+				R.string.matrix_share_image_confirm_message,
+				"Room A (!a:example.org)",
+			),
+			confirmMessage(activity),
+		)
+		assertNull(activity.getActiveConfirmDialog()!!.findViewById<EditText>(R.id.matrixShareText))
+		assertTrue(connector.sentImages.isEmpty())
+
+		val confirm =
+			activity.getActiveConfirmDialog()!!.getButton(DialogInterface.BUTTON_POSITIVE)
+		confirm.performClick()
+		confirm.performClick()
+		shadowOf(activity.mainLooper).idle()
+
+		val sent = connector.sentImages.single()
+		assertEquals("!a:example.org", sent.threadId)
+		assertEquals(listOf<Byte>(1, 2, 3), sent.bytes)
+		assertEquals("image/png", sent.mimeType)
+		val app = application as LifecycleApplication
+		assertEquals(
+			"!a:example.org",
+			shadowOf(app).nextStartedActivity
+				.getStringExtra(ConnectorConversationActivity.THREAD_ID),
+		)
+		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"))
+		assertTrue(activity.isFinishing)
+	}
+
+	private fun assertFailureKeepsPicker(activity: MatrixShareTargetActivity) {
+		val dialog = activity.getImageDialog()!!
+		assertEquals(
+			activity.getString(R.string.matrix_share_image_failed),
+			dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		assertNull(shadowOf(application).nextStartedActivity)
+		assertFalse(activity.isFinishing)
+		assertEquals("Room A", rooms(activity).adapter.getItem(0))
+		dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertNull(activity.getImageDialog())
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertNotNull(activity.getActiveConfirmDialog())
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun oversizedImageIsNotSent() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val bytes = ByteArray(ConnectorImageSender.MAX_IMAGE_BYTES + 1)
+		val activity = launchImage(imageUri { bytes.inputStream() }).get()
+		chooseRoomAndSend(activity)
+		assertTrue(connector.sentImages.isEmpty())
+		assertFailureKeepsPicker(activity)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun revokedGrantShowsFailure() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val activity = launchImage(imageUri { throw SecurityException("revoked") }).get()
+		chooseRoomAndSend(activity)
+		assertTrue(connector.sentImages.isEmpty())
+		assertFailureKeepsPicker(activity)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun failedSendShowsFailureAndDoesNotRetryByItself() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		connector.sendResult = false
+		val controller = launchImage(imageUri())
+		chooseRoomAndSend(controller.get())
+		controller.recreate()
+		shadowOf(controller.get().mainLooper).idle()
+		assertEquals(1, connector.sentImages.size)
+		assertFailureKeepsPicker(controller.get())
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun recreationDuringSendNeitherResendsNorLosesTheResult() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		val controller = launchImage(
+			imageUri(),
+			Executor { if (queue) tasks.add(it) else it.run() },
+		)
+		queue = true
+		chooseRoomAndSend(controller.get())
+		queue = false
+		controller.recreate()
+		val recreated = controller.get()
+		shadowOf(recreated.mainLooper).idle()
+		shadowOf(rooms(recreated)).performItemClick(0)
+		assertNull(recreated.getActiveConfirmDialog())
+		assertNotNull(recreated.getImageDialog())
+
+		tasks.single().run()
+		shadowOf(recreated.mainLooper).idle()
+		assertEquals(1, connector.sentImages.size)
+		assertTrue(recreated.isFinishing)
+	}
+
+	@Test fun imageShareRejectsNonContentAndOwnProviderUris() {
+		assertTrue(show(imageShare(Uri.parse("file:///synthetic/image.png"))).isFinishing)
+		val own = "content://${application.packageName}.connector.fileprovider/a.png"
+		assertTrue(show(imageShare(Uri.parse(own))).isFinishing)
+		assertFalse(show(imageShare(imageUri())).isFinishing)
+		assertTrue(connector.sentImages.isEmpty())
+	}
+
+	@Test fun imageTargetIsOfferedOnlyWhenTheConnectorIsBuiltIn() {
+		val handlers = application.packageManager.queryIntentActivities(
+			Intent(Intent.ACTION_SEND).setType("image/jpeg").setPackage(application.packageName),
+			0,
+		).map { it.activityInfo.name }
+		assertEquals(
+			BuildConfig.MATRIX_CONNECTOR_ENABLED,
+			MatrixShareTargetActivity::class.java.name in handlers,
+		)
 	}
 }
