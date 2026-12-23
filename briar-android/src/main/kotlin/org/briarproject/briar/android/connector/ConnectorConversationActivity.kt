@@ -1115,6 +1115,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeForwardDialog = null
 			forwardFailedSnackbar?.dismiss()
 			forwardFailedSnackbar = null
+			editFailedSnackbar?.dismiss()
+			editFailedSnackbar = null
 			activeDownloadNoticeDialog?.dismiss()
 			activeDownloadNoticeDialog = null
 			activeDownloadedFilesDialog?.dismiss()
@@ -2141,6 +2143,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeDiscardDraftDialog = null
 		forwardFailedSnackbar?.dismiss()
 		forwardFailedSnackbar = null
+		editFailedSnackbar?.dismiss()
+		editFailedSnackbar = null
 		saveFileSnackbar?.dismiss()
 		saveFileSnackbar = null
 		loadFailedSnackbar?.dismiss()
@@ -3542,6 +3546,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private var activeForwardDialog: AlertDialog? = null
+	private var editFailedSnackbar: Snackbar? = null
+
+	internal fun getEditFailedSnackbar(): Snackbar? = editFailedSnackbar
+
 	private var forwardFailedSnackbar: Snackbar? = null
 
 	internal fun getForwardFailedSnackbar(): Snackbar? = forwardFailedSnackbar
@@ -3808,13 +3816,42 @@ class ConnectorConversationActivity : BriarActivity() {
 				it.type == ConnectorMessageType.TEXT
 		}?.text
 		if (baseline != null && !canSubmitMessageEdit(baseline, text)) return
+		val sourceRoomId = threadId
+		val sourceConnector = connector
+		fun isStale() = isFinishing ||
+			isDestroyed ||
+			threadId != sourceRoomId ||
+			connector !== sourceConnector
+
+		fun showFailure() {
+			if (isFinishing || isDestroyed || !::list.isInitialized) return
+			val builder = BriarSnackbarBuilder()
+			// MX-279: the dialog is gone, so this action is the way back to the typed text.
+			if (baseline != null && !isStale()) {
+				builder.setAction(R.string.connector_edit_again) {
+					if (!isStale() && !supportFragmentManager.isStateSaved) {
+						ConnectorEditMessageDialogFragment.newInstance(
+							targetThreadId,
+							connectorMessageId,
+							baseline,
+							text,
+						).show(supportFragmentManager, ConnectorEditMessageDialogFragment.TAG)
+					}
+				}
+			}
+			editFailedSnackbar = builder.make(
+				list,
+				R.string.connector_conversation_edit_failed,
+				Snackbar.LENGTH_LONG,
+			).apply { show() }
+		}
 		try {
 			ioExecutor.execute {
 				val success = editor.editTextMessage(targetThreadId, connectorMessageId, text)
 				runOnUiThread {
 					if (isFinishing || isDestroyed) return@runOnUiThread
 					if (!success) {
-						Snackbar.make(list, R.string.connector_conversation_edit_failed, Snackbar.LENGTH_LONG).show()
+						showFailure()
 						return@runOnUiThread
 					}
 					olderRows = markMessageEdited(
@@ -3827,9 +3864,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 			}
 		} catch (_: RuntimeException) {
-			if (!isFinishing && !isDestroyed && ::list.isInitialized) {
-				Snackbar.make(list, R.string.connector_conversation_edit_failed, Snackbar.LENGTH_LONG).show()
-			}
+			showFailure()
 		}
 	}
 
@@ -4468,16 +4503,19 @@ class ConnectorEditMessageDialogFragment : DialogFragment() {
 		private const val ARG_THREAD_ID = "threadId"
 		private const val ARG_MESSAGE_ID = "messageId"
 		private const val ARG_TEXT = "text"
+		private const val ARG_PROPOSED_TEXT = "proposedText"
 
 		fun newInstance(
 			threadId: String,
 			messageId: String,
 			text: String,
+			proposedText: String? = null,
 		): ConnectorEditMessageDialogFragment = ConnectorEditMessageDialogFragment().apply {
 			arguments = Bundle().apply {
 				putString(ARG_THREAD_ID, threadId)
 				putString(ARG_MESSAGE_ID, messageId)
 				putString(ARG_TEXT, text)
+				putString(ARG_PROPOSED_TEXT, proposedText)
 			}
 		}
 	}
@@ -4516,8 +4554,8 @@ class ConnectorEditMessageDialogFragment : DialogFragment() {
 		// A stable id lets the dialog restore in-progress text after rotation.
 		val input = EditText(dialogContext).apply {
 			id = android.R.id.edit
-			setText(originalText)
-			setSelection(originalText.length)
+			setText(args.getString(ARG_PROPOSED_TEXT) ?: originalText)
+			setSelection(text.length)
 		}
 		proposedInput = input
 		val content = LinearLayout(dialogContext).apply {
