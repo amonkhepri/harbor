@@ -9,6 +9,8 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
@@ -928,6 +930,77 @@ class ConnectorConversationActivityTest {
 			.apply { isAccessible = true }
 			.invoke(activity)
 		assertFalse(matchCase.isChecked)
+	}
+
+	@Test
+	fun findAcrossLineBreaksMarksOriginalOffsetsThroughSecondWord() {
+		val body = "Intro: release\n   notes attached"
+		val messages = listOf(
+			matrixMessage("\$split", 1_700_000_010, body),
+			matrixMessage("\$joined", 1_700_000_020, "releasenotes"),
+		)
+		val matrixConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(messages)
+		}
+		val activity = attachActivityForDownloads(matrixConnector, emptyList())
+		val layout = activity.layoutInflater.inflate(R.layout.activity_connector_conversation, null)
+		val acrossLines =
+			layout.findViewById<CheckBox>(R.id.connectorConversationFindAcrossLines)
+		setField(activity, "findAcrossLines", acrossLines)
+		val findBar = getField<View>(activity, "findBar")
+		val findQuery = getField<EditText>(activity, "findQuery")
+		val onFindChanged = ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onFindQueryChanged")
+			.apply { isAccessible = true }
+		ConnectorConversationActivity.bindFindInputs(
+			findBar,
+			findQuery,
+			null,
+			findAcrossLines = acrossLines,
+		) { onFindChanged.invoke(activity) }
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == messages.size
+		}
+		assertEquals(View.VISIBLE, acrossLines.visibility)
+		fun matchIds() = getField<ConnectorConversationSearchState>(activity, "searchState").matchIds
+		fun markedText(): String? {
+			val position = adapter.currentList.indexOfFirst {
+				it.rowId == "matrix:!room:example.org:\$split"
+			}
+			val holder = adapter.createViewHolder(
+				FrameLayout(activity),
+				adapter.getItemViewType(position),
+			)
+			adapter.bindViewHolder(holder, position)
+			val rendered = holder.itemView.findViewById<TextView>(R.id.connectorMessageText).text
+			val spanned = rendered as? Spanned ?: return null
+			val span = spanned.getSpans(0, spanned.length, BackgroundColorSpan::class.java)
+				.singleOrNull() ?: return null
+			return spanned.substring(spanned.getSpanStart(span), spanned.getSpanEnd(span))
+		}
+
+		findBar.visibility = View.VISIBLE
+		findQuery.setText("release notes")
+		assertEquals(emptyList<String>(), matchIds())
+		assertNull(markedText())
+
+		acrossLines.isChecked = true
+		assertEquals(listOf("matrix:!room:example.org:\$split"), matchIds())
+		assertEquals("release\n   notes", markedText())
+
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("closeFind")
+			.apply { isAccessible = true }
+			.invoke(activity)
+		assertFalse(acrossLines.isChecked)
+		assertNull(markedText())
 	}
 
 	@Test

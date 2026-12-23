@@ -523,6 +523,33 @@ class ConnectorConversationSearchStateTest {
 		assertEquals(current[1].stableId, selected.withMessages(merged).selectedId)
 	}
 
+	@Test
+	fun acrossLinesKeepsWordBoundariesCaseAndOffsetsThroughRefresh() {
+		val rows = listOf(item("1", "Prerelease notes, then Release\u00a0\r\n\tNotes."))
+		fun find(query: String, wholeWord: Boolean = false, matchCase: Boolean = false) =
+			ConnectorConversationSearchState().withQuery(
+				query,
+				rows,
+				wholeWord = wholeWord,
+				matchCase = matchCase,
+				acrossLines = true,
+			)
+		fun marked(state: ConnectorConversationSearchState, text: String) =
+			state.highlight(rows)?.let { text.substring(it.range) }
+
+		val text = rows.single().text
+		assertEquals("release notes", marked(find("release  notes"), text))
+		assertEquals("Release\u00a0\r\n\tNotes", marked(find(" release notes ", true), text))
+		assertEquals(1, find("Release Notes", matchCase = true).matchCount)
+		assertEquals(0, find("RELEASE NOTES", matchCase = true).matchCount)
+		assertEquals(0, find("release note", wholeWord = true).matchCount)
+
+		val edited = listOf(rows.single().copy(text = "new release\nnotes"))
+		val refreshed = find("release notes").withMessages(edited)
+		assertEquals(4..16, refreshed.highlight(edited)?.range)
+		assertNull(ConnectorConversationSearchState().withQuery("notes", rows).highlight(rows))
+	}
+
 	private fun telegramPhoto(id: String, text: String) = item(id, text).copy(
 		connectorSource = ConnectorSources.TELEGRAM,
 		type = ConnectorMessageType.PHOTO,

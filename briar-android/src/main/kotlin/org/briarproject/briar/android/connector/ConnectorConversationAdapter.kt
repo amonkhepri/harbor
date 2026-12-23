@@ -9,8 +9,11 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Build
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextUtils
 import android.text.format.DateFormat
+import android.text.style.BackgroundColorSpan
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -67,6 +70,17 @@ internal class ConnectorConversationAdapter(
 			if (field == value) return
 			field = value
 			notifyItemRangeChanged(0, itemCount)
+		}
+
+	/** The find bar's marked phrase; only the rows losing or gaining it are rebound. */
+	var searchHighlight: ConnectorSearchHighlight? = null
+		set(value) {
+			if (field == value) return
+			val rowIds = setOfNotNull(field?.rowId, value?.rowId)
+			field = value
+			currentList.forEachIndexed { index, row ->
+				if (row.rowId in rowIds) notifyItemChanged(index)
+			}
 		}
 
 	private fun isExpanded(item: ConnectorConversationMessageItem): Boolean {
@@ -139,7 +153,8 @@ internal class ConnectorConversationAdapter(
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.onExpandToggleClicked = ::toggleExpanded
-				it.bind(row.item, isExpanded(row.item), showExactTimes)
+				val highlightRange = searchHighlight?.takeIf { mark -> mark.rowId == row.rowId }?.range
+				it.bind(row.item, isExpanded(row.item), showExactTimes, highlightRange)
 				val retry = holder.itemView.findViewById<View>(R.id.connectorDecryptRetry)
 				retry.visibility = if (row.item.type == ConnectorMessageType.UNDECRYPTABLE &&
 					!row.item.decryptionSessionId.isNullOrBlank() &&
@@ -294,6 +309,7 @@ internal class ConnectorConversationAdapter(
 			item: ConnectorConversationMessageItem,
 			isExpanded: Boolean = false,
 			showExactTime: Boolean = false,
+			highlightRange: IntRange? = null,
 		) {
 			val reply = item.replyReference
 			replyPreview.text = reply?.preview ?: itemView.context.getString(
@@ -568,6 +584,24 @@ internal class ConnectorConversationAdapter(
 				Typeface.create(defaultTypeface, Typeface.ITALIC)
 			} else {
 				defaultTypeface
+			}
+			val bodyStart = text.text.indexOf(messageText)
+			if (highlightRange != null && bodyStart >= 0 && highlightRange.last < item.text.length) {
+				// Emotes prefix the actor inside messageText; the other decorations wrap around it.
+				val offset = bodyStart + messageText.length - item.text.length
+				text.text = SpannableString(text.text).apply {
+					setSpan(
+						BackgroundColorSpan(
+							ColorUtils.setAlphaComponent(
+								ContextCompat.getColor(itemView.context, R.color.briar_accent),
+								96,
+							),
+						),
+						offset + highlightRange.first,
+						offset + highlightRange.last + 1,
+						Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+					)
+				}
 			}
 			if (item.type == ConnectorMessageType.TEXT) {
 				ConnectorMessageLinks.linkify(
