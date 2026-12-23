@@ -204,6 +204,68 @@ class MatrixShareTargetActivityTest {
 		verify(app.component.lockManager()).onActivityStop()
 	}
 
+	private fun setUpButton(activity: MatrixShareTargetActivity) =
+		activity.findViewById<Button>(R.id.matrixShareSetUp)
+
+	@Test fun setUpIsOfferedOnlyForTheSignedOutResult() {
+		val tasks = mutableListOf<Runnable>()
+		connector.authorized = false
+		val pending = show(executor = Executor { tasks.add(it) })
+		assertEquals(View.GONE, setUpButton(pending).visibility)
+		tasks.removeAt(0).run()
+		shadowOf(pending.mainLooper).idle()
+		assertEquals(View.VISIBLE, setUpButton(pending).visibility)
+
+		connector.authorized = true
+		assertEquals(View.GONE, setUpButton(show()).visibility)
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		assertEquals(View.GONE, setUpButton(show()).visibility)
+		connector.failing = true
+		assertEquals(View.GONE, setUpButton(show()).visibility)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun returningFromSetupReloadsRoomsOnceAndKeepsTheSharedText() {
+		val app = application as LifecycleApplication
+		Localizer.initialize(app.defaultSharedPreferences)
+		connector.authorized = false
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val controller = Robolectric.buildActivity(MatrixShareTargetActivity::class.java, share())
+		val activity = controller.get()
+		activity.setTheme(R.style.BriarTheme)
+		controller.create().start().resume().visible()
+		shadowOf(activity.mainLooper).idle()
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			assertTrue(activity.isFinishing)
+			return
+		}
+
+		setUpButton(activity).performClick()
+		setUpButton(activity).performClick()
+		assertEquals(
+			MatrixSetupActivity::class.java.name,
+			shadowOf(app).nextStartedActivity.component!!.className,
+		)
+		assertNull(shadowOf(app).nextStartedActivity)
+
+		connector.authorized = true
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		connector.threadLoads = 0
+		controller.pause().stop().restart().start().resume()
+		shadowOf(activity.mainLooper).idle()
+		controller.pause().resume()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(1, connector.threadLoads)
+		assertEquals(View.GONE, setUpButton(activity).visibility)
+
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertEquals("https://example.org", confirmText(activity).text.toString())
+	}
+
 	@Test fun disabledBuildFinishesWithoutShowingRoomsOrTouchingDrafts() {
 		connector.threads = listOf(room("!a:example.org", "Room A"))
 		val activity = show(enabled = false)

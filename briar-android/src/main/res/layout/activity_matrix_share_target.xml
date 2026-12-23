@@ -15,6 +15,12 @@
 		android:layout_height="wrap_content"
 		android:text="@string/connector_conversation_retry_refresh"
 		android:visibility="gone" />
+	<Button
+		android:id="@+id/matrixShareSetUp"
+		android:layout_width="wrap_content"
+		android:layout_height="wrap_content"
+		android:text="@string/matrix_share_set_up"
+		android:visibility="gone" />
 	<LinearLayout
 		android:id="@+id/matrixShareFilterBar"
 		android:layout_width="match_parent"

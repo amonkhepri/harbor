@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+	<string name="matrix_share_set_up">Set up Matrix</string>
 	<string name="matrix_share_filter">Filter by name or room ID</string>
 	<string name="matrix_share_server_filter">Filter by server</string>
 	<string name="matrix_share_all_servers">All servers</string>

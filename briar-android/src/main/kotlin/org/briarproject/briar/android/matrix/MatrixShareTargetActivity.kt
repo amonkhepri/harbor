@@ -48,6 +48,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private lateinit var status: TextView
 	private lateinit var rooms: ListView
 	private lateinit var retry: Button
+	private lateinit var setUp: Button
+	private var setupOpened = false
 	private lateinit var roomCount: TextView
 	private lateinit var roomLimitNote: TextView
 	private var activeConfirmDialog: AlertDialog? = null
@@ -74,6 +76,13 @@ class MatrixShareTargetActivity : BriarActivity() {
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
 		showShareTarget(BuildConfig.MATRIX_CONNECTOR_ENABLED, savedInstanceState)
+	}
+
+	override fun onResume() {
+		super.onResume()
+		if (!setupOpened) return
+		setupOpened = false
+		sharedText(intent)?.let(::loadRooms)
 	}
 
 	override fun onSaveInstanceState(outState: Bundle) {
@@ -104,6 +113,13 @@ class MatrixShareTargetActivity : BriarActivity() {
 		roomCount = findViewById(R.id.matrixShareRoomCount)
 		roomLimitNote = findViewById(R.id.matrixShareRoomLimitNote)
 		retry.setOnClickListener { loadRooms(text) }
+		setUp = findViewById(R.id.matrixShareSetUp)
+		setUp.setOnClickListener {
+			if (!setupOpened) {
+				setupOpened = true
+				startActivity(Intent(this, MatrixSetupActivity::class.java))
+			}
+		}
 		loadRooms(text)
 	}
 
@@ -114,6 +130,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		status.setText(R.string.matrix_share_loading)
 		retry.visibility = View.GONE
 		retry.isEnabled = false
+		setUp.visibility = View.GONE
 		roomCount.visibility = View.GONE
 		roomCount.text = ""
 		roomLimitNote.visibility = View.GONE
@@ -153,6 +170,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 		retry.isEnabled = result.isFailure
 		val loadedRooms = result.getOrNull()
 		val threads = loadedRooms?.threads.orEmpty()
+		val signedOut = result.isSuccess && loadedRooms == null
+		setUp.visibility = if (signedOut) View.VISIBLE else View.GONE
 		status.setText(
 			when {
 				result.isFailure -> R.string.matrix_share_failed
