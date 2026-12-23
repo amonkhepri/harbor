@@ -527,4 +527,29 @@ class ConnectorConversationDraftTest {
 
 		assertEquals("Unsent text", getComposeText(reopened).text.toString())
 	}
+
+	@Test
+	fun recreationFromEmptyViewStateKeepsRestoredDraft() {
+		fun attached() = createActivity().also {
+			getComposeText(it).id = 1
+			it.window.setContentView(getComposeText(it))
+		}
+		val state = Bundle()
+		state.putBundle("android:viewHierarchyState", attached().window.saveHierarchyState())
+		ConnectorDraftStore.setDraft(
+			ConnectorSources.MATRIX_ID,
+			"!room1:matrix.org",
+			"Unsent text",
+		)
+		val recreated = attached()
+
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onRestoreInstanceState", Bundle::class.java)
+			.apply { isAccessible = true }
+			.invoke(recreated, state)
+		recreated.reloadOnResume()
+
+		assertEquals("Unsent text", getComposeText(recreated).text.toString())
+		assertEquals("Unsent text", getComposeText(reopen()).text.toString())
+	}
 }

@@ -1302,8 +1302,15 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+		// View state can be older than the stored draft, and the watcher saves over the draft.
+		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+		val draft = ConnectorDraftStore.getDraft(sourceId, threadId)
 		super.onRestoreInstanceState(savedInstanceState)
 		layoutManagerState = savedInstanceState.getParcelable(STATE_LAYOUT_MANAGER)
+		if (draft != null && draft != composeText.text?.toString()) {
+			ConnectorDraftStore.setDraft(sourceId, threadId, draft)
+			restoreDraft(null)
+		}
 	}
 
 	override fun onStart() {
