@@ -384,4 +384,64 @@ class ConnectorConversationDraftTest {
 		// Connector send was NOT called (no accidental send on logout)
 		assertEquals(0, fakeConnector.sendCount)
 	}
+
+	/** Sends [text], destroys the activity while the send is gated, then runs [beforeResult]. */
+	private fun sendAndLeave(text: String, sent: Boolean, beforeResult: () -> Unit = {}): String {
+		fakeConnector.sendResult = sent
+		val activity = createActivity()
+		getComposeText(activity).setText(text)
+		ConnectorConversationActivity::class.java.getDeclaredMethod("onSendClicked")
+			.apply { isAccessible = true }
+			.invoke(activity)
+		pause(activity)
+		setField(activity, "mDestroyed", true)
+		beforeResult()
+		work.removeAt(0).run()
+
+		val reopened = createActivity()
+		reopened.restoreDraft(null)
+		return getComposeText(reopened).text.toString()
+	}
+
+	@Test
+	fun failedSendAfterLeavingRestoresTypedText() {
+		assertEquals("Unsent text ", sendAndLeave("Unsent text ", sent = false))
+	}
+
+	@Test
+	fun successfulSendAfterLeavingStaysCleared() {
+		assertEquals("", sendAndLeave("Sent text", sent = true))
+	}
+
+	@Test
+	fun failedSendAfterLeavingKeepsNewerDraft() {
+		val composer = sendAndLeave("Old text", sent = false) {
+			ConnectorDraftStore.setDraft(
+				ConnectorSources.MATRIX_ID,
+				"!room1:matrix.org",
+				"Newer draft",
+			)
+		}
+
+		assertEquals("Newer draft", composer)
+	}
+
+	@Test
+	fun failedSendAfterSignOutDoesNotRestoreText() {
+		val composer = sendAndLeave("Private text", sent = false) {
+			fakeConnector.authorized = false
+		}
+
+		assertEquals("", composer)
+	}
+
+	@Test
+	fun failedSendAfterSignOutAndBackInDoesNotRestoreText() {
+		val composer = sendAndLeave("Private text", sent = false) {
+			// Sign-out clears the source; the next session is authorized again.
+			ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID)
+		}
+
+		assertEquals("", composer)
+	}
 }

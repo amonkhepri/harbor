@@ -3044,12 +3044,15 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun onSendClicked() {
 		val sender = textSender ?: return
 		if (sendInFlight) return
-		val text = composeText.text?.toString()?.trim().orEmpty()
+		val composed = composeText.text?.toString().orEmpty()
+		val text = composed.trim()
 		if (text.isEmpty()) return
 		sendInFlight = true
 		setComposeEnabled(false)
 		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
 		ConnectorDraftStore.clearDraft(sourceId, threadId)
+		val draftGeneration = ConnectorDraftStore.sourceGeneration(sourceId)
+		val owner = connector
 		val target = replyTarget
 		val replyToId = target?.messageId
 		submitMessageState(
@@ -3062,11 +3065,26 @@ class ConnectorConversationActivity : BriarActivity() {
 		)
 		val echoId = messageState.localEchoes.last().item.stableId
 		val activeThreadId = threadId
+
+		// The composer is gone, so keep failed text for the next visit to this room (MX-277).
+		fun keepUnsentText() {
+			if (owner?.isEnabled() == true && owner.isAuthorized()) {
+				ConnectorDraftStore.restoreUnsentDraft(
+					sourceId,
+					activeThreadId,
+					composed,
+					draftGeneration,
+				)
+			}
+		}
 		try {
 			ioExecutor.execute {
 				val sent = sendTextOrReply(sender, activeThreadId, replyToId, text)
 				runOnUiThread {
-					if (isFinishing || isDestroyed) return@runOnUiThread
+					if (isFinishing || isDestroyed) {
+						if (!sent) keepUnsentText()
+						return@runOnUiThread
+					}
 					submitMessageState(messageState.completeSend(echoId, sent))
 					// A failed send keeps the composed text, so it also keeps the selected reply.
 					if (sent && replyTarget == target) setReplyTarget(null)
@@ -3076,6 +3094,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		} catch (_: RuntimeException) {
 			if (isFinishing || isDestroyed) {
 				sendInFlight = false
+				keepUnsentText()
 				return
 			}
 			submitMessageState(messageState.completeSend(echoId, false))

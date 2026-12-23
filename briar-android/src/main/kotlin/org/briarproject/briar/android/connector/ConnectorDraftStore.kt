@@ -11,6 +11,7 @@ internal object ConnectorDraftStore {
 	private data class Key(val sourceId: String, val threadId: String)
 
 	private val drafts = ConcurrentHashMap<Key, String>()
+	private val generations = ConcurrentHashMap<String, Int>()
 
 	fun getDraft(sourceId: String?, threadId: String?): String? {
 		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty()) return null
@@ -32,8 +33,21 @@ internal object ConnectorDraftStore {
 		drafts.remove(Key(sourceId, threadId))
 	}
 
+	/** Changes whenever [clearSource] drops a source's drafts, e.g. on sign-out. */
+	fun sourceGeneration(sourceId: String?): Int = sourceId?.let { generations[it] } ?: 0
+
+	/** Puts unsent text back unless a newer draft exists or the source was cleared since. */
+	@Synchronized
+	fun restoreUnsentDraft(sourceId: String?, threadId: String?, draft: String, generation: Int) {
+		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty() || draft.isEmpty()) return
+		if (sourceGeneration(sourceId) != generation) return
+		drafts.putIfAbsent(Key(sourceId, threadId), draft)
+	}
+
+	@Synchronized
 	fun clearSource(sourceId: String?) {
 		if (sourceId.isNullOrEmpty()) return
+		generations[sourceId] = sourceGeneration(sourceId) + 1
 		val iterator = drafts.entries.iterator()
 		while (iterator.hasNext()) {
 			if (iterator.next().key.sourceId == sourceId) {
