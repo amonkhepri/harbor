@@ -54,6 +54,10 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private lateinit var roomLimitNote: TextView
 	private var activeConfirmDialog: AlertDialog? = null
 	private var selectedRoomId: String? = null
+	private var selectedServer: String? = null
+
+	// Null shows every room; rooms of unknown kind are only listed then.
+	private var selectedDirect: Boolean? = null
 	private var filterWatcher: TextWatcher? = null
 	private var loading = false
 	private var loadGeneration = 0
@@ -64,6 +68,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	internal fun saveShareSelection(outState: Bundle) {
 		selectedRoomId?.let { outState.putString(STATE_SELECTED_ROOM_ID, it) }
+		selectedServer?.let { outState.putString(STATE_SELECTED_SERVER, it) }
+		selectedDirect?.let { outState.putBoolean(STATE_SELECTED_DIRECT, it) }
 	}
 
 	override fun injectActivity(component: ActivityComponent) {
@@ -106,6 +112,10 @@ class MatrixShareTargetActivity : BriarActivity() {
 		selectedRoomId = savedInstanceState
 			?.getString(STATE_SELECTED_ROOM_ID)
 			?.takeIf { it.isNotBlank() }
+		selectedServer = savedInstanceState?.getString(STATE_SELECTED_SERVER)
+		selectedDirect = savedInstanceState
+			?.takeIf { it.containsKey(STATE_SELECTED_DIRECT) }
+			?.getBoolean(STATE_SELECTED_DIRECT)
 		setContentView(R.layout.activity_matrix_share_target)
 		status = findViewById(R.id.matrixShareStatus)
 		rooms = findViewById(R.id.matrixShareRooms)
@@ -202,7 +212,12 @@ class MatrixShareTargetActivity : BriarActivity() {
 			roomCount.text = ""
 			roomLimitNote.visibility = View.GONE
 			roomLimitNote.text = ""
-			if (!result.isFailure) selectedRoomId = null
+			// A failed load keeps the choices for the retry.
+			if (!result.isFailure) {
+				selectedRoomId = null
+				selectedServer = null
+				selectedDirect = null
+			}
 			return
 		}
 
@@ -218,9 +233,6 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val clear = findViewById<Button>(R.id.matrixShareClear)
 		val threadDomains = threads.map { roomServerDomain(it.threadId) }
 		val servers = threadDomains.filterNotNull().distinct().sorted()
-		var selectedServer: String? = null
-		// Null shows every room; rooms of unknown kind are only listed then.
-		var selectedDirect: Boolean? = null
 		var displayedIndices = emptyList<Int>()
 		fun updateRooms() {
 			val input = filter.text.toString()
@@ -269,7 +281,10 @@ class MatrixShareTargetActivity : BriarActivity() {
 		} else {
 			emptyList()
 		}
-		bindFilter(serverFilterLabel, serverFilter, serverOptions) { position ->
+		// A choice survives a reload only while it is still offered.
+		selectedServer = selectedServer?.takeIf { serverOptions.isNotEmpty() && it in servers }
+		val serverPosition = selectedServer?.let { servers.indexOf(it) + 1 } ?: 0
+		bindFilter(serverFilterLabel, serverFilter, serverOptions, serverPosition) { position ->
 			val nextServer = servers.getOrNull(position - 1)
 			if (nextServer != selectedServer) {
 				selectedServer = nextServer
@@ -287,9 +302,12 @@ class MatrixShareTargetActivity : BriarActivity() {
 		} else {
 			emptyList()
 		}
-		bindFilter(kindFilterLabel, kindFilter, kindOptions) { position ->
-			// Same order as the options above: all, direct, group.
-			val nextDirect = listOf(null, true, false).getOrNull(position)
+		// Same order as the options above: all, direct, group.
+		val kinds = listOf(null, true, false)
+		if (!hasBothKinds) selectedDirect = null
+		val kindPosition = kinds.indexOf(selectedDirect)
+		bindFilter(kindFilterLabel, kindFilter, kindOptions, kindPosition) { position ->
+			val nextDirect = kinds.getOrNull(position)
 			if (nextDirect != selectedDirect) {
 				selectedDirect = nextDirect
 				updateRooms()
@@ -324,9 +342,12 @@ class MatrixShareTargetActivity : BriarActivity() {
 		label: View,
 		spinner: Spinner,
 		options: List<String>,
+		selection: Int = 0,
 		onSelected: (Int) -> Unit,
 	) {
 		spinner.onItemSelectedListener = null
+		// View state restores by position, which may name another option after a reload.
+		spinner.isSaveEnabled = false
 		val visibility = if (options.isEmpty()) View.GONE else View.VISIBLE
 		label.visibility = visibility
 		spinner.visibility = visibility
@@ -337,7 +358,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, options)
 		adapter.setDropDownViewResource(android.R.layout.simple_list_item_activated_1)
 		spinner.adapter = adapter
-		spinner.setSelection(0)
+		spinner.setSelection(selection)
 		spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
 			override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) =
 				onSelected(position)
@@ -460,6 +481,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	internal companion object {
 		internal const val STATE_SELECTED_ROOM_ID = "matrixShareSelectedRoomId"
+		internal const val STATE_SELECTED_SERVER = "matrixShareSelectedServer"
+		internal const val STATE_SELECTED_DIRECT = "matrixShareSelectedDirect"
 		internal const val ROOM_LIMIT = 100
 		private const val EDITOR_MAX_LINES = 6
 		private val SERVER_NAME_PATTERN =

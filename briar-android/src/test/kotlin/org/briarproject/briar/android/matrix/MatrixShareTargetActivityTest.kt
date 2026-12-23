@@ -997,6 +997,116 @@ class MatrixShareTargetActivityTest {
 		assertEquals("https://example.org", confirmText(rotated).text.toString())
 	}
 
+	private val filterRooms
+		get() = listOf(
+			room("!a:alpha.example", "Ada", direct = true),
+			room("!b:beta.example", "Bob", direct = true),
+			room("!c:beta.example", "Club", direct = false),
+		)
+
+	private fun labels(activity: MatrixShareTargetActivity) =
+		(0 until rooms(activity).count).map { rooms(activity).getItemAtPosition(it) }
+
+	/** A screen narrowed to direct chats on beta.example, and the state it saves. */
+	private fun narrowedState(): Bundle {
+		connector.threads = filterRooms
+		val activity = show()
+		selectServer(activity, "beta.example")
+		selectKind(activity, R.string.matrix_share_direct_chats)
+		return saveSelection(activity)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun lifecycleRecreateKeepsServerAndKindFilters() {
+		val app = application as LifecycleApplication
+		Localizer.initialize(app.defaultSharedPreferences)
+		connector.threads = filterRooms
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val controller = Robolectric.buildActivity(MatrixShareTargetActivity::class.java, share())
+		controller.get().setTheme(R.style.BriarTheme)
+		controller.create().start().resume().visible()
+		shadowOf(controller.get().mainLooper).idle()
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			assertTrue(controller.get().isFinishing)
+			return
+		}
+		selectServer(controller.get(), "beta.example")
+		selectKind(controller.get(), R.string.matrix_share_direct_chats)
+
+		// A new server sorts first, so the saved choice moves to another position.
+		connector.threads = filterRooms + room("!d:aaa.example", "Dee", direct = true)
+		controller.recreate()
+		shadowOf(controller.get().mainLooper).idle()
+		val recreated = controller.get()
+		assertEquals("beta.example", serverFilter(recreated).selectedItem)
+		assertEquals(1, kindFilter(recreated).selectedItemPosition)
+		assertEquals(listOf("Bob"), labels(recreated))
+		assertTrue(recreated.findViewById<Button>(R.id.matrixShareClear).isEnabled)
+	}
+
+	@Test fun filtersSurviveRepeatedRecreationAndAFailedLoad() {
+		val saved = narrowedState()
+		connector.failing = true
+		val failed = show(savedInstanceState = saved)
+		val savedAgain = saveSelection(failed)
+		connector.failing = false
+		retry(failed).performClick()
+		shadowOf(failed.mainLooper).idle()
+
+		for (activity in listOf(failed, show(savedInstanceState = savedAgain))) {
+			assertEquals(2, serverFilter(activity).selectedItemPosition)
+			assertEquals(1, kindFilter(activity).selectedItemPosition)
+			assertEquals(listOf("Bob"), labels(activity))
+		}
+	}
+
+	@Test fun vanishedServerAndSingleServerReloadDropTheSavedServer() {
+		val saved = narrowedState()
+		val reloads = listOf(
+			filterRooms.filterNot { it.threadId.endsWith("beta.example") } +
+				room("!g:gamma.example", "Gus", direct = false),
+			filterRooms.filter { it.threadId.endsWith("beta.example") },
+		)
+		for (threads in reloads) {
+			connector.threads = threads
+			val activity = show(savedInstanceState = saved)
+			assertTrue(serverFilter(activity).selectedItemPosition <= 0)
+			assertEquals(1, kindFilter(activity).selectedItemPosition)
+			assertFalse(
+				saveSelection(activity)
+					.containsKey(MatrixShareTargetActivity.STATE_SELECTED_SERVER),
+			)
+		}
+	}
+
+	@Test fun vanishedRoomKindDropsTheSavedKind() {
+		val saved = narrowedState()
+		connector.threads = filterRooms.filter { it.isDirect == true }
+		val activity = show(savedInstanceState = saved)
+		assertEquals(View.GONE, kindFilter(activity).visibility)
+		assertEquals(listOf("Bob"), labels(activity))
+		assertFalse(
+			saveSelection(activity).containsKey(MatrixShareTargetActivity.STATE_SELECTED_DIRECT),
+		)
+	}
+
+	@Test fun clearBeforeRecreationResetsBothFilters() {
+		val narrowed = show(savedInstanceState = narrowedState())
+		narrowed.findViewById<Button>(R.id.matrixShareClear).performClick()
+		shadowOf(narrowed.mainLooper).idle()
+		val saved = saveSelection(narrowed)
+		assertTrue(saved.isEmpty)
+
+		val activity = show(savedInstanceState = saved)
+		assertEquals(0, serverFilter(activity).selectedItemPosition)
+		assertEquals(0, kindFilter(activity).selectedItemPosition)
+		assertEquals(listOf("Ada", "Bob", "Club"), labels(activity))
+	}
+
 	@Test fun roomCountUpdatesLiveAcrossTextAndServerFiltersAndClear() {
 		connector.threads = listOf(
 			room("!a:alpha.example", "General"),
