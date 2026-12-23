@@ -346,9 +346,11 @@ class MatrixSetupActivity : BriarActivity() {
 			is MatrixVerificationState.Comparing -> {
 				verifyDevice.visibility = View.GONE
 				verificationData.visibility = View.VISIBLE
-				verificationData.text = vState.emojis.joinToString("  ") {
-					"${it.symbol} ${it.description}"
+				val list = vState.emojis.withIndex().joinToString("\n") { (index, emoji) ->
+					"${index + 1}. ${emoji.symbol} ${emoji.description}"
 				}
+				// Setting equal text again would make screen readers repeat the whole list.
+				if (verificationData.text.toString() != list) verificationData.text = list
 				verificationActions.visibility = View.VISIBLE
 				confirmVerification.isEnabled = !state.busy && vState.emojis.isNotEmpty()
 				declineVerification.isEnabled = !state.busy
