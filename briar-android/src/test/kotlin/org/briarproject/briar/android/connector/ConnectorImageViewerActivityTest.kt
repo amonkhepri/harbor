@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
+import android.os.Bundle
 import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
@@ -26,6 +27,7 @@ import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import com.github.chrisbanes.photoview.PhotoView
 import com.google.android.material.shape.MaterialShapeDrawable
 import org.briarproject.briar.R
+import org.briarproject.briar.android.Localizer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -34,6 +36,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.robolectric.Robolectric
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -45,6 +48,7 @@ import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
@@ -459,5 +463,59 @@ class ConnectorImageViewerActivityTest {
 			.image.value as ImageState.Loaded
 		assertOrientation(fresh, 0)
 		assertArrayEquals(originalBytes, file.readBytes())
+	}
+
+	@Test
+	fun savedQuarterTurnsAreReappliedByAFreshViewer() {
+		val file = File(cacheDir, "matrix_attachments/restore/photo.png").apply {
+			parentFile!!.mkdirs()
+			outputStream().use { assertTrue(bitmap().compress(Bitmap.CompressFormat.PNG, 100, it)) }
+		}
+		val originalBytes = file.readBytes()
+		for (turns in 0..3) {
+			val first = openViewer(file, null)
+			repeat(turns) { first.second.rotateQuarterTurn() }
+			val saved = Bundle().also { first.first.saveViewer(it) }
+
+			// A recreation that is saved again before decoding finishes keeps the rotation.
+			val pending = mutableListOf<Runnable>()
+			val loading = openViewer(file, saved) { pending.add(it) }
+			val savedWhileLoading = Bundle().also { loading.first.saveViewer(it) }
+
+			val (_, viewer) = openViewer(file, savedWhileLoading)
+			val restored = viewer.image.value as ImageState.Loaded
+			val sideways = turns % 2 == 1
+			assertEquals(turns, restored.quarterTurns)
+			assertEquals(if (sideways) 2 else 4, restored.bitmap.width)
+			assertEquals(if (sideways) 4 else 2, restored.bitmap.height)
+
+			val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+			toolbar.menu.addImageDetails(toolbar.context, restored)
+			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
+			val rotation = if (turns == 0) "" else "\nRotation: ${turns * 90}°"
+			assertEquals(
+				"4 × 2 px\nPNG$rotation",
+				copyFrom(ShadowDialog.getLatestDialog() as AlertDialog),
+			)
+		}
+		assertArrayEquals(originalBytes, file.readBytes())
+	}
+
+	private fun openViewer(
+		file: File,
+		state: Bundle?,
+		executor: (Runnable) -> Unit = { it.run() },
+	): Pair<ConnectorImageViewerActivity, ConnectorImageViewerState> {
+		val application = RuntimeEnvironment.getApplication()
+		Localizer.initialize(application.getSharedPreferences("test", 0))
+		// Shows the viewer without `onCreate()`, which needs the application's Dagger graph.
+		val activity = Robolectric.buildActivity(
+			ConnectorImageViewerActivity::class.java,
+			ConnectorImageViewerActivity.intent(application, file),
+		).get()
+		activity.setTheme(R.style.BriarTheme_ActionBarOverlay)
+		activity.ioExecutor = Executor(executor)
+		activity.showViewer(state)
+		return activity to ViewModelProvider(activity)[ConnectorImageViewerState::class.java]
 	}
 }

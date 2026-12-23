@@ -42,6 +42,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	companion object {
 		internal const val EXTRA_IMAGE_PATH = "connector.IMAGE_PATH"
 		internal const val MAX_IMAGE_DIMENSION = 2048
+		private const val STATE_QUARTER_TURNS = "connector.QUARTER_TURNS"
 
 		internal fun intent(context: Context, file: File): Intent =
 			Intent(context, ConnectorImageViewerActivity::class.java)
@@ -174,6 +175,11 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
+		showViewer(state)
+	}
+
+	/** Everything `onCreate()` does that doesn't need the application's Dagger graph. */
+	internal fun showViewer(state: Bundle?) {
 		setContentView(R.layout.activity_connector_image_viewer)
 		// The overlay theme has no window action bar, so supply the toolbar for title and up.
 		setUpCustomToolbar(false)
@@ -189,8 +195,17 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			invalidateOptionsMenu()
 		}
 		val file = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
+		viewer.restoredQuarterTurns = state?.getInt(STATE_QUARTER_TURNS) ?: 0
 		viewer.load(file, ioExecutor)
 	}
+
+	override fun onSaveInstanceState(outState: Bundle) {
+		super.onSaveInstanceState(outState)
+		saveViewer(outState)
+	}
+
+	internal fun saveViewer(outState: Bundle) =
+		outState.putInt(STATE_QUARTER_TURNS, viewer.quarterTurns)
 
 	override fun onOptionsItemSelected(item: MenuItem): Boolean {
 		if (item.itemId == android.R.id.home) {
@@ -261,7 +276,11 @@ internal fun Menu.addImageDetails(
 			?.takeIf { it.isNotBlank() }
 			?.uppercase(Locale.ROOT)
 			?: context.getString(R.string.matrix_image_unknown_format)
-		val info = context.getString(R.string.matrix_image_info, image.width, image.height, format)
+		var info = context.getString(R.string.matrix_image_info, image.width, image.height, format)
+		if (image.quarterTurns != 0) {
+			val degrees = image.quarterTurns * 90
+			info += "\n" + context.getString(R.string.matrix_image_info_rotation, degrees)
+		}
 		AlertDialog.Builder(context)
 			.setTitle(R.string.matrix_image_details)
 			.setMessage(info)
@@ -304,6 +323,13 @@ internal class ConnectorImageViewerState(
 	/** Kept for this viewer only, across recreation; never written to settings. */
 	var lightBackdrop = false
 
+	/** Session rotation from saved state, applied when a new viewer decodes the image. */
+	var restoredQuarterTurns = 0
+
+	/** The rotation to save; falls back to the restored one until the image is decoded. */
+	val quarterTurns: Int
+		get() = (image.value as? ImageState.Loaded)?.quarterTurns ?: restoredQuarterTurns
+
 	@Volatile private var cleared = false
 
 	fun load(file: File?, executor: Executor) {
@@ -313,9 +339,10 @@ internal class ConnectorImageViewerState(
 			return
 		}
 		image.value = ImageState.Loading
+		val turns = restoredQuarterTurns
 		try {
 			executor.execute {
-				val loaded = decode(file)
+				val loaded = decode(file)?.let { rotate(it, turns) }
 				if (cleared) {
 					loaded?.bitmap?.recycle()
 					return@execute
@@ -329,14 +356,26 @@ internal class ConnectorImageViewerState(
 
 	fun rotateQuarterTurn() {
 		val current = image.value as? ImageState.Loaded ?: return
-		val rotated = runCatching {
-			ConnectorImageViewerActivity.orient(
-				current.bitmap,
-				ExifInterface.ORIENTATION_ROTATE_90,
-				false,
-			)
-		}.getOrNull() ?: return
-		image.value = current.copy(bitmap = rotated, quarterTurns = (current.quarterTurns + 1) % 4)
+		val rotated = rotate(current, 1, recycle = false)
+		if (rotated !== current) image.value = rotated
+	}
+
+	/** Returns [image] unchanged if there is nothing to turn or the bitmap can't be rotated. */
+	private fun rotate(
+		image: ImageState.Loaded,
+		turns: Int,
+		recycle: Boolean = true,
+	): ImageState.Loaded {
+		val orientation = when (turns) {
+			1 -> ExifInterface.ORIENTATION_ROTATE_90
+			2 -> ExifInterface.ORIENTATION_ROTATE_180
+			3 -> ExifInterface.ORIENTATION_ROTATE_270
+			else -> return image
+		}
+		val bitmap = runCatching {
+			ConnectorImageViewerActivity.orient(image.bitmap, orientation, recycle)
+		}.getOrNull() ?: return image
+		return image.copy(bitmap = bitmap, quarterTurns = (image.quarterTurns + turns) % 4)
 	}
 
 	override fun onCleared() {
