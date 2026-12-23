@@ -100,13 +100,14 @@ internal class MatrixActiveNotifications(
 			if (preferences.readMuted() != false) return@forEach
 			onUiThread {
 				if (!closed && isCurrent() && preferences.isCurrent()) {
-					incoming.forEach { post(room, it) }
+					post(room, incoming.size)
 				}
 			}
 		}
 	}
 
-	private fun post(room: ConnectorThread, message: ConnectorMessage) {
+	// One room-scoped notification per burst; it replaces any earlier alert for the room.
+	private fun post(room: ConnectorThread, count: Int) {
 		val activity = resumed ?: return
 		val openRoom = if (activity is ConnectorConversationActivity &&
 			activity.intent.getStringExtra(ConnectorConversationActivity.SOURCE_ID) ==
@@ -123,12 +124,16 @@ internal class MatrixActiveNotifications(
 			.setSmallIcon(R.drawable.notification_private_message)
 			.setContentTitle(app.getString(R.string.app_name))
 			.setContentText(
-				app.resources.getQuantityString(R.plurals.private_message_notification_text, 1, 1),
+				app.resources.getQuantityString(
+					R.plurals.private_message_notification_text,
+					count,
+					count,
+				),
 			)
 			.setContentIntent(pending)
 			.build()
 		try {
-			manager.notify("matrix:${room.threadId}:${message.messageId}", 0, notification)
+			manager.notify("matrix:${room.threadId}", 0, notification)
 		} catch (e: SecurityException) {
 			// Permission can be revoked between the check and notify().
 		}

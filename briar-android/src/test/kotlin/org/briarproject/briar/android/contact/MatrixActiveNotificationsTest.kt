@@ -180,6 +180,78 @@ class MatrixActiveNotificationsTest {
 		}
 	}
 
+	@Test fun burstsCoalesceIntoOneCountedNotificationPerRoom() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = app.getSystemService(NotificationManager::class.java)
+		manager.createNotificationChannel(
+			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
+		)
+		val notifier = MatrixActiveNotifications(app) { it() }
+		notifier.onActivityResumed(Robolectric.buildActivity(Activity::class.java).setup().get())
+		val connector = Mockito.mock(
+			ReadOnlyConnector::class.java,
+			Mockito.withSettings().extraInterfaces(ConnectorRoomNotifications::class.java),
+		)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		val rooms = listOf("room-a", "room-b", "room-c").map {
+			ConnectorThread(
+				ConnectorSources.MATRIX,
+				it,
+				"Secret title $it",
+				0,
+				"",
+				false,
+				ConnectorMessageType.TEXT,
+			)
+		}
+		val muted = rooms[2].threadId
+		rooms.forEach { room ->
+			val prefs = Mockito.mock(PreparedNotifications::class.java)
+			Mockito.`when`((connector as ConnectorRoomNotifications).prepareRoomNotifications(room.threadId))
+				.thenReturn(prefs)
+			Mockito.`when`(prefs.isCurrent()).thenReturn(true)
+			Mockito.`when`(prefs.readMuted()).thenReturn(room.threadId == muted)
+		}
+		fun read(room: String, count: Int) {
+			val events = (0..count).map { message("$room-$it") }
+			Mockito.`when`(connector.getRecentMessageReadResult(room, 50)).thenReturn(Success(events))
+		}
+		val session = Any()
+		try {
+			rooms.forEach { read(it.threadId, 0) }
+			notifier.update(connector, session, rooms) { true }
+			assertEquals(0, manager.activeNotifications.size)
+			read("room-a", 3)
+			read("room-b", 1)
+			read("room-c", 2)
+			notifier.update(connector, session, rooms) { true }
+
+			val active = manager.activeNotifications.associateBy { it.tag }
+			assertEquals(setOf("matrix:room-a", "matrix:room-b"), active.keys)
+			assertEquals(
+				"3 new private messages.",
+				active.getValue("matrix:room-a").notification.extras.getCharSequence("android.text").toString(),
+			)
+			assertEquals(
+				"New private message.",
+				active.getValue("matrix:room-b").notification.extras.getCharSequence("android.text").toString(),
+			)
+			active.values.forEach {
+				val text = it.notification.extras.toString()
+				assertFalse(text.contains("Secret title"))
+				assertFalse(text.contains("-1"))
+			}
+			listOf("room-a", "room-b").forEach { id ->
+				active.getValue("matrix:$id").notification.contentIntent.send()
+				val started = Shadows.shadowOf(app).nextStartedActivity
+				assertEquals(id, started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
+				assertEquals("matrix-room:$id", started.action)
+			}
+		} finally {
+			notifier.close()
+		}
+	}
+
 	@Test fun staleAndClosedRefreshesLeaveCurrentBaselineIntact() {
 		val app = RuntimeEnvironment.getApplication()
 		val manager = app.getSystemService(NotificationManager::class.java)
