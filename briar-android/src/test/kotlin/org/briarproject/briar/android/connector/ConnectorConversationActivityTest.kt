@@ -801,7 +801,7 @@ class ConnectorConversationActivityTest {
 		val messages = listOf(
 			matrixMessage("\$a1", 1_700_000_010).copy(sender = "Alex"),
 			matrixMessage("\$a2", 1_700_000_020).copy(sender = "Alex"),
-			matrixMessage("\$b", 1_700_000_030).copy(sender = "Bea"),
+			matrixMessage("\$b", 1_700_000_030).copy(sender = "B\u200Cea\u00A0 \u200FLee"),
 			matrixMessage("\$n", 1_700_000_040).copy(sender = "@noname:example.org"),
 		)
 		var sessionCurrent = true
@@ -809,7 +809,7 @@ class ConnectorConversationActivityTest {
 			listOf(
 				Member("@a:one.example", "Alex", JOINED),
 				Member("@a:two.example", "Alex", JOINED),
-				Member("@bea:example.org", "Bea", JOINED),
+				Member("@bea:example.org", "Bea Lee", JOINED),
 				Member("@noname:example.org", null, JOINED),
 				Member("@quiet:example.org", "Quiet", JOINED),
 			),
@@ -884,11 +884,16 @@ class ConnectorConversationActivityTest {
 			count.text.toString(),
 		)
 
-		val (dialog, button) = select("@bea:example.org")
+		// The roster name is sanitized, while the timeline row keeps the raw profile name.
+		find("@bea:example.org")
+		assertEquals("Bea Lee", sender.text.toString())
+		assertEquals(matches(1), count.text.toString())
+
+		val (dialog, button) = select("@a:one.example")
 		sessionCurrent = false
 		button.performClick()
 		assertFalse(dialog.isShowing)
-		assertEquals("Quiet", sender.text.toString())
+		assertEquals("Bea Lee", sender.text.toString())
 	}
 
 	@Test
