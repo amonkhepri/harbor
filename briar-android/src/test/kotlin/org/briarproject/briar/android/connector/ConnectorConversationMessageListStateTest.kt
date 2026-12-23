@@ -29,8 +29,48 @@ class ConnectorConversationMessageListStateTest {
 		val divider = rows.indexOf(ConnectorConversationRow.NewMessages)
 		assertEquals(1, rows.count { it == ConnectorConversationRow.NewMessages })
 		assertEquals(ConnectorConversationRow.Message(messages[1]), rows[divider + 1])
-		assertFalse(messages.toTimelineRows(unreadAnchorId = unreadAnchor(messages, 0))
-			.contains(ConnectorConversationRow.NewMessages))
+		assertFalse(
+			messages.toTimelineRows(unreadAnchorId = unreadAnchor(messages, 0))
+				.contains(ConnectorConversationRow.NewMessages),
+		)
+	}
+
+	@Test
+	fun removeFailedSendDropsOnlyThatEchoAcrossRefresh() {
+		var state = ConnectorConversationMessageListState()
+		for (text in listOf("first", "second")) {
+			state = state.beginTextSend(ConnectorSources.MATRIX, "!room:example.org", text, 1_000L)
+			state = state.completeSend(state.localEchoes.last().item.stableId, false)
+		}
+		val (first, second) = state.messages.map { it.stableId }
+		val server = listOf(messageItem("server"))
+
+		val refreshed = state.removeFailedSend(first).reconcile(server)
+
+		assertEquals(server + state.messages.last(), refreshed.messages)
+		assertEquals(listOf(second), refreshed.localEchoes.map { it.item.stableId })
+	}
+
+	@Test
+	fun removeFailedSendIgnoresEverythingButFailedMatrixTextEchoes() {
+		val pending = ConnectorConversationMessageListState(listOf(messageItem("server")))
+			.beginTextSend(ConnectorSources.MATRIX, "!room:example.org", "body", 1_000L)
+		val id = pending.localEchoes.single().item.stableId
+		val failed = pending.completeSend(id, false)
+		val media = ConnectorConversationMessageListState()
+			.beginMediaSend(ConnectorSources.MATRIX, "!room:example.org", ConnectorMessageType.FILE)
+		val other = ConnectorConversationMessageListState()
+			.beginTextSend(CONNECTOR_SOURCE, "thread", "body")
+
+		for (state in listOf(pending, pending.completeSend(id, true), failed.retrySend(id))) {
+			assertTrue(state === state.removeFailedSend(id))
+		}
+		assertTrue(failed === failed.removeFailedSend(failed.messages.first().stableId))
+		for (state in listOf(media, other)) {
+			val echoId = state.localEchoes.single().item.stableId
+			val failedState = state.completeSend(echoId, false)
+			assertTrue(failedState === failedState.removeFailedSend(echoId))
+		}
 	}
 
 	@Test
@@ -336,6 +376,7 @@ class ConnectorConversationMessageListStateTest {
 	companion object {
 		private val UTC = TimeZone.getTimeZone("UTC")
 		private const val DAY = 86_400_000L
+
 		// 2023-11-15T00:00:00Z
 		private const val MIDNIGHT_UTC = 1_700_006_400_000L
 		private val CONNECTOR_SOURCE = ConnectorSource("sample", "Sample")

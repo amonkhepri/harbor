@@ -1,10 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+	<string name="matrix_share_set_up">Set up Matrix</string>
 	<string name="matrix_share_filter">Filter by name or room ID</string>
+	<string name="matrix_share_server_filter">Filter by server</string>
+	<string name="matrix_share_all_servers">All servers</string>
+	<string name="matrix_share_kind_filter">Filter by room type</string>
+	<string name="matrix_share_all_rooms">All rooms</string>
+	<string name="matrix_share_direct_chats">Direct chats</string>
+	<string name="matrix_share_group_rooms">Group rooms</string>
 	<string name="matrix_share_clear">Clear</string>
 	<string name="matrix_share_no_matches">No matching rooms</string>
 	<string name="matrix_share_confirm_title">Confirm Matrix room</string>
 	<string name="matrix_share_confirm_message">Add shared text as a draft to %1$s?</string>
 	<string name="matrix_share_confirm_action">Add draft</string>
+	<string name="matrix_share_text_hint">Text to add</string>
+	<string name="matrix_share_text_blank">Enter some text to add</string>
+	<item name="matrixShareText" type="id" />
 	<string name="matrix_share_selected_room_unavailable">Previously selected room is no longer available. Choose another room.</string>
+	<plurals name="matrix_share_room_count">
+		<item quantity="one">Showing %1$d of %2$d loaded room</item>
+		<item quantity="other">Showing %1$d of %2$d loaded rooms</item>
+	</plurals>
+	<string name="matrix_share_room_limit_note">Only the most recent %1$d rooms are loaded; older rooms may not be listed.</string>
+	<string name="matrix_share_image_confirm_message">Send shared image to %1$s?</string>
+	<string name="matrix_share_image_confirm_action">Send</string>
+	<string name="matrix_share_image_sending">Sending image…</string>
+	<string name="matrix_share_image_failed">Could not send the image</string>
 </resources>

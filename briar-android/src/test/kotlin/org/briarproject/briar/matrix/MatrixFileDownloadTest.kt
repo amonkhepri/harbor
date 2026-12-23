@@ -1018,9 +1018,11 @@ class MatrixFileDownloadTest {
 		assertNull(invokeResolveRedirectTarget(httpsBase, null))
 
 		// Reject non-loopback HTTP redirects
-		val remoteHttpBase = URL("http://homeserver.example/_matrix/client/v1/media/download/example.org/abc")
+		val remoteHttpBase =
+			URL("http://homeserver.example/_matrix/client/v1/media/download/example.org/abc")
 		assertNull(invokeResolveRedirectTarget(remoteHttpBase, "http://cdn.example/blob"))
-		val loopbackHttpBase = URL("http://127.0.0.1:8080/_matrix/client/v1/media/download/example.org/abc")
+		val loopbackHttpBase =
+			URL("http://127.0.0.1:8080/_matrix/client/v1/media/download/example.org/abc")
 		assertNull(invokeResolveRedirectTarget(loopbackHttpBase, "http://evil.example/blob"))
 
 		// End-to-end: 307 to disallowed non-loopback HTTP fails closed with NETWORK_ERROR
@@ -1186,22 +1188,7 @@ class MatrixFileDownloadTest {
 	fun encryptedMatrixAttachmentDecryptsInFlightAndRejectsTamperedCiphertext() {
 		val client = loggedInClient()
 		val plaintext = "secret encrypted attachment content".toByteArray()
-		val key = ByteArray(32) { (it + 1).toByte() }
-		val iv = ByteArray(16) { if (it < 8) (it + 10).toByte() else 0 }
-		val cipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
-			init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
-		}
-		val ciphertext = cipher.doFinal(plaintext)
-		val sha256 = MessageDigest.getInstance("SHA-256").digest(ciphertext)
-
-		val keyB64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(key)
-		val ivB64 = Base64.getEncoder().withoutPadding().encodeToString(iv)
-		val shaB64 = Base64.getEncoder().withoutPadding().encodeToString(sha256)
-		val encryptedJson =
-			"""{"url":"mxc://example.org/enc1","file":{"url":"mxc://example.org/enc1",""" +
-				""""key":{"kty":"oct","key_ops":["encrypt","decrypt"],"alg":"A256CTR",""" +
-				""""k":"$keyB64Url","ext":true},"iv":"$ivB64",""" +
-				""""hashes":{"sha256":"$shaB64"},"v":"v2"}}"""
+		val (ciphertext, encryptedJson) = encryptedV2Fixture(plaintext)
 
 		mediaServer.setStaticBody(ciphertext)
 		val attachment = ConnectorAttachmentMetadata(
@@ -1224,6 +1211,112 @@ class MatrixFileDownloadTest {
 		val badResult = client.downloadFile(attachment, tempDir)
 		assertEquals(DownloadResult.Failure(FailureCause.NETWORK_ERROR), badResult)
 		assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+	}
+
+	@Test
+	fun identityOrAbsentContentEncodingIsAccepted() {
+		val client = loggedInClient()
+		val accepted = listOf(
+			emptyList(),
+			listOf("identity"),
+			listOf("IDENTITY"),
+			listOf("Identity, identity"),
+			listOf("identity", "identity"),
+		)
+
+		for ((body, attachment) in contentEncodingFixtures()) {
+			for (encodings in accepted) {
+				setEncodedBody(body, encodings)
+				val result = client.downloadFile(attachment, tempDir)
+				assertTrue("$encodings", result is DownloadResult.Success)
+				val file = (result as DownloadResult.Success).file
+				assertEquals("media body", file.readText())
+				assertTrue(file.delete())
+				assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+			}
+		}
+	}
+
+	@Test
+	fun nonIdentityOrMalformedContentEncodingFailsClosedWithoutLeftovers() {
+		val client = loggedInClient()
+		val rejected = listOf(
+			listOf("gzip"),
+			listOf("br"),
+			listOf("identity, gzip"),
+			listOf("identity", "br"),
+			listOf("gzip", "identity"),
+			listOf(""),
+			listOf("identity,"),
+			listOf("identity;q=1"),
+		)
+
+		for ((body, attachment) in contentEncodingFixtures()) {
+			for (encodings in rejected) {
+				setEncodedBody(body, encodings)
+				val requestsBefore = mediaServer.requestCount.get()
+				val result = client.downloadFile(attachment, tempDir)
+				assertEquals(
+					"$encodings",
+					DownloadResult.Failure(FailureCause.NETWORK_ERROR),
+					result,
+				)
+				assertEquals(requestsBefore + 1, mediaServer.requestCount.get())
+				assertTrue((tempDir.listFiles() ?: emptyArray()).isEmpty())
+			}
+		}
+	}
+
+	/** Plaintext and encrypted v2 served bodies, both decoding to `media body`. */
+	private fun contentEncodingFixtures(): List<Pair<ByteArray, ConnectorAttachmentMetadata>> {
+		val plaintext = "media body".toByteArray()
+		val (ciphertext, encryptedJson) = encryptedV2Fixture(plaintext)
+		val attachment = ConnectorAttachmentMetadata(
+			fileName = "encoded.txt",
+			size = plaintext.size.toLong(),
+			uri = "mxc://example.org/enc1",
+		)
+		return listOf(
+			plaintext to attachment,
+			ciphertext to attachment.copy(mediaSourceJson = encryptedJson),
+		)
+	}
+
+	private fun setEncodedBody(body: ByteArray, encodings: List<String>) {
+		val encodingHeaders = encodings.joinToString("") { "Content-Encoding: $it\r\n" }
+		mediaServer.handler = { _, out ->
+			out.write(
+				(
+					"HTTP/1.1 200 OK\r\n" +
+						encodingHeaders +
+						"Content-Length: ${body.size}\r\n" +
+						"Connection: close\r\n\r\n"
+					).toByteArray(),
+			)
+			out.write(body)
+			out.flush()
+		}
+	}
+
+	/** Returns the ciphertext and `mxc://example.org/enc1` v2 media source JSON. */
+	private fun encryptedV2Fixture(plaintext: ByteArray): Pair<ByteArray, String> {
+		val key = ByteArray(32) { (it + 1).toByte() }
+		val iv = ByteArray(16) { if (it < 8) (it + 10).toByte() else 0 }
+		val cipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+			init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+		}
+		val ciphertext = cipher.doFinal(plaintext)
+		val sha256 = MessageDigest.getInstance("SHA-256").digest(ciphertext)
+
+		val keyB64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(key)
+		val ivB64 = Base64.getEncoder().withoutPadding().encodeToString(iv)
+		val shaB64 = Base64.getEncoder().withoutPadding().encodeToString(sha256)
+		val encryptedJson =
+			"""{"url":"mxc://example.org/enc1","file":{"url":"mxc://example.org/enc1",""" +
+				""""key":{"kty":"oct","key_ops":["encrypt","decrypt"],"alg":"A256CTR",""" +
+				""""k":"$keyB64Url","ext":true},"iv":"$ivB64",""" +
+				""""hashes":{"sha256":"$shaB64"},"v":"v2"}}"""
+		return ciphertext to encryptedJson
 	}
 
 	@Test

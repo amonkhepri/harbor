@@ -9,7 +9,11 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Build
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.format.DateFormat
+import android.text.style.BackgroundColorSpan
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -36,6 +40,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorSources
+import java.util.Date
 import java.util.Locale
 
 internal class ConnectorConversationAdapter(
@@ -54,9 +59,37 @@ internal class ConnectorConversationAdapter(
 	var onSaveCopyClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onDecryptClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onLinkLongClicked: ((String) -> Unit)? = null,
+	var onCopyQuoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+	var onCopyFileNameClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+	var onRemoveFailedClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
 
+	/** Tapping another participant's reaction chip joins it; null without that capability. */
+	var onReactionAddClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
+
+	/** Tapping an own reaction chip withdraws it; null without that capability. */
+	var onReactionRemoveClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
+
 	private val expandedEventKeys = LinkedHashSet<Pair<String, String>>()
+
+	/** Session-only: Matrix rows show their localized time of day instead of a relative date. */
+	var showExactTimes: Boolean = false
+		set(value) {
+			if (field == value) return
+			field = value
+			notifyItemRangeChanged(0, itemCount)
+		}
+
+	/** The find bar's marked phrase; only the rows losing or gaining it are rebound. */
+	var searchHighlight: ConnectorSearchHighlight? = null
+		set(value) {
+			if (field == value) return
+			val rowIds = setOfNotNull(field?.rowId, value?.rowId)
+			field = value
+			currentList.forEachIndexed { index, row ->
+				if (row.rowId in rowIds) notifyItemChanged(index)
+			}
+		}
 
 	private fun isExpanded(item: ConnectorConversationMessageItem): Boolean {
 		val key = expandKey(item) ?: return false
@@ -110,6 +143,8 @@ internal class ConnectorConversationAdapter(
 		).apply {
 			onLinkClicked = this@ConnectorConversationAdapter.onLinkClicked
 			onLinkLongClicked = this@ConnectorConversationAdapter.onLinkLongClicked
+			onCopyQuoteClicked = this@ConnectorConversationAdapter.onCopyQuoteClicked
+			onCopyFileNameClicked = this@ConnectorConversationAdapter.onCopyFileNameClicked
 		}
 	}
 
@@ -118,15 +153,21 @@ internal class ConnectorConversationAdapter(
 			is ConnectorConversationRow.Message -> (holder as MessageViewHolder).let {
 				it.onReplyClicked = onReplyClicked
 				it.onReactClicked = onReactClicked
+				it.onReactionAddClicked = onReactionAddClicked
+				it.onReactionRemoveClicked = onReactionRemoveClicked
 				it.editsOwnText = editsOwnText
 				it.onReplyPreviewClicked = onReplyPreviewClicked
 				it.onLinkClicked = onLinkClicked
 				it.onLinkLongClicked = onLinkLongClicked
 				it.onCopyClicked = onCopyClicked
+				it.onCopyQuoteClicked = onCopyQuoteClicked
+				it.onCopyFileNameClicked = onCopyFileNameClicked
+				it.onRemoveFailedClicked = onRemoveFailedClicked
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.onExpandToggleClicked = ::toggleExpanded
-				it.bind(row.item, isExpanded(row.item))
+				val highlightRange = searchHighlight?.takeIf { mark -> mark.rowId == row.rowId }?.range
+				it.bind(row.item, isExpanded(row.item), showExactTimes, highlightRange)
 				val retry = holder.itemView.findViewById<View>(R.id.connectorDecryptRetry)
 				retry.visibility = if (row.item.type == ConnectorMessageType.UNDECRYPTABLE &&
 					!row.item.decryptionSessionId.isNullOrBlank() &&
@@ -194,6 +235,11 @@ internal class ConnectorConversationAdapter(
 			this(itemView, onDeleteClicked, null, null, null, null, false, null, null, null, null)
 
 		var onReplyPreviewClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onCopyQuoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onRemoveFailedClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onCopyFileNameClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onReactionAddClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
+		var onReactionRemoveClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		var onLinkLongClicked: ((String) -> Unit)? = null
@@ -242,7 +288,7 @@ internal class ConnectorConversationAdapter(
 			date.setOnClickListener(null)
 			date.isClickable = false
 			latestPopupMenu = null
-			reactionChips.removeAllViews()
+			clearReactionChips()
 			reactionChips.visibility = View.GONE
 			thumbnailCancellation?.cancel()
 			thumbnailCancellation = null
@@ -276,7 +322,12 @@ internal class ConnectorConversationAdapter(
 			expandToggle.visibility = View.GONE
 		}
 
-		fun bind(item: ConnectorConversationMessageItem, isExpanded: Boolean = false) {
+		fun bind(
+			item: ConnectorConversationMessageItem,
+			isExpanded: Boolean = false,
+			showExactTime: Boolean = false,
+			highlightRange: IntRange? = null,
+		) {
 			val reply = item.replyReference
 			replyPreview.text = reply?.preview ?: itemView.context.getString(
 				R.string.connector_reply_original_unavailable,
@@ -394,11 +445,11 @@ internal class ConnectorConversationAdapter(
 			}
 			val showChips = item.connectorSource == ConnectorSources.MATRIX &&
 				item.reactions.any { it.senderIds.isNotEmpty() || it.isOwn }
-			reactionChips.removeAllViews()
+			clearReactionChips()
 			reactionChips.visibility = if (showChips) View.VISIBLE else View.GONE
 			if (showChips) {
 				item.reactions.forEach { reaction ->
-					reactionChips.addView(buildReactionChip(reaction))
+					reactionChips.addView(buildReactionChip(item, reaction))
 				}
 			}
 			val allReactions = if (item.reactions.isEmpty()) {
@@ -442,7 +493,13 @@ internal class ConnectorConversationAdapter(
 				} else {
 					null
 				}
-				fileIcon.setImageResource(if (isAudio) R.drawable.ic_audio else R.drawable.ic_file)
+				fileIcon.setImageResource(
+					when {
+						isAudio -> R.drawable.ic_audio
+						isVideo -> R.drawable.ic_connector_video
+						else -> R.drawable.ic_file
+					},
+				)
 				fileName.text = decoratedText
 				val baseDetails = ConnectorFileMetadataFormatter.formatFileDetails(
 					text.resources,
@@ -551,6 +608,24 @@ internal class ConnectorConversationAdapter(
 			} else {
 				defaultTypeface
 			}
+			val bodyStart = text.text.indexOf(messageText)
+			if (highlightRange != null && bodyStart >= 0 && highlightRange.last < item.text.length) {
+				// Emotes prefix the actor inside messageText; the other decorations wrap around it.
+				val offset = bodyStart + messageText.length - item.text.length
+				text.text = SpannableString(text.text).apply {
+					setSpan(
+						BackgroundColorSpan(
+							ColorUtils.setAlphaComponent(
+								ContextCompat.getColor(itemView.context, R.color.briar_accent),
+								96,
+							),
+						),
+						offset + highlightRange.first,
+						offset + highlightRange.last + 1,
+						Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+					)
+				}
+			}
 			if (item.type == ConnectorMessageType.TEXT) {
 				ConnectorMessageLinks.linkify(
 					text,
@@ -595,7 +670,12 @@ internal class ConnectorConversationAdapter(
 				},
 			)
 			date.visibility = if (item.dateMillis > 0) View.VISIBLE else View.GONE
-			date.text = if (item.dateMillis > 0) formatDate(date.context, item.dateMillis) else ""
+			date.text = when {
+				item.dateMillis <= 0 -> ""
+				showExactTime && item.connectorSource == ConnectorSources.MATRIX ->
+					DateFormat.getTimeFormat(date.context).format(Date(item.dateMillis))
+				else -> formatDate(date.context, item.dateMillis)
+			}
 			if (item.connectorSource == ConnectorSources.MATRIX && item.dateMillis > 0) {
 				date.setOnClickListener {
 					val locale =
@@ -633,25 +713,33 @@ internal class ConnectorConversationAdapter(
 					item.type != ConnectorMessageType.DELETED &&
 					onDeleteClicked != null
 				val canReply = onReplyClicked != null && ConnectorReplyTarget.canReplyTo(item)
-				val canReact = onReactClicked != null &&
-					item.localEchoStatus == null &&
-					item.type != ConnectorMessageType.DELETED &&
-					item.connectorMessageId.isNotBlank()
+				val canReact = onReactClicked != null && acceptsReactions(item)
 				val canCopy = onCopyClicked != null && item.type == ConnectorMessageType.TEXT
+				val canCopyQuote = onCopyQuoteClicked != null && canCopyAsQuote(item)
 				val canForward = onForwardClicked != null && item.type == ConnectorMessageType.TEXT
 				val canSaveCopy = onSaveCopyClicked != null &&
 					(item.type == ConnectorMessageType.FILE || item.type == ConnectorMessageType.PHOTO) &&
 					item.downloadState == ConnectorDownloadState.DOWNLOADED &&
 					item.downloadedFile != null
+				val canCopyFileName = onCopyFileNameClicked != null &&
+					item.type == ConnectorMessageType.FILE &&
+					ConnectorFileMetadataFormatter.sanitizeFileName(item.attachment?.fileName, "")
+						.isNotEmpty()
+				val canRemoveFailed =
+					onRemoveFailedClicked != null && item.isRemovableFailedSend()
 				val actionCount =
 					(if (canDelete) 1 else 0) +
 						(if (canReply) 1 else 0) +
 						(if (canReact) 1 else 0) +
 						(if (canCopy) 1 else 0) +
+						(if (canCopyQuote) 1 else 0) +
 						(if (canForward) 1 else 0) +
-						(if (canSaveCopy) 1 else 0)
+						(if (canSaveCopy) 1 else 0) +
+						(if (canCopyFileName) 1 else 0) +
+						(if (canRemoveFailed) 1 else 0)
 				when {
-					actionCount > 1 ->
+					// Removal always goes through the menu so a long press alone drops nothing.
+					actionCount > 1 || canRemoveFailed ->
 						showMessageActions(
 							item,
 							canDelete,
@@ -660,13 +748,18 @@ internal class ConnectorConversationAdapter(
 							canCopy,
 							canForward,
 							canSaveCopy,
+							canCopyQuote,
+							canRemoveFailed,
+							canCopyFileName,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
 					canReact -> onReactClicked?.invoke(item)
 					canCopy -> onCopyClicked?.invoke(item)
+					canCopyQuote -> onCopyQuoteClicked?.invoke(item)
 					canForward -> onForwardClicked?.invoke(item)
 					canSaveCopy -> onSaveCopyClicked?.invoke(item)
+					canCopyFileName -> onCopyFileNameClicked?.invoke(item)
 				}
 				actionCount > 0
 			}
@@ -695,11 +788,20 @@ internal class ConnectorConversationAdapter(
 		private fun showLinkInspectionDialog(url: String) {
 			val activity = findActivity(itemView.context)
 			if (activity != null && (activity.isFinishing || activity.isDestroyed)) return
+			// Captured now because recycling the row clears the holder's callback.
+			val openHandler = onLinkClicked
 			val dialog = AlertDialog.Builder(itemView.context, R.style.BriarDialogTheme)
 				.setTitle(R.string.connector_link_inspect_title)
 				.setMessage(url)
 				.setPositiveButton(R.string.connector_link_inspect_copy) { _, _ ->
 					copyLinkToClipboard(itemView.context, url)
+				}
+				.setNeutralButton(R.string.connector_link_inspect_open) { _, _ ->
+					if (openHandler != null) {
+						openHandler(url)
+					} else {
+						ConnectorMessageLinks.showLinkDialog(itemView, url)
+					}
 				}
 				.setNegativeButton(R.string.close, null)
 				.show()
@@ -709,7 +811,22 @@ internal class ConnectorConversationAdapter(
 			}
 		}
 
-		private fun buildReactionChip(reaction: ConnectorReactionSummary): TextView {
+		private fun acceptsReactions(item: ConnectorConversationMessageItem): Boolean =
+			item.localEchoStatus == null &&
+				item.type != ConnectorMessageType.DELETED &&
+				item.connectorMessageId.isNotBlank()
+
+		private fun clearReactionChips() {
+			for (index in 0 until reactionChips.childCount) {
+				reactionChips.getChildAt(index).setOnClickListener(null)
+			}
+			reactionChips.removeAllViews()
+		}
+
+		private fun buildReactionChip(
+			item: ConnectorConversationMessageItem,
+			reaction: ConnectorReactionSummary,
+		): TextView {
 			val context = itemView.context
 			val resources = text.resources
 			val density = resources.displayMetrics.density
@@ -739,6 +856,21 @@ internal class ConnectorConversationAdapter(
 					reaction.key,
 					reaction.count,
 				)
+				val countDescription = resources.getQuantityString(
+					R.plurals.connector_reaction_chip_description,
+					reaction.count,
+					reaction.key,
+					reaction.count,
+				)
+				contentDescription = if (reaction.isOwn) {
+					resources.getString(
+						R.string.connector_reaction_chip_description_own,
+						countDescription,
+						resources.getString(R.string.connector_reaction_own_state),
+					)
+				} else {
+					countDescription
+				}
 				isSelected = reaction.isOwn
 				ViewCompat.setStateDescription(
 					this,
@@ -775,6 +907,17 @@ internal class ConnectorConversationAdapter(
 						true
 					}
 				}
+				val toggle = if (reaction.isOwn) onReactionRemoveClicked else onReactionAddClicked
+				if (toggle != null && acceptsReactions(item)) {
+					setOnClickListener { toggle(item, reaction.key) }
+					if (reaction.senderIds.isEmpty()) {
+						// A clickable chip would otherwise swallow the row's long press.
+						setOnLongClickListener {
+							this@MessageViewHolder.itemView.performLongClick()
+							true
+						}
+					}
+				}
 			}
 		}
 
@@ -804,6 +947,9 @@ internal class ConnectorConversationAdapter(
 			canCopy: Boolean = false,
 			canForward: Boolean = false,
 			canSaveCopy: Boolean = false,
+			canCopyQuote: Boolean = false,
+			canRemoveFailed: Boolean = false,
+			canCopyFileName: Boolean = false,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -816,16 +962,32 @@ internal class ConnectorConversationAdapter(
 			if (canCopy) {
 				popup.menu.add(Menu.NONE, ACTION_COPY, 2, R.string.connector_conversation_copy_text)
 			}
+			if (canCopyFileName) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_COPY_FILE_NAME,
+					2,
+					R.string.connector_conversation_copy_file_name,
+				)
+			}
+			if (canCopyQuote) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_COPY_QUOTE,
+					3,
+					R.string.connector_conversation_copy_quote,
+				)
+			}
 			if (canForward) {
 				popup.menu.add(
 					Menu.NONE,
 					ACTION_FORWARD,
-					3,
+					4,
 					R.string.connector_conversation_forward,
 				)
 			}
 			if (canSaveCopy) {
-				popup.menu.add(Menu.NONE, ACTION_SAVE_COPY, 4, R.string.connector_file_save_copy)
+				popup.menu.add(Menu.NONE, ACTION_SAVE_COPY, 5, R.string.connector_file_save_copy)
 			}
 			if (canDelete) {
 				val ownAction = if (editsOwnText && item.type == ConnectorMessageType.TEXT) {
@@ -833,16 +995,27 @@ internal class ConnectorConversationAdapter(
 				} else {
 					R.string.delete
 				}
-				popup.menu.add(Menu.NONE, ACTION_OWN, 5, ownAction)
+				popup.menu.add(Menu.NONE, ACTION_OWN, 6, ownAction)
+			}
+			if (canRemoveFailed) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_REMOVE_FAILED,
+					7,
+					R.string.connector_conversation_remove_failed,
+				)
 			}
 			popup.setOnMenuItemClickListener { menuItem ->
 				when (menuItem.itemId) {
 					ACTION_REACT -> onReactClicked?.invoke(item)
 					ACTION_REPLY -> onReplyClicked?.invoke(item)
 					ACTION_COPY -> onCopyClicked?.invoke(item)
+					ACTION_COPY_QUOTE -> onCopyQuoteClicked?.invoke(item)
+					ACTION_COPY_FILE_NAME -> onCopyFileNameClicked?.invoke(item)
 					ACTION_FORWARD -> onForwardClicked?.invoke(item)
 					ACTION_SAVE_COPY -> onSaveCopyClicked?.invoke(item)
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
+					ACTION_REMOVE_FAILED -> onRemoveFailedClicked?.invoke(item)
 				}
 				true
 			}
@@ -857,6 +1030,9 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_COPY = 4
 			const val ACTION_FORWARD = 5
 			const val ACTION_SAVE_COPY = 6
+			const val ACTION_COPY_QUOTE = 7
+			const val ACTION_REMOVE_FAILED = 8
+			const val ACTION_COPY_FILE_NAME = 9
 		}
 	}
 

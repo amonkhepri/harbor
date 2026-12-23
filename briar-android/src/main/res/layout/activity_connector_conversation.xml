@@ -20,6 +20,7 @@
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
 			android:hint="@string/connector_conversation_find_hint"
+			android:imeOptions="actionSearch"
 			android:inputType="text"
 			android:maxLines="1" />
 		<EditText
@@ -30,6 +31,14 @@
 			android:inputType="textPersonName"
 			android:visibility="gone"
 			android:maxLines="1" />
+		<EditText
+			android:id="@+id/connectorConversationFindAttachmentSuffix"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:hint="@string/connector_conversation_find_attachment_suffix_hint"
+			android:inputType="textNoSuggestions"
+			android:visibility="gone"
+			android:maxLines="1" />
 		<CheckBox
 			android:id="@+id/connectorConversationFindWholeWord"
 			android:layout_width="wrap_content"
@@ -37,11 +46,58 @@
 			android:text="@string/connector_conversation_find_whole_word"
 			android:visibility="gone" />
 		<CheckBox
+			android:id="@+id/connectorConversationFindMatchCase"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:text="@string/connector_conversation_find_match_case"
+			android:visibility="gone" />
+		<CheckBox
+			android:id="@+id/connectorConversationFindAcrossLines"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:text="@string/connector_conversation_find_across_lines"
+			android:visibility="gone" />
+		<CheckBox
 			android:id="@+id/connectorConversationFindLinksOnly"
 			android:layout_width="wrap_content"
 			android:layout_height="wrap_content"
 			android:text="@string/connector_conversation_find_links_only"
 			android:visibility="gone" />
+		<CheckBox
+			android:id="@+id/connectorConversationFindOutgoingOnly"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:text="@string/connector_conversation_find_outgoing_only"
+			android:visibility="gone" />
+		<LinearLayout
+			android:id="@+id/connectorConversationFindDateRange"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:gravity="center_vertical"
+			android:orientation="horizontal"
+			android:visibility="gone">
+			<Button
+				android:id="@+id/connectorConversationFindFromDate"
+				style="?android:attr/borderlessButtonStyle"
+				android:layout_width="0dp"
+				android:layout_height="wrap_content"
+				android:layout_weight="1"
+				android:text="@string/connector_conversation_find_from_date" />
+			<Button
+				android:id="@+id/connectorConversationFindToDate"
+				style="?android:attr/borderlessButtonStyle"
+				android:layout_width="0dp"
+				android:layout_height="wrap_content"
+				android:layout_weight="1"
+				android:text="@string/connector_conversation_find_to_date" />
+			<Button
+				android:id="@+id/connectorConversationFindDateReset"
+				style="?android:attr/borderlessButtonStyle"
+				android:layout_width="wrap_content"
+				android:layout_height="wrap_content"
+				android:text="@string/connector_conversation_find_date_reset"
+				android:visibility="gone" />
+		</LinearLayout>
 		<LinearLayout
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"

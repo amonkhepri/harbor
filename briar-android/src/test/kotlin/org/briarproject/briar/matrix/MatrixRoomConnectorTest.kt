@@ -494,6 +494,46 @@ class MatrixRoomConnectorTest {
 	}
 
 	@Test
+	fun `video MIME type of latest file sets video kind with audio precedence`() {
+		fun kind(
+			mimeType: String?,
+			type: ConnectorMessageType = ConnectorMessageType.FILE,
+			isAudio: Boolean = false,
+		) = connector(
+			roomSnapshotClient = FakeRoomSnapshotClient(
+				listOf(MatrixRoomSnapshot("!a:example.org", "Alpha")),
+			),
+			messageSnapshotClient = FakeMessageSnapshotClient(
+				listOf(
+					MatrixMessageSnapshot(
+						eventId = "\$file:example.org",
+						senderId = "@alice:example.org",
+						bodyText = "file",
+						originServerTimestampSeconds = 42L,
+						isOutgoing = false,
+						type = type,
+						attachment = ConnectorAttachmentMetadata(mimeType = mimeType),
+						isAudio = isAudio,
+					),
+				),
+			),
+			authSession = FakeMatrixAuthSession(MatrixAuthState.READY),
+		).getRecentThreads(10).single().latestMediaKind
+
+		val video = org.briarproject.briar.api.connector.ConnectorMediaKind.VIDEO
+		val audio = org.briarproject.briar.api.connector.ConnectorMediaKind.AUDIO
+		assertEquals(video, kind("video/mp4"))
+		assertEquals(video, kind(" Video/MP4 "))
+		assertEquals(audio, kind("audio/ogg", isAudio = true))
+		assertEquals(audio, kind("video/mp4", isAudio = true))
+		assertEquals(null, kind("application/pdf"))
+		assertEquals(null, kind("video/"))
+		assertEquals(null, kind("video/mp4\nforged"))
+		assertEquals(null, kind(null))
+		assertEquals(null, kind("video/mp4", type = ConnectorMessageType.TEXT))
+	}
+
+	@Test
 	fun `older page maps messages and distinguishes failure and session expiry`() {
 		val auth = FakeMatrixAuthSession(MatrixAuthState.READY)
 		val snapshot = MatrixMessageSnapshot("\$old", "@alice", "older", 42L, false)

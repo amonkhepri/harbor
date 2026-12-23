@@ -106,6 +106,11 @@ class MatrixSetupViewModelTest {
 			}
 			current = current.copy(authState = MatrixAuthState.READY)
 		}
+		var homeserverChanges = 0
+		override fun changeHomeserver() {
+			homeserverChanges++
+			current = Snapshot(MatrixAuthState.HOMESERVER_ENTRY, RecoverableErrorDetail.NONE)
+		}
 		override fun close() = error("UI must not close the shared session")
 		override fun logout() {
 			logouts++
@@ -1025,6 +1030,34 @@ class MatrixSetupViewModelTest {
 		assertNull(afterOpenedRoom.openedRoomId)
 		assertEquals(comparing, afterOpenedRoom.verificationState)
 		assertEquals(MatrixDeviceTrustState.VERIFIED, afterOpenedRoom.deviceTrustState)
+	}
+
+	@Test fun changeHomeserverRunsOnceFromCredentialsOnly() {
+		val session = Session()
+		val queue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, queue, true)
+		model.start()
+		queue.runNext()
+		model.changeHomeserver()
+		assertTrue(queue.actions.isEmpty())
+
+		model.submitHomeserver("first.example.org")
+		queue.runNext()
+		model.changeHomeserver()
+		model.changeHomeserver()
+		assertEquals(1, queue.actions.size)
+		queue.runNext()
+		assertEquals(1, session.homeserverChanges)
+		assertNull(model.state.value!!.snapshot!!.homeserverUrl)
+
+		model.submitHomeserver("second.example.org")
+		queue.runNext()
+		assertEquals("second.example.org", model.state.value!!.snapshot!!.homeserverUrl)
+		model.submitCredentials("user", "pass")
+		queue.runNext()
+		model.changeHomeserver()
+		assertTrue(queue.actions.isEmpty())
+		assertEquals(1, session.homeserverChanges)
 	}
 
 	@Test fun joinRoomTrimsRoomIdentifierBeforePreparingJoin() {

@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 	<string name="connector_room_members_filter">Filter loaded members by name or ID</string>
-	<string name="connector_room_members_matches">Loaded members only\n%1$s</string>
+	<string name="connector_room_members_filter_count">%1$d of %2$d loaded</string>
+	<string name="connector_room_members_loaded_only">Loaded members only</string>
 	<string name="connector_room_members_no_matches">No matching loaded members.</string>
 	<string name="connector_room_member_with_id">%1$s (%2$s)</string>
+	<string name="connector_room_member_copy_id">Copy Matrix ID</string>
+	<string name="connector_room_member_id_copied">Matrix ID copied</string>
 	<string name="connector_jump_to_day">Jump to date</string>
 	<string name="connector_no_loaded_messages_on_day">No messages loaded for this date.</string>
 	<string name="connector_jump_to_mention">Next mention</string>
@@ -13,6 +16,10 @@
 	<string name="connector_edit_proposed_label">Edited message</string>
 	<string name="connector_room_details">Room details</string>
 	<string name="connector_room_alias">Canonical alias: %1$s</string>
+	<string name="connector_room_id">Room ID: %1$s</string>
+	<string name="connector_room_copy">Copy</string>
+	<string name="connector_room_alias_copied">Room alias copied</string>
+	<string name="connector_room_id_copied">Room ID copied</string>
 	<string name="connector_download_blocked_title">Cannot download file</string>
 	<string name="connector_download_blocked_large_message">%1$s (%2$s) is larger than 10 MiB and cannot be downloaded.</string>
 	<string name="connector_download_blocked_unknown_size_message">%1$s (size unknown) cannot be downloaded.</string>
@@ -20,4 +27,15 @@
 	<string name="connector_downloaded_files">Downloaded files</string>
 	<string name="connector_no_downloaded_files">No downloaded files available.</string>
 	<string name="connector_downloaded_file_unavailable">Downloaded file is no longer available.</string>
+	<string name="connector_conversation_copy_quote">Copy as quote</string>
+	<string name="connector_quote_copied_toast">Quote copied</string>
+	<string name="connector_forward_back">Back</string>
+	<string name="connector_discard_draft">Discard draft</string>
+	<string name="connector_discard_draft_title">Discard draft?</string>
+	<string name="connector_discard_draft_message">The unsent text for this room will be removed.</string>
+	<string name="connector_discard_draft_confirm">Discard</string>
+	<string name="connector_edit_abandon_title">Discard changes?</string>
+	<string name="connector_edit_abandon_message">Your changes to this message have not been sent.</string>
+	<string name="connector_edit_abandon_keep">Keep editing</string>
+	<string name="connector_edit_abandon_discard">Discard</string>
 </resources>

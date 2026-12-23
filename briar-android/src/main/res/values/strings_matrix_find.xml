@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 	<string name="connector_conversation_find_sender_hint">Filter by sender name</string>
+	<string name="connector_conversation_find_attachment_suffix_hint">Attachment extension (e.g. .pdf)</string>
 	<string name="connector_conversation_find_whole_word">Match whole words</string>
+	<string name="connector_conversation_find_match_case">Match capitalization</string>
+	<string name="connector_conversation_find_across_lines">Match phrases across line breaks</string>
 	<string name="connector_conversation_find_links_only">Only messages with links</string>
+	<string name="connector_conversation_find_outgoing_only">Only my messages</string>
+	<string name="connector_conversation_find_from_date">From date</string>
+	<string name="connector_conversation_find_from_date_value">From %1$s</string>
+	<string name="connector_conversation_find_to_date">To date</string>
+	<string name="connector_conversation_find_to_date_value">To %1$s</string>
+	<string name="connector_conversation_find_date_reset">Reset</string>
 </resources>

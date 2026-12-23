@@ -36,6 +36,7 @@ class InboxThreadAdapterTest {
 		assertContentsChanged(item.copy(previewText = "new"))
 		assertContentsChanged(item.copy(previewType = ConnectorMessageType.PHOTO))
 		assertContentsChanged(item.copy(previewMediaKind = ConnectorMediaKind.AUDIO))
+		assertContentsChanged(item.copy(previewMediaKind = ConnectorMediaKind.VIDEO))
 		assertContentsChanged(item.copy(isLastMessageOutgoing = true))
 		assertContentsChanged(item.copy(latestActivityMillis = 2L))
 		assertContentsChanged(item.copy(unreadCount = 2))

@@ -8,8 +8,105 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 
 class ConnectorConversationSearchStateTest {
+
+	@Test
+	fun dateRangeAppliesInclusiveLocalBoundsAcrossDstTransitionsAndResetsToAllMatches() {
+		val ny = TimeZone.getTimeZone("America/New_York")
+		fun nyMsg(id: String, month: Int, day: Int, end: Boolean) = item(id, "standup").copy(
+			dateMillis = Calendar.getInstance(ny).apply {
+				clear()
+				set(2025, month, day, if (end) 23 else 0, if (end) 59 else 0, if (end) 59 else 0)
+				set(Calendar.MILLISECOND, if (end) 999 else 0)
+			}.timeInMillis,
+		)
+		fun find(msgs: List<ConnectorConversationMessageItem>, r: ConnectorSearchDateRange) =
+			ConnectorConversationSearchState().withQuery("standup", msgs, dateRange = r, timeZone = ny)
+
+		// Spring-forward (23h day) and fall-back (25h day) endpoints in America/New_York.
+		val spring = listOf(
+			nyMsg("1", Calendar.MARCH, 8, end = true),
+			nyMsg("2", Calendar.MARCH, 9, end = false),
+			nyMsg("3", Calendar.MARCH, 9, end = true),
+			nyMsg("4", Calendar.MARCH, 10, end = false),
+			nyMsg("5", Calendar.MARCH, 10, end = true),
+			nyMsg("6", Calendar.MARCH, 11, end = false),
+			item("7", "standup").copy(dateMillis = 0L),
+		)
+		val mar9 = ConnectorSearchDate(2025, Calendar.MARCH, 9)
+		val mar10 = ConnectorSearchDate(2025, Calendar.MARCH, 10)
+		val all = find(spring, ConnectorSearchDateRange())
+		assertFalse(all.dateRange.isActive)
+		assertEquals(spring.map { it.stableId }, all.matchIds)
+
+		val dstDay = find(spring, ConnectorSearchDateRange(mar9, mar9))
+		assertTrue(dstDay.dateRange.isActive)
+		assertEquals(listOf(spring[1].stableId, spring[2].stableId), dstDay.matchIds)
+
+		val acrossDst = find(spring, ConnectorSearchDateRange(mar9, mar10))
+		assertEquals(spring.subList(1, 5).map { it.stableId }, acrossDst.matchIds)
+
+		val reset = acrossDst.withoutDateRange(spring, timeZone = ny)
+		assertFalse(reset.dateRange.isActive)
+		assertEquals(spring.map { it.stableId }, reset.matchIds)
+		assertEquals(spring[0].stableId, reset.selectedId)
+
+		val fall = listOf(
+			nyMsg("f1", Calendar.NOVEMBER, 1, end = true),
+			nyMsg("f2", Calendar.NOVEMBER, 2, end = false),
+			nyMsg("f3", Calendar.NOVEMBER, 2, end = true),
+			nyMsg("f4", Calendar.NOVEMBER, 3, end = false),
+		)
+		val nov2 = ConnectorSearchDate(2025, Calendar.NOVEMBER, 2)
+		val fallState = find(fall, ConnectorSearchDateRange(nov2, nov2))
+		assertEquals(listOf(fall[1].stableId, fall[2].stableId), fallState.matchIds)
+		assertEquals(fall.map { it.stableId }, fallState.withoutDateRange(fall, timeZone = ny).matchIds)
+	}
+
+	@Test
+	fun dateRangeSupportsOpenEndedDateOnlyInvertedAndRefresh() {
+		val utc = TimeZone.getTimeZone("UTC")
+		val d1 = ConnectorSearchDate(2025, Calendar.MAY, 1)
+		val d2 = ConnectorSearchDate(2025, Calendar.MAY, 2)
+		val d3 = ConnectorSearchDate(2025, Calendar.MAY, 3)
+		val msgs = listOf(
+			item("1", "alpha").copy(sender = "Alice", dateMillis = d1.toDayStartMillis(utc)),
+			item("2", "beta").copy(sender = "Alice", dateMillis = d2.toDayStartMillis(utc)),
+			item("3", "alpha").copy(sender = "Bob", dateMillis = d3.toDayStartMillis(utc)),
+		)
+		fun find(q: String, r: ConnectorSearchDateRange, sender: String = "") =
+			ConnectorConversationSearchState().withQuery(q, msgs, sender, dateRange = r, timeZone = utc)
+
+		val fromD2 = find("", ConnectorSearchDateRange(start = d2))
+		assertTrue(fromD2.isActive)
+		assertEquals(listOf(msgs[1].stableId, msgs[2].stableId), fromD2.matchIds)
+		assertFalse(fromD2.withoutDateRange(msgs, utc).isActive)
+
+		val untilD2 = find("", ConnectorSearchDateRange(end = d2))
+		assertEquals(listOf(msgs[0].stableId, msgs[1].stableId), untilD2.matchIds)
+
+		val inverted = find("alpha", ConnectorSearchDateRange(d3, d1))
+		assertEquals(emptyList<String>(), inverted.matchIds)
+		assertEquals(
+			ConnectorSearchDateRange(d3, d3),
+			ConnectorSearchDateRange(d1, d2).withBound(d3, false),
+		)
+		assertEquals(
+			ConnectorSearchDateRange(d1, d1),
+			ConnectorSearchDateRange(d2, d3).withBound(d1, true),
+		)
+
+		val range = ConnectorSearchDateRange(d2, d3)
+		assertEquals(range, ConnectorSearchDateRange.fromStateArray(range.toStateArray()))
+		val combined = find("", range, sender = "Alice")
+		val added = item("4", "gamma").copy(sender = "Alice", dateMillis = d3.toDayStartMillis(utc))
+		val refreshed = combined.withMessages(msgs + added, timeZone = utc)
+		assertEquals(listOf(msgs[1].stableId, added.stableId), refreshed.matchIds)
+		assertEquals(msgs[1].stableId, refreshed.selectedId)
+	}
 
 	@Test
 	fun linksOnlyIsolatesClickableWebLinksBesidePunctuationAndExcludesLookalikesAndDeletedRows() {
@@ -171,6 +268,50 @@ class ConnectorConversationSearchStateTest {
 			refreshed.matchIds,
 		)
 		assertEquals(wrapped.stableId, refreshed.selectedId)
+	}
+
+	@Test
+	fun matchCaseSurvivesRefreshAndDateReset() {
+		val upper = item("1", "ABC")
+		val lower = item("2", "abc")
+		val state = ConnectorConversationSearchState().withQuery(
+			"ABC",
+			listOf(upper, lower),
+			matchCase = true,
+		)
+
+		val later = item("3", "ABC again")
+		val messages = listOf(upper, lower, later)
+		val expected = listOf(upper.stableId, later.stableId)
+		assertEquals(expected, state.withMessages(messages).matchIds)
+		assertEquals(expected, state.withoutDateRange(messages).matchIds)
+	}
+
+	@Test
+	fun attachmentExtensionSurvivesRefreshAndDateResetAndIgnoresBareDot() {
+		fun file(id: String, fileName: String) = item(id, "").copy(
+			type = ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(
+				fileName = fileName,
+				mimeType = null,
+				size = null,
+				uri = "mxc://example.org/$id",
+			),
+		)
+		val report = file("1", "report.pdf")
+		val archive = file("2", "report.pdf.zip")
+		val state = ConnectorConversationSearchState().withQuery(
+			"",
+			listOf(report, archive),
+			attachmentSuffix = " .PDF ",
+		)
+
+		val later = file("3", "later.Pdf")
+		val messages = listOf(report, archive, later, item("4", "notes.pdf"))
+		val expected = listOf(report.stableId, later.stableId)
+		assertEquals(expected, state.withMessages(messages).matchIds)
+		assertEquals(expected, state.withoutDateRange(messages).matchIds)
+		assertEquals(false, state.withQuery("", messages, attachmentSuffix = ".").isActive)
 	}
 
 	@Test
@@ -380,6 +521,33 @@ class ConnectorConversationSearchStateTest {
 		assertEquals(merged[0].stableId, noMatch.withMessages(merged).selectedId)
 		val selected = ConnectorConversationSearchState().withQuery("hit", current)
 		assertEquals(current[1].stableId, selected.withMessages(merged).selectedId)
+	}
+
+	@Test
+	fun acrossLinesKeepsWordBoundariesCaseAndOffsetsThroughRefresh() {
+		val rows = listOf(item("1", "Prerelease notes, then Release\u00a0\r\n\tNotes."))
+		fun find(query: String, wholeWord: Boolean = false, matchCase: Boolean = false) =
+			ConnectorConversationSearchState().withQuery(
+				query,
+				rows,
+				wholeWord = wholeWord,
+				matchCase = matchCase,
+				acrossLines = true,
+			)
+		fun marked(state: ConnectorConversationSearchState, text: String) =
+			state.highlight(rows)?.let { text.substring(it.range) }
+
+		val text = rows.single().text
+		assertEquals("release notes", marked(find("release  notes"), text))
+		assertEquals("Release\u00a0\r\n\tNotes", marked(find(" release notes ", true), text))
+		assertEquals(1, find("Release Notes", matchCase = true).matchCount)
+		assertEquals(0, find("RELEASE NOTES", matchCase = true).matchCount)
+		assertEquals(0, find("release note", wholeWord = true).matchCount)
+
+		val edited = listOf(rows.single().copy(text = "new release\nnotes"))
+		val refreshed = find("release notes").withMessages(edited)
+		assertEquals(4..16, refreshed.highlight(edited)?.range)
+		assertNull(ConnectorConversationSearchState().withQuery("notes", rows).highlight(rows))
 	}
 
 	private fun telegramPhoto(id: String, text: String) = item(id, text).copy(

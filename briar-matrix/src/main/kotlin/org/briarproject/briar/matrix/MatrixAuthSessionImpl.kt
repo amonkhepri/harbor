@@ -125,6 +125,14 @@ class MatrixAuthSessionImpl(
 	}
 
 	@Synchronized
+	override fun changeHomeserver() {
+		val current = getSnapshot()
+		val onCredentialStep = current.authState == MatrixAuthState.CREDENTIAL_ENTRY ||
+			(current.authState == MatrixAuthState.RECOVERABLE_ERROR && current.homeserverUrl != null)
+		if (onCredentialStep) snapshot = HOMESERVER_SNAPSHOT
+	}
+
+	@Synchronized
 	override fun prepareJoinRoom(identifier: String): (() -> Boolean)? {
 		if (getSnapshot().authState != MatrixAuthState.READY) return null
 		val join = (loginClient as? MatrixRoomSnapshotClient)?.prepareJoinRoom(identifier) ?: return null

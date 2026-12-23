@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.DialogInterface
 import android.graphics.Typeface
 import android.os.Looper
+import android.provider.Settings
 import android.text.Spannable
 import android.text.TextUtils
 import android.text.style.URLSpan
@@ -25,12 +26,16 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.recyclerview.widget.RecyclerView
+import java.text.SimpleDateFormat
 import java.time.Duration
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.FAILED
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.PENDING
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.SENT
+import org.briarproject.briar.android.util.UiUtils
 import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorMessage
@@ -129,6 +134,48 @@ class ConnectorConversationAdapterTest {
 		holder.bind(item)
 		holder.recycle()
 		assertFalse(date.isClickable)
+	}
+
+	@Test
+	fun exactTimesToggleAppliesAndClearsAcrossRecycledRows() {
+		val context = RuntimeEnvironment.getApplication()
+		Settings.System.putString(context.contentResolver, Settings.System.TIME_12_24, "24")
+		val incoming = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"in",
+			1_000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+		)
+		val outgoing =
+			incoming.copy(connectorMessageId = "out", dateMillis = 50_000_000L, isOutgoing = true)
+		val other = incoming.copy(
+			connectorSource = ConnectorSources.TELEGRAM,
+			connectorMessageId = "other",
+		)
+		val items = listOf(incoming, outgoing, other)
+		val adapter = ConnectorConversationAdapter()
+		adapter.submitList(items.map { ConnectorConversationRow.Message(it) })
+		val holder = adapter.onCreateViewHolder(FrameLayout(context), adapter.getItemViewType(0))
+		val date = holder.itemView.findViewById<TextView>(R.id.connectorMessageDate)
+		fun shownAt(position: Int): String {
+			adapter.onViewRecycled(holder)
+			adapter.onBindViewHolder(holder, position)
+			return date.text.toString()
+		}
+		fun exact(millis: Long) = SimpleDateFormat("HH:mm", Locale.US).format(Date(millis))
+		val relative = items.map { UiUtils.formatDate(context, it.dateMillis) }
+
+		assertEquals(relative, items.indices.map(::shownAt))
+		adapter.showExactTimes = true
+		assertEquals(
+			listOf(exact(incoming.dateMillis), exact(outgoing.dateMillis), relative[2]),
+			items.indices.map(::shownAt),
+		)
+		adapter.showExactTimes = false
+		assertEquals(relative, items.indices.map(::shownAt))
 	}
 
 	@Test
@@ -522,6 +569,63 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun reactionChipTapsFollowCapabilityEchoStateAndRecycling() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$event",
+			1_000L,
+			false,
+			"body",
+			ConnectorMessageType.TEXT,
+			reactions = listOf(
+				ConnectorReactionSummary("👍", 1, isOwn = true),
+				ConnectorReactionSummary("party", 1, senderIds = listOf("@a:example.org")),
+			),
+		)
+		val chips = view.findViewById<ViewGroup>(R.id.connectorReactionChips)
+		val taps = mutableListOf<String>()
+		var rowLongPresses = 0
+		holder.onReactClicked = { rowLongPresses++ }
+
+		holder.bind(item)
+		assertFalse(chips.getChildAt(0).isClickable)
+		assertFalse(chips.getChildAt(1).isClickable)
+
+		holder.onReactionAddClicked = { target, key -> taps.add("add ${target.connectorMessageId} $key") }
+		holder.bind(item)
+		assertFalse(chips.getChildAt(0).isClickable)
+		assertTrue(chips.getChildAt(1).performClick())
+
+		holder.onReactionRemoveClicked = { target, key ->
+			taps.add("remove ${target.connectorMessageId} $key")
+		}
+		holder.bind(item)
+		val staleChip = chips.getChildAt(0)
+		assertTrue(staleChip.performClick())
+		assertEquals(listOf("add \$event party", "remove \$event 👍"), taps)
+		assertTrue(staleChip.performLongClick())
+		assertEquals(1, rowLongPresses)
+
+		holder.recycle()
+		assertEquals(0, chips.childCount)
+		assertFalse(staleChip.hasOnClickListeners())
+
+		listOf(
+			item.copy(localEchoStatus = ConnectorLocalEchoStatus.PENDING),
+			item.copy(type = ConnectorMessageType.DELETED),
+			item.copy(connectorMessageId = ""),
+		).forEach { inert ->
+			holder.bind(inert)
+			assertFalse(chips.getChildAt(0).isClickable)
+			assertFalse(chips.getChildAt(1).isClickable)
+		}
+	}
+
+	@Test
 	fun daySeparatorsUseTheirOwnViewTypeAndRenderTheDate() {
 		val context = RuntimeEnvironment.getApplication()
 		val adapter = ConnectorConversationAdapter()
@@ -834,6 +938,61 @@ class ConnectorConversationAdapterTest {
 		reactedItem = null
 		assertEquals(false, view.performLongClick())
 		assertNull(reactedItem)
+	}
+
+	@Test
+	fun removeFailedActionIsOfferedOnlyForFailedMatrixTextEchoes() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false)
+		parent.addView(view)
+		var removed: ConnectorConversationMessageItem? = null
+		var retried: ConnectorConversationMessageItem? = null
+		val holder = ConnectorConversationAdapter.MessageViewHolder(
+			view,
+			onDeleteClicked = null,
+			onRetrySendClicked = { retried = it },
+			onFileClicked = null,
+			thumbnailManager = null,
+		)
+		holder.onRemoveFailedClicked = { removed = it }
+		val failed = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "!room:example.org",
+			connectorMessageId = "local",
+			dateMillis = 1_000L,
+			isOutgoing = true,
+			text = "synthetic",
+			type = ConnectorMessageType.TEXT,
+			localEchoStatus = ConnectorLocalEchoStatus.FAILED,
+		)
+		val action = ConnectorConversationAdapter.MessageViewHolder.ACTION_REMOVE_FAILED
+
+		holder.bind(failed)
+		view.performClick()
+		assertEquals(failed, retried)
+		assertTrue(view.performLongClick())
+		assertNull(removed)
+		val menu = holder.latestPopupMenu!!.menu
+		assertEquals(
+			activity.getString(R.string.connector_conversation_remove_failed),
+			menu.findItem(action).title,
+		)
+		menu.performIdentifierAction(action, 0)
+		assertEquals(failed, removed)
+
+		val others = listOf(
+			failed.copy(localEchoStatus = ConnectorLocalEchoStatus.PENDING),
+			failed.copy(localEchoStatus = ConnectorLocalEchoStatus.SENT),
+			failed.copy(localEchoStatus = null),
+		)
+		for (item in others) {
+			holder.recycle()
+			holder.bind(item)
+			view.performLongClick()
+			assertNull(holder.latestPopupMenu?.menu?.findItem(action))
+		}
 	}
 
 	@Test
@@ -1196,6 +1355,53 @@ class ConnectorConversationAdapterTest {
 		)
 		assertEquals(R.drawable.ic_file, org.robolectric.Shadows.shadowOf(icon.drawable).createdFromResId)
 		assertEquals(View.GONE, view.findViewById<TextView>(R.id.connectorFileDetails).visibility)
+	}
+
+	@Test
+	fun matrixAttachmentIconsStayDistinctAcrossRecycling() {
+		val context = RuntimeEnvironment.getApplication()
+		fun newView() = LayoutInflater.from(context).inflate(R.layout.list_item_connector_message, null)
+		fun item(mimeType: String, isAudio: Boolean = false) = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"room",
+			"event",
+			1_000L,
+			false,
+			"attachment",
+			ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(
+				fileName = "attachment",
+				mimeType = mimeType,
+				isAudio = isAudio,
+			),
+		)
+		val video = item("video/mp4")
+		val audio = item("audio/ogg", isAudio = true)
+		val pdf = item("application/pdf")
+		var downloads = 0
+		val view = newView()
+		val holder =
+			ConnectorConversationAdapter.MessageViewHolder(view, onFileClicked = { downloads++ })
+		val icon = view.findViewById<android.widget.ImageView>(R.id.connectorFileIcon)
+		val file = view.findViewById<View>(R.id.connectorFileLayout)
+
+		listOf(
+			video to R.drawable.ic_connector_video,
+			audio to R.drawable.ic_audio,
+			video to R.drawable.ic_connector_video,
+			pdf to R.drawable.ic_file,
+			video to R.drawable.ic_connector_video,
+		).forEach { (row, expectedIcon) ->
+			val freshView = newView()
+			ConnectorConversationAdapter.MessageViewHolder(freshView).bind(row)
+			holder.bind(row)
+			assertEquals(expectedIcon, shadowOf(icon.drawable).createdFromResId)
+			assertEquals(
+				freshView.findViewById<View>(R.id.connectorFileLayout).contentDescription.toString(),
+				file.contentDescription.toString(),
+			)
+		}
+		assertEquals(0, downloads)
 	}
 
 	@Test
@@ -2113,6 +2319,58 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun copyFileNameActionRequiresFileRowWithUsableName() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false).also(parent::addView)
+		val copied = mutableListOf<ConnectorConversationMessageItem>()
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view, onDeleteClicked = null)
+		holder.onCopyFileNameClicked = { copied.add(it) }
+		val file = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!r",
+			"\$f",
+			1_000L,
+			false,
+			"",
+			ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(fileName = "report.pdf"),
+		)
+		val actionId = ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY_FILE_NAME
+		val ineligible = listOf(null, "", "   ", "\u202E\u0000", "dir/").map {
+			file.copy(attachment = ConnectorAttachmentMetadata(fileName = it))
+		} + file.copy(attachment = null) +
+			listOf(
+				ConnectorMessageType.TEXT,
+				ConnectorMessageType.PHOTO,
+				ConnectorMessageType.DELETED,
+			).map { file.copy(type = it) }
+		for (item in ineligible) {
+			holder.bind(item)
+			assertFalse(view.performLongClick())
+		}
+		assertTrue(copied.isEmpty())
+
+		// A single action runs directly, without a menu.
+		holder.bind(file)
+		assertTrue(view.findViewById<View>(R.id.connectorFileLayout).performLongClick())
+		assertNull(holder.latestPopupMenu)
+		assertEquals(listOf(file), copied)
+
+		holder.onReplyClicked = { }
+		holder.bind(file)
+		assertTrue(view.performLongClick())
+		val menu = holder.latestPopupMenu!!.menu
+		assertEquals(
+			activity.getString(R.string.connector_conversation_copy_file_name),
+			menu.findItem(actionId).title,
+		)
+		menu.performIdentifierAction(actionId, 0)
+		assertEquals(listOf(file, file), copied)
+	}
+
+	@Test
 	fun longMatrixBodyExpandsInPlaceStaysKeyedAcrossRecycleAndCopiesFullText() {
 		val context = RuntimeEnvironment.getApplication()
 		val parent = FrameLayout(context)
@@ -2236,7 +2494,7 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
-	fun longPressSecondLinkShowsLiteralTargetAndCopiesWithoutLaunchingBrowser() {
+	fun longPressSecondLinkShowsLiteralTargetAndOpensOnlyOnExplicitAction() {
 		ShadowDialog.reset()
 		ShadowToast.reset()
 		ShadowLog.clear()
@@ -2246,9 +2504,11 @@ class ConnectorConversationAdapterTest {
 		val firstUrl = "https://first.example/overview"
 		val secondUrl =
 			"https://second.example:8443/path/to/doc?ref=1&next=https%3A%2F%2Fother.test#details"
+		val openedUrls = mutableListOf<String>()
 		val adapter = ConnectorConversationAdapter(
 			onReplyClicked = { },
 			onCopyClicked = { },
+			onLinkClicked = { openedUrls.add(it) },
 		)
 		val item = ConnectorConversationMessageItem(
 			ConnectorSources.MATRIX,
@@ -2314,6 +2574,7 @@ class ConnectorConversationAdapterTest {
 		assertTrue(activity.supportFragmentManager.fragments.isEmpty())
 		assertNull(shadowOf(activity).nextStartedActivity)
 		assertNull(holder.latestPopupMenu)
+		assertTrue(openedUrls.isEmpty())
 
 		val copyButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
 		assertEquals(
@@ -2343,6 +2604,33 @@ class ConnectorConversationAdapterTest {
 		shadowOf(Looper.getMainLooper()).idle()
 		assertEquals("keep-me", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
 		assertNull(shadowOf(activity).nextStartedActivity)
+		assertTrue("Copy link and Close must not open", openedUrls.isEmpty())
+
+		longPressAt(3_000L, x, y)
+		val openDialog = ShadowDialog.getLatestDialog() as AlertDialog
+		val openButton = openDialog.getButton(DialogInterface.BUTTON_NEUTRAL)
+		assertEquals(
+			activity.getString(R.string.connector_link_inspect_open),
+			openButton.text.toString(),
+		)
+		assertTrue(openedUrls.isEmpty())
+		openButton.performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(listOf(secondUrl), openedUrls)
+		assertFalse(openDialog.isShowing)
+
+		adapter.onLinkClicked = null
+		adapter.onBindViewHolder(holder, 0)
+		longPressAt(4_000L, x, y)
+		assertTrue(activity.supportFragmentManager.fragments.isEmpty())
+		(ShadowDialog.getLatestDialog() as AlertDialog)
+			.getButton(DialogInterface.BUTTON_NEUTRAL)
+			.performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		activity.supportFragmentManager.executePendingTransactions()
+		val fallback = activity.supportFragmentManager.fragments.single() as LinkDialogFragment
+		assertEquals(secondUrl, fallback.arguments?.getString("url"))
+		assertEquals(listOf(secondUrl), openedUrls)
 
 		ShadowToast.reset()
 		ConnectorConversationAdapter.copyLinkToClipboard(activity, secondUrl, sdkInt = 33)
@@ -2426,6 +2714,59 @@ class ConnectorConversationAdapterTest {
 			Duration.ofMillis(ViewConfiguration.getLongPressTimeout().toLong() + 100),
 		)
 		assertNull("Rebind must cancel stale pending link inspection", ShadowDialog.getLatestDialog())
+	}
+
+	@Test
+	fun reactionChipsAnnouncePluralizedCountAndOwnStateAndClearOnRecycle() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val ownState = activity.getString(R.string.connector_reaction_own_state)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$chips",
+			1_000L,
+			false,
+			"hello",
+			ConnectorMessageType.TEXT,
+			reactions = listOf(
+				ConnectorReactionSummary("👍", 1, isOwn = true, senderIds = listOf("@me:example.org")),
+				ConnectorReactionSummary("🎉", 3, senderIds = listOf("@a:example.org")),
+				ConnectorReactionSummary("🔥", 1, senderIds = listOf("@b:example.org")),
+				ConnectorReactionSummary("❤️", 3, isOwn = true, senderIds = listOf("@me:example.org")),
+			),
+		)
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		holder.bind(item)
+		val chips = view.findViewById<ViewGroup>(R.id.connectorReactionChips)
+
+		fun chip(index: Int) = chips.getChildAt(index) as TextView
+		assertEquals("👍, 1 reaction, You reacted", chip(0).contentDescription.toString())
+		assertEquals("🎉, 3 reactions", chip(1).contentDescription.toString())
+		assertEquals("🔥, 1 reaction", chip(2).contentDescription.toString())
+		assertEquals("❤️, 3 reactions, You reacted", chip(3).contentDescription.toString())
+		assertEquals("👍 1", chip(0).text.toString())
+		assertTrue(chip(0).isSelected)
+		assertEquals(ownState, ViewCompat.getStateDescription(chip(0))?.toString())
+		assertFalse(chip(1).isSelected)
+		assertNull(ViewCompat.getStateDescription(chip(1)))
+		assertTrue(chip(1).isLongClickable)
+
+		holder.bind(item.copy(reactions = emptyList()))
+		assertEquals(0, chips.childCount)
+		assertEquals(View.GONE, chips.visibility)
+
+		holder.bind(item)
+		assertEquals(4, chips.childCount)
+		holder.bind(
+			item.copy(
+				reactions = listOf(ConnectorReactionSummary("🎉", 3, senderIds = listOf("@a:example.org"))),
+			),
+		)
+		assertEquals(1, chips.childCount)
+		assertEquals("🎉, 3 reactions", chip(0).contentDescription.toString())
+		assertFalse(chip(0).isSelected)
+		assertNull(ViewCompat.getStateDescription(chip(0)))
 	}
 
 	@Test

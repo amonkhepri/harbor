@@ -12,10 +12,25 @@ import androidx.annotation.UiThread
 import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
 import org.briarproject.briar.R
+import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.util.UiUtils.formatDate
 import org.briarproject.briar.api.connector.ConnectorMediaKind
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorMessageType
+
+private const val MAX_DRAFT_PREVIEW_CODE_POINTS = 120
+private val draftBreaks = Regex("[\\p{Z}\\p{Cc}]+")
+private val draftInvisibles = Regex("[\\p{Z}\\p{Cc}\\p{Cf}]+")
+
+/** The single-line draft to show on a Matrix room row, or null to show the last message. */
+internal fun matrixDraftPreview(item: ConnectorInboxThreadItem): String? {
+	if (item.isInvited || item.connectorSource.id != ConnectorSources.MATRIX_ID) return null
+	val draft = ConnectorDraftStore.getDraft(item.connectorSource.id, item.connectorThreadId)
+	if (draft == null || draft.replace(draftInvisibles, "").isEmpty()) return null
+	val line = draft.replace(draftBreaks, " ").trim()
+	if (line.codePointCount(0, line.length) <= MAX_DRAFT_PREVIEW_CODE_POINTS) return line
+	return line.substring(0, line.offsetByCodePoints(0, MAX_DRAFT_PREVIEW_CODE_POINTS))
+}
 
 @UiThread
 class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view) {
@@ -62,7 +77,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			unreadCount > 0
 		) {
 			unreadBadge.visibility = View.VISIBLE
-			unreadBadge.text = unreadText(unreadCount)
+			unreadBadge.text = unreadText(unreadBadge.resources, unreadCount)
 			unreadBadge.contentDescription =
 				unreadContentDescription(unreadBadge.resources, unreadCount)
 		} else if (!item.isInvited &&
@@ -78,7 +93,10 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			unreadBadge.text = ""
 			unreadBadge.contentDescription = null
 		}
+		val draft = matrixDraftPreview(item)
 		preview.text = when {
+			draft != null ->
+				preview.resources.getString(R.string.matrix_inbox_draft_preview, draft)
 			item.isInvited ->
 				if (item.hasPreviewText() && item.previewText.isNotBlank()) {
 					preview.resources.getString(
@@ -106,6 +124,9 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			item.previewType == ConnectorMessageType.FILE &&
 				item.previewMediaKind == ConnectorMediaKind.AUDIO ->
 				previewText(preview.resources, item, R.string.connector_message_audio_preview)
+			item.previewType == ConnectorMessageType.FILE &&
+				item.previewMediaKind == ConnectorMediaKind.VIDEO ->
+				previewText(preview.resources, item, R.string.connector_message_video)
 			item.previewType == ConnectorMessageType.FILE ->
 				previewText(preview.resources, item, R.string.connector_message_file)
 			item.previewType == ConnectorMessageType.UNDECRYPTABLE ->
@@ -224,7 +245,17 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			)
 		}
 
-		fun unreadText(count: Int): CharSequence = String.format(Locale.getDefault(), "%d", count)
+		private const val MAX_BADGE_UNREAD_COUNT = 99
+
+		fun unreadText(resources: Resources, count: Int): CharSequence {
+			val visibleCount = minOf(count, MAX_BADGE_UNREAD_COUNT)
+			val number = String.format(Locale.getDefault(), "%d", visibleCount)
+			return if (count > MAX_BADGE_UNREAD_COUNT) {
+				resources.getString(R.string.matrix_unread_badge_overflow, number)
+			} else {
+				number
+			}
+		}
 
 		fun unreadContentDescription(resources: Resources, count: Int): CharSequence =
 			resources.getQuantityString(

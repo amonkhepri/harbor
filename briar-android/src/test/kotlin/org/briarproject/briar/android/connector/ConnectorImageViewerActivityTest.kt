@@ -1,21 +1,33 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.os.Bundle
+import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.Toolbar
+import androidx.core.graphics.ColorUtils
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import com.github.chrisbanes.photoview.PhotoView
+import com.google.android.material.shape.MaterialShapeDrawable
 import org.briarproject.briar.R
+import org.briarproject.briar.android.Localizer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -24,15 +36,19 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.robolectric.Robolectric
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowBitmapFactory
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
@@ -128,9 +144,36 @@ class ConnectorImageViewerActivityTest {
 			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
 			val dialog = ShadowDialog.getLatestDialog() as AlertDialog
 			val message = dialog.findViewById<android.widget.TextView>(android.R.id.message)
-			assertEquals("3200 × 128 px\n${format.name}", message!!.text.toString())
-			dialog.dismiss()
+			val expected = "3200 × 128 px\n${format.name}"
+			assertEquals(expected, message!!.text.toString())
+			ShadowToast.reset()
+			val copied = copyFrom(dialog)
+			assertEquals(expected, copied)
+			assertTrue(cacheDir.path !in copied && file.name !in copied)
+			assertEquals(
+				toolbar.context.getString(R.string.matrix_image_details_copied),
+				ShadowToast.getTextOfLatestToast(),
+			)
 		}
+	}
+
+	@Test
+	fun copyingDetailsLeavesConfirmationToAndroid13() {
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		val image = ImageState.Loaded(bitmap(), 4, 2, "image/png")
+		toolbar.menu.addImageDetails(toolbar.context, image, sdkInt = 33)
+		assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
+		ShadowToast.reset()
+		assertEquals("4 × 2 px\nPNG", copyFrom(ShadowDialog.getLatestDialog() as AlertDialog))
+		assertNull(ShadowToast.getLatestToast())
+	}
+
+	private fun copyFrom(dialog: AlertDialog): String {
+		assertTrue(dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick())
+		shadowOf(Looper.getMainLooper()).idle()
+		val clipboard = RuntimeEnvironment.getApplication()
+			.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		return clipboard.primaryClip!!.getItemAt(0).text.toString()
 	}
 
 	@Test
@@ -269,12 +312,80 @@ class ConnectorImageViewerActivityTest {
 		assertEquals(800f, photo.displayRect.right, 0.1f)
 		touch(MotionEvent.ACTION_CANCEL, 10f)
 
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		toolbar.menu.addImageFit(null) { photo.fitImage() }
+		assertEquals(0, toolbar.menu.size())
+		toolbar.menu.addImageFit(ImageState.Loaded(upright, 2, 4, null)) { photo.fitImage() }
+		toolbar.measure(exactly(800), exactly(200))
+		toolbar.layout(0, 0, 800, 200)
+		val label = toolbar.context.getString(R.string.matrix_image_fit)
+		val button = arrayListOf<View>().also {
+			toolbar.findViewsWithText(it, label, View.FIND_VIEWS_WITH_TEXT)
+		}.single()
+		assertEquals(Color.WHITE, (button as TextView).currentTextColor)
+		assertTrue(button.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(1f, photo.scale, 0.01f)
+		assertEquals(200f, photo.displayRect.left, 0.1f)
+		assertEquals(0f, photo.displayRect.top, 0.1f)
+		assertEquals(600f, photo.displayRect.right, 0.1f)
+		assertEquals(800f, photo.displayRect.bottom, 0.1f)
+
 		val reopened = open()
 		assertEquals(1f, reopened.scale, 0.01f)
 		assertEquals(200f, reopened.displayRect.left, 0.1f)
 	}
 
+	private fun exactly(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+
 	private fun bitmap() = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888)
+
+	@Test
+	fun backdropSwitchKeepsZoomAndTransparentPixels() {
+		val source = bitmap().apply { setPixel(1, 0, Color.argb(128, 0, 0, 0)) }
+		fun pixels() = IntArray(8).also { source.getPixels(it, 0, 4, 0, 0, 4, 2) }
+		val original = pixels()
+		val layout = viewerLayout()
+		val photo = layout.findViewById<PhotoView>(R.id.connectorImageView).apply {
+			layout(0, 0, 800, 800)
+			showImage(source)
+			setScale(2f, false)
+		}
+		val zoomed = photo.displayRect.let { listOf(it.left, it.top, it.right, it.bottom) }
+		val toolbar = layout.findViewById<Toolbar>(R.id.toolbar)
+		val viewer = ConnectorImageViewerState()
+		toolbar.menu.addImageBackdrop(null, false) {}
+		assertEquals(0, toolbar.menu.size())
+
+		for (light in listOf(true, false)) {
+			toolbar.menu.clear()
+			val loaded = ImageState.Loaded(source, 4, 2, "image/png")
+			toolbar.menu.addImageBackdrop(loaded, viewer.lightBackdrop) {
+				viewer.lightBackdrop = !viewer.lightBackdrop
+				layout.showBackdrop(viewer.lightBackdrop)
+			}
+			val item = toolbar.menu.getItem(0)
+			assertEquals(!light, item.isChecked)
+			assertTrue(toolbar.menu.performIdentifierAction(item.itemId, 0))
+
+			val expected = if (light) Color.WHITE else Color.BLACK
+			assertEquals(expected, (layout.background as ColorDrawable).color)
+			assertEquals(2f, photo.scale, 0.01f)
+			val rect = photo.displayRect
+			assertEquals(zoomed, listOf(rect.left, rect.top, rect.right, rect.bottom))
+			assertSame(source, (photo.drawable as BitmapDrawable).bitmap)
+			assertArrayEquals(original, pixels())
+		}
+	}
+
+	@Test
+	fun toolbarStaysReadableOverLightBackdrop() {
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		val scrim = (toolbar.background as MaterialShapeDrawable).fillColor!!.defaultColor
+		val bar = ColorUtils.compositeColors(scrim, Color.WHITE)
+		// The title, up arrow and menu controls are all white.
+		assertTrue(ColorUtils.calculateContrast(Color.WHITE, bar) >= 4.5)
+	}
 
 	@Test
 	fun normalOrientationIsUnchanged() {
@@ -352,5 +463,59 @@ class ConnectorImageViewerActivityTest {
 			.image.value as ImageState.Loaded
 		assertOrientation(fresh, 0)
 		assertArrayEquals(originalBytes, file.readBytes())
+	}
+
+	@Test
+	fun savedQuarterTurnsAreReappliedByAFreshViewer() {
+		val file = File(cacheDir, "matrix_attachments/restore/photo.png").apply {
+			parentFile!!.mkdirs()
+			outputStream().use { assertTrue(bitmap().compress(Bitmap.CompressFormat.PNG, 100, it)) }
+		}
+		val originalBytes = file.readBytes()
+		for (turns in 0..3) {
+			val first = openViewer(file, null)
+			repeat(turns) { first.second.rotateQuarterTurn() }
+			val saved = Bundle().also { first.first.saveViewer(it) }
+
+			// A recreation that is saved again before decoding finishes keeps the rotation.
+			val pending = mutableListOf<Runnable>()
+			val loading = openViewer(file, saved) { pending.add(it) }
+			val savedWhileLoading = Bundle().also { loading.first.saveViewer(it) }
+
+			val (_, viewer) = openViewer(file, savedWhileLoading)
+			val restored = viewer.image.value as ImageState.Loaded
+			val sideways = turns % 2 == 1
+			assertEquals(turns, restored.quarterTurns)
+			assertEquals(if (sideways) 2 else 4, restored.bitmap.width)
+			assertEquals(if (sideways) 4 else 2, restored.bitmap.height)
+
+			val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+			toolbar.menu.addImageDetails(toolbar.context, restored)
+			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
+			val rotation = if (turns == 0) "" else "\nRotation: ${turns * 90}°"
+			assertEquals(
+				"4 × 2 px\nPNG$rotation",
+				copyFrom(ShadowDialog.getLatestDialog() as AlertDialog),
+			)
+		}
+		assertArrayEquals(originalBytes, file.readBytes())
+	}
+
+	private fun openViewer(
+		file: File,
+		state: Bundle?,
+		executor: (Runnable) -> Unit = { it.run() },
+	): Pair<ConnectorImageViewerActivity, ConnectorImageViewerState> {
+		val application = RuntimeEnvironment.getApplication()
+		Localizer.initialize(application.getSharedPreferences("test", 0))
+		// Shows the viewer without `onCreate()`, which needs the application's Dagger graph.
+		val activity = Robolectric.buildActivity(
+			ConnectorImageViewerActivity::class.java,
+			ConnectorImageViewerActivity.intent(application, file),
+		).get()
+		activity.setTheme(R.style.BriarTheme_ActionBarOverlay)
+		activity.ioExecutor = Executor(executor)
+		activity.showViewer(state)
+		return activity to ViewModelProvider(activity)[ConnectorImageViewerState::class.java]
 	}
 }

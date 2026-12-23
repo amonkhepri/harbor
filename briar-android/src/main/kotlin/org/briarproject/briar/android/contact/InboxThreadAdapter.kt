@@ -3,8 +3,10 @@ package org.briarproject.briar.android.contact
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import androidx.recyclerview.widget.DiffUtil.ItemCallback
 import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.RecyclerView.ViewHolder
 import org.briarproject.briar.R
 
@@ -15,6 +17,43 @@ class InboxThreadAdapter(private val listener: OnInboxThreadClickListener) :
 		OnContactClickListener<ConnectorInboxThreadItem> { view, item ->
 			listener.onConnectorItemClick(view, item)
 		}
+
+	private val boundDrafts = HashMap<String, String?>()
+
+	// Drafts live outside the list items, so DiffUtil cannot see them change.
+	private val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+		if (hasFocus) rebindChangedDrafts()
+	}
+
+	private val attachListener = object : View.OnAttachStateChangeListener {
+		override fun onViewAttachedToWindow(view: View) {
+			view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+		}
+
+		override fun onViewDetachedFromWindow(view: View) {
+			view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+		}
+	}
+
+	override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+		recyclerView.addOnAttachStateChangeListener(attachListener)
+		if (recyclerView.isAttachedToWindow) attachListener.onViewAttachedToWindow(recyclerView)
+	}
+
+	override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+		recyclerView.removeOnAttachStateChangeListener(attachListener)
+		attachListener.onViewDetachedFromWindow(recyclerView)
+	}
+
+	private fun rebindChangedDrafts() {
+		currentList.forEachIndexed { position, item ->
+			if (item is ConnectorInboxThreadItem &&
+				boundDrafts[item.stableId] != matrixDraftPreview(item)
+			) {
+				notifyItemChanged(position)
+			}
+		}
+	}
 
 	override fun getItemViewType(position: Int): Int = if (getItem(position).connectorSource == null) {
 		VIEW_TYPE_BRIAR
@@ -46,6 +85,7 @@ class InboxThreadAdapter(private val listener: OnInboxThreadClickListener) :
 			}
 		} else {
 			val connectorItem = item as ConnectorInboxThreadItem
+			boundDrafts[connectorItem.stableId] = matrixDraftPreview(connectorItem)
 			(holder as ConnectorInboxThreadViewHolder).bind(
 				connectorItem,
 				connectorClickListener,

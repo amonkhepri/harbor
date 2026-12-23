@@ -56,6 +56,22 @@ class ConnectorReplyTargetTest {
 		assertEquals("File", preview(file.copy(attachment = ConnectorAttachmentMetadata(" "))))
 	}
 
+	@Test fun matrixVideoFallbackPreservesNamesAndOtherFileLabels() {
+		val file = item.copy(
+			connectorSource = ConnectorSources.MATRIX,
+			type = ConnectorMessageType.FILE,
+		)
+		fun attached(name: String?, mimeType: String, isAudio: Boolean = false) = preview(
+			file.copy(
+				attachment = ConnectorAttachmentMetadata(name, mimeType = mimeType, isAudio = isAudio),
+			),
+		)
+		assertEquals("Video", attached(null, "video/mp4"))
+		assertEquals("clip.mp4", attached("/path/clip.mp4", "video/mp4"))
+		assertEquals("Audio", attached(null, "audio/ogg", isAudio = true))
+		assertEquals("File", attached(null, "application/pdf"))
+	}
+
 	@Test fun textUndecryptableAndReplyEligibilityRemainUnchanged() {
 		assertEquals("some text", preview(item.copy(text = " some\ntext ")))
 		assertEquals(

@@ -2,4 +2,5 @@
 <resources>
 	<string name="connector_forward_filter_hint">Filter rooms by title</string>
 	<string name="connector_forward_filter_no_matches">No matching rooms</string>
+	<item name="connectorForwardServerFilter" type="id" />
 </resources>

@@ -8,11 +8,17 @@ import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.text.method.PasswordTransformationMethod
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
+import android.widget.TextView.OnEditorActionListener
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.ViewModel
@@ -46,11 +52,14 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var signInHomeserver: TextView
 	private lateinit var username: EditText
 	private lateinit var password: EditText
+	private lateinit var showPassword: CheckBox
 	private lateinit var submit: Button
+	private lateinit var changeHomeserver: Button
 	private lateinit var status: TextView
 	private lateinit var account: TextView
 	private lateinit var copyId: Button
 	private lateinit var connectedHomeserver: TextView
+	private lateinit var copyHomeserver: Button
 	private lateinit var signOut: Button
 	private lateinit var roomIdentifier: EditText
 	private lateinit var joinRoom: Button
@@ -73,20 +82,54 @@ class MatrixSetupActivity : BriarActivity() {
 			finish()
 			return
 		}
+		val setupModel = ViewModelProvider(
+			this,
+			object : ViewModelProvider.Factory {
+				@Suppress("UNCHECKED_CAST")
+				override fun <T : ViewModel> create(modelClass: Class<T>): T = MatrixSetupViewModel(
+					matrixAuthSession,
+					PoliteExecutor("MatrixAuth", ioExecutor, 1),
+					BuildConfig.MATRIX_CONNECTOR_ENABLED,
+				) as T
+			},
+		)[MatrixSetupViewModel::class.java]
+		bindSetupUi(setupModel)
+		model.start()
+	}
+
+	internal fun bindSetupUi(setupModel: MatrixSetupViewModel) {
+		model = setupModel
 		setContentView(R.layout.activity_matrix_setup)
 		homeserver = findViewById(R.id.matrixHomeserver)
 		signInHomeserver = findViewById(R.id.matrixSignInHomeserver)
 		username = findViewById(R.id.matrixUsername)
 		password = findViewById(R.id.matrixPassword)
+		showPassword = findViewById(R.id.matrixShowPassword)
+		showPassword.setOnCheckedChangeListener { _, checked -> revealPassword(checked) }
 		submit = findViewById(R.id.matrixSubmit)
+		changeHomeserver = findViewById(R.id.matrixChangeHomeserver)
+		changeHomeserver.setOnClickListener {
+			if (model.state.value?.busy == true) return@setOnClickListener
+			username.text.clear()
+			password.text.clear()
+			model.changeHomeserver()
+		}
 		status = findViewById(R.id.matrixStatus)
 		account = findViewById(R.id.matrixAccount)
 		copyId = findViewById(R.id.matrixCopyId)
 		connectedHomeserver = findViewById(R.id.matrixConnectedHomeserver)
+		copyHomeserver = findViewById(R.id.matrixCopyHomeserver)
 		signOut = findViewById(R.id.matrixSignOut)
 		roomIdentifier = findViewById(R.id.matrixRoomIdentifier)
+		roomIdentifier.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				roomIdentifier.error = null
+			}
+		})
 		joinRoom = findViewById(R.id.matrixJoinRoom)
-		joinRoom.setOnClickListener { model.joinRoom(roomIdentifier.text.toString()) }
+		joinRoom.setOnClickListener { handleJoinRoomClick() }
 		deviceTrust = findViewById(R.id.matrixDeviceTrust)
 		recoveryUnavailable = findViewById(R.id.matrixRecoveryUnavailable)
 		verifyDevice = findViewById(R.id.matrixVerifyDevice)
@@ -99,23 +142,13 @@ class MatrixSetupActivity : BriarActivity() {
 		confirmVerification.setOnClickListener { model.confirmVerification() }
 		declineVerification.setOnClickListener { model.declineVerification() }
 		cancelVerification.setOnClickListener { model.cancelVerification() }
-		model = ViewModelProvider(
-			this,
-			object : ViewModelProvider.Factory {
-				@Suppress("UNCHECKED_CAST")
-				override fun <T : ViewModel> create(modelClass: Class<T>): T = MatrixSetupViewModel(
-					matrixAuthSession,
-					PoliteExecutor("MatrixAuth", ioExecutor, 1),
-					BuildConfig.MATRIX_CONNECTOR_ENABLED,
-				) as T
-			},
-		)[MatrixSetupViewModel::class.java]
 		model.state.observe(this, ::render)
 		submit.setOnClickListener {
 			val snapshot = model.state.value?.snapshot ?: return@setOnClickListener
 			when (setupStep(snapshot)) {
 				MatrixSetupStep.HOMESERVER -> model.submitHomeserver(homeserver.text.toString())
 				MatrixSetupStep.CREDENTIALS -> {
+					showPassword.isChecked = false
 					val secret = password.text.toString()
 					password.text.clear()
 					model.submitCredentials(username.text.toString(), secret)
@@ -123,11 +156,65 @@ class MatrixSetupActivity : BriarActivity() {
 				else -> Unit
 			}
 		}
+		val submitFromKeyboard = OnEditorActionListener { _, actionId, _ ->
+			val isSubmit = actionId == EditorInfo.IME_ACTION_GO ||
+				actionId == EditorInfo.IME_ACTION_DONE
+			if (isSubmit && submit.visibility == View.VISIBLE && submit.isEnabled) {
+				submit.performClick()
+			}
+			isSubmit
+		}
+		homeserver.setOnEditorActionListener(submitFromKeyboard)
+		password.setOnEditorActionListener(submitFromKeyboard)
 		signOut.setOnClickListener {
 			if (model.state.value?.busy == true) return@setOnClickListener
 			MatrixSignOutDialogFragment().show(supportFragmentManager, MatrixSignOutDialogFragment.TAG)
 		}
-		model.start()
+	}
+
+	private fun revealPassword(reveal: Boolean) {
+		val start = password.selectionStart
+		val end = password.selectionEnd
+		password.transformationMethod =
+			if (reveal) null else PasswordTransformationMethod.getInstance()
+		if (start >= 0 && end >= 0) password.setSelection(start, end)
+	}
+
+	private fun handleJoinRoomClick() {
+		val current = model.state.value ?: return
+		if (current.busy || current.snapshot?.let(::setupStep) != MatrixSetupStep.READY) return
+		val trimmed = roomIdentifier.text.toString().trim()
+		val directChat = isDirectChatUserId(trimmed)
+		if (!directChat && !isRoomJoinDestination(trimmed)) {
+			roomIdentifier.error = getString(R.string.matrix_invalid_room_identifier)
+			roomIdentifier.requestFocus()
+			return
+		}
+		if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return
+		if (supportFragmentManager.findFragmentByTag(MatrixJoinRoomDialogFragment.TAG) != null ||
+			supportFragmentManager.findFragmentByTag(MatrixDirectChatDialogFragment.TAG) != null
+		) {
+			return
+		}
+		if (directChat) {
+			MatrixDirectChatDialogFragment.newInstance(trimmed)
+				.showNow(supportFragmentManager, MatrixDirectChatDialogFragment.TAG)
+		} else {
+			MatrixJoinRoomDialogFragment.newInstance(trimmed)
+				.showNow(supportFragmentManager, MatrixJoinRoomDialogFragment.TAG)
+		}
+	}
+
+	internal fun confirmJoinRoom(destination: String) {
+		val trimmed = destination.trim()
+		if (!::model.isInitialized || !isRoomJoinDestination(trimmed)) return
+		model.joinRoom(trimmed)
+	}
+
+	internal fun confirmDirectChat(userId: String) {
+		val trimmed = userId.trim()
+		if (!::model.isInitialized || !isDirectChatUserId(trimmed)) return
+		model.joinRoom(trimmed)
 	}
 
 	internal fun confirmSignOut(confirmed: Boolean) {
@@ -136,11 +223,21 @@ class MatrixSetupActivity : BriarActivity() {
 
 	private fun render(state: MatrixSetupState) {
 		val step = state.snapshot?.let(::setupStep)
+		if (step != MatrixSetupStep.READY) {
+			(supportFragmentManager.findFragmentByTag(MatrixJoinRoomDialogFragment.TAG) as? DialogFragment)
+				?.dismissAllowingStateLoss()
+			(
+				supportFragmentManager.findFragmentByTag(MatrixDirectChatDialogFragment.TAG)
+					as? DialogFragment
+				)?.dismissAllowingStateLoss()
+		}
 		homeserver.visibility = if (step == MatrixSetupStep.HOMESERVER) View.VISIBLE else View.GONE
 		val credentialsVisible = step == MatrixSetupStep.CREDENTIALS
 		username.visibility = if (credentialsVisible) View.VISIBLE else View.GONE
 		password.visibility = username.visibility
+		showPassword.visibility = username.visibility
 		if (!credentialsVisible) {
+			showPassword.isChecked = false
 			username.text.clear()
 			password.text.clear()
 		}
@@ -149,6 +246,7 @@ class MatrixSetupActivity : BriarActivity() {
 		roomIdentifier.visibility = signOut.visibility
 		joinRoom.visibility = signOut.visibility
 		roomIdentifier.isEnabled = !state.busy
+		if (step != MatrixSetupStep.READY) roomIdentifier.error = null
 		joinRoom.isEnabled = !state.busy
 		val openRoom = state.openedRoomId
 		if (openRoom != null) {
@@ -165,9 +263,12 @@ class MatrixSetupActivity : BriarActivity() {
 		val canSubmit = step == MatrixSetupStep.HOMESERVER || credentialsVisible
 		submit.visibility = if (canSubmit) View.VISIBLE else View.GONE
 		submit.isEnabled = !state.busy
+		changeHomeserver.visibility = if (credentialsVisible) View.VISIBLE else View.GONE
+		changeHomeserver.isEnabled = !state.busy
 		homeserver.isEnabled = !state.busy
 		username.isEnabled = !state.busy
 		password.isEnabled = !state.busy
+		showPassword.isEnabled = !state.busy
 		submit.setText(if (credentialsVisible) R.string.matrix_sign_in else R.string.matrix_continue)
 		val error = state.snapshot?.errorDetail
 		val message = when {
@@ -183,16 +284,31 @@ class MatrixSetupActivity : BriarActivity() {
 				error == RecoverableErrorDetail.PERSISTED_SESSION_IDENTITY_UNVERIFIED ->
 				R.string.matrix_store_failed
 			error == RecoverableErrorDetail.SESSION_EXPIRED -> R.string.matrix_session_expired
-			error == RecoverableErrorDetail.RATE_LIMITED -> rateLimitMessage()
+			error == RecoverableErrorDetail.RATE_LIMITED -> R.string.matrix_rate_limited
 			step == MatrixSetupStep.UNAVAILABLE -> R.string.matrix_unavailable
-			state.actionFailed || (error != null && error != RecoverableErrorDetail.NONE) ->
-				R.string.matrix_setup_failed
+			// A thrown action keeps the previous snapshot, so its error detail may be stale.
+			state.actionFailed -> R.string.matrix_setup_failed
+			error == RecoverableErrorDetail.INVALID_HOMESERVER -> R.string.matrix_invalid_homeserver
+			error == RecoverableErrorDetail.HOMESERVER_DISCOVERY_FAILED ->
+				R.string.matrix_discovery_failed
+			error == RecoverableErrorDetail.INVALID_CREDENTIALS ->
+				R.string.matrix_invalid_credentials
+			error != null && error != RecoverableErrorDetail.NONE -> R.string.matrix_setup_failed
 			credentialsVisible -> R.string.matrix_sign_in
 			else -> R.string.matrix_homeserver
 		}
-		status.setText(message)
+		val waitSeconds = rateLimitWaitSeconds(state.snapshot?.retryAfterMs)
+		if (message == R.string.matrix_rate_limited && waitSeconds != null) {
+			status.text = resources.getQuantityString(
+				R.plurals.matrix_rate_limited_wait,
+				waitSeconds,
+				waitSeconds,
+			)
+		} else {
+			status.setText(message)
+		}
 		renderAccount(account, copyId, state.snapshot)
-		renderConnectedHomeserver(connectedHomeserver, state.snapshot)
+		renderConnectedHomeserver(connectedHomeserver, copyHomeserver, state.snapshot)
 		renderSignInHomeserver(signInHomeserver, state.snapshot)
 
 		val ready = step == MatrixSetupStep.READY
@@ -270,10 +386,83 @@ class MatrixSetupActivity : BriarActivity() {
 	}
 
 	override fun onStop() {
-		if (::password.isInitialized) password.text.clear()
+		if (::password.isInitialized) {
+			showPassword.isChecked = false
+			password.text.clear()
+		}
 		super.onStop()
 	}
 }
+
+class MatrixJoinRoomDialogFragment : DialogFragment() {
+	companion object {
+		const val TAG = "MatrixJoinRoomDialogFragment"
+		private const val ARG_DESTINATION = "destination"
+
+		fun newInstance(destination: String) = MatrixJoinRoomDialogFragment().apply {
+			arguments = Bundle().apply { putString(ARG_DESTINATION, destination) }
+		}
+	}
+
+	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+		val activity = requireActivity() as MatrixSetupActivity
+		val destination = requireArguments().getString(ARG_DESTINATION).orEmpty().trim()
+		val messageRes = if (destination.startsWith("#")) {
+			R.string.matrix_join_room_confirm_alias
+		} else {
+			R.string.matrix_join_room_confirm_id
+		}
+		var handled = false
+		return AlertDialog.Builder(activity)
+			.setTitle(R.string.matrix_join_room)
+			.setMessage(activity.getString(messageRes, destination))
+			.setNegativeButton(R.string.cancel, null)
+			.setPositiveButton(R.string.matrix_join_room) { _, _ ->
+				if (!handled) {
+					handled = true
+					activity.confirmJoinRoom(destination)
+				}
+			}
+			.create()
+	}
+}
+
+class MatrixDirectChatDialogFragment : DialogFragment() {
+	companion object {
+		const val TAG = "MatrixDirectChatDialogFragment"
+		private const val ARG_USER_ID = "user_id"
+
+		fun newInstance(userId: String) = MatrixDirectChatDialogFragment().apply {
+			arguments = Bundle().apply { putString(ARG_USER_ID, userId) }
+		}
+	}
+
+	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+		val activity = requireActivity() as MatrixSetupActivity
+		val userId = requireArguments().getString(ARG_USER_ID).orEmpty().trim()
+		var handled = false
+		return AlertDialog.Builder(activity)
+			.setTitle(R.string.matrix_start_direct_chat)
+			.setMessage(activity.getString(R.string.matrix_direct_chat_confirm, userId))
+			.setNegativeButton(R.string.cancel, null)
+			.setPositiveButton(R.string.matrix_start_direct_chat) { _, _ ->
+				if (!handled) {
+					handled = true
+					activity.confirmDirectChat(userId)
+				}
+			}
+			.create()
+	}
+}
+
+private val MATRIX_ROOM_DESTINATION_REGEX = Regex("[!#][^\\s:]+:[^\\s]+")
+private val MATRIX_DIRECT_CHAT_USER_ID_REGEX = Regex("@[^\\s:]+:[^\\s]+")
+
+internal fun isRoomJoinDestination(identifier: String): Boolean =
+	MATRIX_ROOM_DESTINATION_REGEX.matches(identifier)
+
+internal fun isDirectChatUserId(identifier: String): Boolean =
+	MATRIX_DIRECT_CHAT_USER_ID_REGEX.matches(identifier)
 
 class MatrixSignOutDialogFragment : DialogFragment() {
 	companion object {
@@ -306,22 +495,36 @@ internal fun renderAccount(
 	}
 	val context = account.context
 	account.text = context.getString(R.string.matrix_signed_in_as, userId)
-	copyId.setOnClickListener {
-		val clip = ClipData.newPlainText(copyId.text, userId)
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-			clip.description.extras = PersistableBundle().apply {
-				putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-			}
-		}
-		val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-		clipboard.setPrimaryClip(clip)
-	}
+	copyId.setOnClickListener { copySensitiveText(context, copyId.text, userId) }
 }
 
-internal fun renderConnectedHomeserver(view: TextView, snapshot: MatrixAuthSession.Snapshot?) {
+internal fun renderConnectedHomeserver(
+	view: TextView,
+	copyHomeserver: Button,
+	snapshot: MatrixAuthSession.Snapshot?,
+) {
 	val url = connectedHomeserverUrl(snapshot)
 	view.visibility = if (url != null) View.VISIBLE else View.GONE
 	view.text = url?.let { view.context.getString(R.string.matrix_connected_homeserver, it) }.orEmpty()
+	copyHomeserver.visibility = view.visibility
+	if (url == null) {
+		copyHomeserver.setOnClickListener(null)
+		return
+	}
+	copyHomeserver.setOnClickListener {
+		copySensitiveText(view.context, copyHomeserver.text, url)
+	}
+}
+
+private fun copySensitiveText(context: Context, label: CharSequence, text: String) {
+	val clip = ClipData.newPlainText(label, text)
+	if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+		clip.description.extras = PersistableBundle().apply {
+			putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+		}
+	}
+	val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+	clipboard.setPrimaryClip(clip)
 }
 
 internal fun renderSignInHomeserver(view: TextView, snapshot: MatrixAuthSession.Snapshot?) {
@@ -387,7 +590,14 @@ private fun isSafeHost(host: String): Boolean {
 	return true
 }
 
-internal fun rateLimitMessage(): Int = R.string.matrix_rate_limited
+private const val MAX_RATE_LIMIT_WAIT_SECONDS = 300
+
+/** Whole seconds to show for a server retry hint, rounded up and capped; null if unusable. */
+internal fun rateLimitWaitSeconds(retryAfterMs: Long?): Int? {
+	if (retryAfterMs == null || retryAfterMs <= 0) return null
+	val seconds = retryAfterMs / 1000 + if (retryAfterMs % 1000 == 0L) 0 else 1
+	return minOf(seconds, MAX_RATE_LIMIT_WAIT_SECONDS.toLong()).toInt()
+}
 
 internal fun renderRecoveryUnavailable(view: TextView, state: MatrixSetupState) {
 	val ready = state.snapshot?.let(::setupStep) == MatrixSetupStep.READY

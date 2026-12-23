@@ -3,6 +3,7 @@ package org.briarproject.briar.android.connector
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.PENDING
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSource
+import org.briarproject.briar.api.connector.ConnectorSources
 import java.util.Calendar
 import java.util.TimeZone
 import java.util.UUID
@@ -97,6 +98,17 @@ internal data class ConnectorConversationMessageListState(
 		)
 	}
 
+	/** Local only: drops a failed Matrix text echo. A retry is PENDING again, so it stays. */
+	fun removeFailedSend(id: String): ConnectorConversationMessageListState {
+		if (localEchoes.none { it.item.stableId == id && it.item.isRemovableFailedSend() }) {
+			return this
+		}
+		return copy(
+			messages = messages.filterNot { it.stableId == id },
+			localEchoes = localEchoes.filterNot { it.item.stableId == id },
+		)
+	}
+
 	fun updateDownloadState(
 		id: String,
 		state: ConnectorDownloadState,
@@ -159,6 +171,12 @@ internal data class ConnectorConversationMessageListState(
 		return copy(messages = mergedServerMessages + remainingItems, localEchoes = remaining)
 	}
 }
+
+internal fun ConnectorConversationMessageItem.isRemovableFailedSend(): Boolean =
+	connectorSource == ConnectorSources.MATRIX &&
+		isOutgoing &&
+		type == ConnectorMessageType.TEXT &&
+		localEchoStatus == ConnectorLocalEchoStatus.FAILED
 
 internal data class ConnectorLocalEcho(
 	val item: ConnectorConversationMessageItem,

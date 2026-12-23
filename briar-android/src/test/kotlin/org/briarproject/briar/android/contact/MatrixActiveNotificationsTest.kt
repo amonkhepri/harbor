@@ -2,9 +2,11 @@ package org.briarproject.briar.android.contact
 
 import android.app.Activity
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.api.connector.ConnectorMessage
@@ -180,6 +182,78 @@ class MatrixActiveNotificationsTest {
 		}
 	}
 
+	@Test fun burstsCoalesceIntoOneCountedNotificationPerRoom() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = app.getSystemService(NotificationManager::class.java)
+		manager.createNotificationChannel(
+			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
+		)
+		val notifier = MatrixActiveNotifications(app) { it() }
+		notifier.onActivityResumed(Robolectric.buildActivity(Activity::class.java).setup().get())
+		val connector = Mockito.mock(
+			ReadOnlyConnector::class.java,
+			Mockito.withSettings().extraInterfaces(ConnectorRoomNotifications::class.java),
+		)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		val rooms = listOf("room-a", "room-b", "room-c").map {
+			ConnectorThread(
+				ConnectorSources.MATRIX,
+				it,
+				"Secret title $it",
+				0,
+				"",
+				false,
+				ConnectorMessageType.TEXT,
+			)
+		}
+		val muted = rooms[2].threadId
+		rooms.forEach { room ->
+			val prefs = Mockito.mock(PreparedNotifications::class.java)
+			Mockito.`when`((connector as ConnectorRoomNotifications).prepareRoomNotifications(room.threadId))
+				.thenReturn(prefs)
+			Mockito.`when`(prefs.isCurrent()).thenReturn(true)
+			Mockito.`when`(prefs.readMuted()).thenReturn(room.threadId == muted)
+		}
+		fun read(room: String, count: Int) {
+			val events = (0..count).map { message("$room-$it") }
+			Mockito.`when`(connector.getRecentMessageReadResult(room, 50)).thenReturn(Success(events))
+		}
+		val session = Any()
+		try {
+			rooms.forEach { read(it.threadId, 0) }
+			notifier.update(connector, session, rooms) { true }
+			assertEquals(0, manager.activeNotifications.size)
+			read("room-a", 3)
+			read("room-b", 1)
+			read("room-c", 2)
+			notifier.update(connector, session, rooms) { true }
+
+			val active = manager.activeNotifications.associateBy { it.tag }
+			assertEquals(setOf("matrix:room-a", "matrix:room-b"), active.keys)
+			assertEquals(
+				"3 new private messages.",
+				active.getValue("matrix:room-a").notification.extras.getCharSequence("android.text").toString(),
+			)
+			assertEquals(
+				"New private message.",
+				active.getValue("matrix:room-b").notification.extras.getCharSequence("android.text").toString(),
+			)
+			active.values.forEach {
+				val text = it.notification.extras.toString()
+				assertFalse(text.contains("Secret title"))
+				assertFalse(text.contains("-1"))
+			}
+			listOf("room-a", "room-b").forEach { id ->
+				active.getValue("matrix:$id").notification.contentIntent.send()
+				val started = Shadows.shadowOf(app).nextStartedActivity
+				assertEquals(id, started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
+				assertEquals("matrix-room:$id", started.action)
+			}
+		} finally {
+			notifier.close()
+		}
+	}
+
 	@Test fun staleAndClosedRefreshesLeaveCurrentBaselineIntact() {
 		val app = RuntimeEnvironment.getApplication()
 		val manager = app.getSystemService(NotificationManager::class.java)
@@ -240,6 +314,40 @@ class MatrixActiveNotificationsTest {
 		notifier.update(connector, session2, listOf(room)) { true }
 		Mockito.verify(connector, Mockito.never()).getRecentMessageReadResult("room", 50)
 		assertEquals(1, scheduled)
+	}
+
+	@Test fun resumingARoomCancelsOnlyItsPostedAlert() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = app.getSystemService(NotificationManager::class.java)
+		manager.createNotificationChannel(
+			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
+		)
+		val alert = Notification.Builder(app, "contacts")
+			.setSmallIcon(R.drawable.notification_private_message)
+			.build()
+		listOf("room-a", "room-b").forEach { MatrixPostedNotifications.post(app, it, alert) }
+		// Neither a Briar alert nor a Matrix tag from an earlier process is tracked.
+		manager.notify(7, alert)
+		manager.notify("matrix:room-earlier", 0, alert)
+		fun tags() = manager.activeNotifications.map { it.tag }.toSet()
+		val conversation = Mockito.mock(ConnectorConversationActivity::class.java)
+		fun resume(source: String, room: String) {
+			Mockito.`when`(conversation.intent).thenReturn(
+				Intent()
+					.putExtra(ConnectorConversationActivity.SOURCE_ID, source)
+					.putExtra(ConnectorConversationActivity.THREAD_ID, room),
+			)
+			MatrixPostedNotifications.onActivityResumed(conversation)
+		}
+
+		resume(ConnectorSources.TELEGRAM.id, "room-a")
+		resume(ConnectorSources.MATRIX_ID, "room-earlier")
+		assertEquals(setOf(null, "matrix:room-a", "matrix:room-b", "matrix:room-earlier"), tags())
+		resume(ConnectorSources.MATRIX_ID, "room-a")
+		assertEquals(setOf(null, "matrix:room-b", "matrix:room-earlier"), tags())
+		// onNewIntent replaces the intent before the activity resumes again.
+		resume(ConnectorSources.MATRIX_ID, "room-b")
+		assertEquals(setOf(null, "matrix:room-earlier"), tags())
 	}
 
 	@Test fun sourceQualifiedNotificationIntentStructureAndNoContentExposure() {

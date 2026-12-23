@@ -1,16 +1,21 @@
 package org.briarproject.briar.android.connector
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Matrix
+import android.os.Build
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.MutableLiveData
@@ -37,6 +42,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	companion object {
 		internal const val EXTRA_IMAGE_PATH = "connector.IMAGE_PATH"
 		internal const val MAX_IMAGE_DIMENSION = 2048
+		private const val STATE_QUARTER_TURNS = "connector.QUARTER_TURNS"
 
 		internal fun intent(context: Context, file: File): Intent =
 			Intent(context, ConnectorImageViewerActivity::class.java)
@@ -155,7 +161,13 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		super.onCreateOptionsMenu(menu)
 		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			menu.addImageFit(loaded) { findViewById<PhotoView>(R.id.connectorImageView).fitImage() }
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
+			menu.addImageBackdrop(loaded, viewer.lightBackdrop) {
+				viewer.lightBackdrop = !viewer.lightBackdrop
+				findViewById<View>(R.id.connectorImageRoot).showBackdrop(viewer.lightBackdrop)
+				invalidateOptionsMenu()
+			}
 			menu.addImageDetails(this, loaded)
 		}
 		return true
@@ -163,9 +175,15 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
+		showViewer(state)
+	}
+
+	/** Everything `onCreate()` does that doesn't need the application's Dagger graph. */
+	internal fun showViewer(state: Bundle?) {
 		setContentView(R.layout.activity_connector_image_viewer)
 		// The overlay theme has no window action bar, so supply the toolbar for title and up.
 		setUpCustomToolbar(false)
+		findViewById<View>(R.id.connectorImageRoot).showBackdrop(viewer.lightBackdrop)
 		val photoView: PhotoView = findViewById(R.id.connectorImageView)
 		val progress: ProgressBar = findViewById(R.id.connectorImageProgress)
 		val error: TextView = findViewById(R.id.connectorImageError)
@@ -177,8 +195,17 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			invalidateOptionsMenu()
 		}
 		val file = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
+		viewer.restoredQuarterTurns = state?.getInt(STATE_QUARTER_TURNS) ?: 0
 		viewer.load(file, ioExecutor)
 	}
+
+	override fun onSaveInstanceState(outState: Bundle) {
+		super.onSaveInstanceState(outState)
+		saveViewer(outState)
+	}
+
+	internal fun saveViewer(outState: Bundle) =
+		outState.putInt(STATE_QUARTER_TURNS, viewer.quarterTurns)
 
 	override fun onOptionsItemSelected(item: MenuItem): Boolean {
 		if (item.itemId == android.R.id.home) {
@@ -196,6 +223,20 @@ internal fun PhotoView.showImage(bitmap: Bitmap?) {
 	setImageBitmap(bitmap)
 }
 
+/** Undoes pinch zoom and pan so every edge of the image is on screen again. */
+internal fun PhotoView.fitImage() = setScale(minimumScale, false)
+
+internal fun Menu.addImageFit(image: ImageState.Loaded?, onFit: () -> Unit) {
+	if (image == null) return
+	add(R.string.matrix_image_fit).apply {
+		setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+		setOnMenuItemClickListener {
+			onFit()
+			true
+		}
+	}
+}
+
 internal fun Menu.addImageRotate(image: ImageState.Loaded?, onRotate: () -> Unit) {
 	if (image == null) return
 	add(R.string.matrix_image_rotate).setOnMenuItemClickListener {
@@ -204,19 +245,58 @@ internal fun Menu.addImageRotate(image: ImageState.Loaded?, onRotate: () -> Unit
 	}
 }
 
-internal fun Menu.addImageDetails(context: Context, image: ImageState.Loaded?) {
+/** Colours only the view behind the image, so transparent artwork stays visible. */
+internal fun View.showBackdrop(light: Boolean) =
+	setBackgroundColor(if (light) Color.WHITE else Color.BLACK)
+
+internal fun Menu.addImageBackdrop(
+	image: ImageState.Loaded?,
+	light: Boolean,
+	onToggle: () -> Unit,
+) {
+	if (image == null) return
+	add(R.string.matrix_image_light_background).apply {
+		isCheckable = true
+		isChecked = light
+		setOnMenuItemClickListener {
+			onToggle()
+			true
+		}
+	}
+}
+
+internal fun Menu.addImageDetails(
+	context: Context,
+	image: ImageState.Loaded?,
+	sdkInt: Int = Build.VERSION.SDK_INT,
+) {
 	if (image == null) return
 	add(R.string.matrix_image_details).setOnMenuItemClickListener {
 		val format = image.mimeType?.substringAfter('/', "")
 			?.takeIf { it.isNotBlank() }
 			?.uppercase(Locale.ROOT)
 			?: context.getString(R.string.matrix_image_unknown_format)
+		var info = context.getString(R.string.matrix_image_info, image.width, image.height, format)
+		if (image.quarterTurns != 0) {
+			val degrees = image.quarterTurns * 90
+			info += "\n" + context.getString(R.string.matrix_image_info_rotation, degrees)
+		}
 		AlertDialog.Builder(context)
 			.setTitle(R.string.matrix_image_details)
-			.setMessage(context.getString(R.string.matrix_image_info, image.width, image.height, format))
+			.setMessage(info)
+			.setNeutralButton(android.R.string.copy) { _, _ -> copyImageInfo(context, info, sdkInt) }
 			.setPositiveButton(android.R.string.ok, null)
 			.show()
 		true
+	}
+}
+
+private fun copyImageInfo(context: Context, info: String, sdkInt: Int) {
+	val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+	clipboard.setPrimaryClip(ClipData.newPlainText(null, info))
+	// Android 13 and later confirm clipboard writes themselves.
+	if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+		Toast.makeText(context, R.string.matrix_image_details_copied, Toast.LENGTH_SHORT).show()
 	}
 }
 
@@ -240,6 +320,16 @@ internal class ConnectorImageViewerState(
 ) : ViewModel() {
 	val image = MutableLiveData<ImageState>()
 
+	/** Kept for this viewer only, across recreation; never written to settings. */
+	var lightBackdrop = false
+
+	/** Session rotation from saved state, applied when a new viewer decodes the image. */
+	var restoredQuarterTurns = 0
+
+	/** The rotation to save; falls back to the restored one until the image is decoded. */
+	val quarterTurns: Int
+		get() = (image.value as? ImageState.Loaded)?.quarterTurns ?: restoredQuarterTurns
+
 	@Volatile private var cleared = false
 
 	fun load(file: File?, executor: Executor) {
@@ -249,9 +339,10 @@ internal class ConnectorImageViewerState(
 			return
 		}
 		image.value = ImageState.Loading
+		val turns = restoredQuarterTurns
 		try {
 			executor.execute {
-				val loaded = decode(file)
+				val loaded = decode(file)?.let { rotate(it, turns) }
 				if (cleared) {
 					loaded?.bitmap?.recycle()
 					return@execute
@@ -265,14 +356,26 @@ internal class ConnectorImageViewerState(
 
 	fun rotateQuarterTurn() {
 		val current = image.value as? ImageState.Loaded ?: return
-		val rotated = runCatching {
-			ConnectorImageViewerActivity.orient(
-				current.bitmap,
-				ExifInterface.ORIENTATION_ROTATE_90,
-				false,
-			)
-		}.getOrNull() ?: return
-		image.value = current.copy(bitmap = rotated, quarterTurns = (current.quarterTurns + 1) % 4)
+		val rotated = rotate(current, 1, recycle = false)
+		if (rotated !== current) image.value = rotated
+	}
+
+	/** Returns [image] unchanged if there is nothing to turn or the bitmap can't be rotated. */
+	private fun rotate(
+		image: ImageState.Loaded,
+		turns: Int,
+		recycle: Boolean = true,
+	): ImageState.Loaded {
+		val orientation = when (turns) {
+			1 -> ExifInterface.ORIENTATION_ROTATE_90
+			2 -> ExifInterface.ORIENTATION_ROTATE_180
+			3 -> ExifInterface.ORIENTATION_ROTATE_270
+			else -> return image
+		}
+		val bitmap = runCatching {
+			ConnectorImageViewerActivity.orient(image.bitmap, orientation, recycle)
+		}.getOrNull() ?: return image
+		return image.copy(bitmap = bitmap, quarterTurns = (image.quarterTurns + turns) % 4)
 	}
 
 	override fun onCleared() {

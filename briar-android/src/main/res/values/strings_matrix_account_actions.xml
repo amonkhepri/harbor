@@ -1,5 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 	<string name="matrix_copy_id">Copy Matrix ID</string>
+	<string name="matrix_copy_homeserver">Copy homeserver</string>
+	<string name="matrix_change_homeserver">Change homeserver</string>
+	<string name="matrix_show_password">Show password</string>
 	<string name="matrix_sign_in_homeserver">Signing in to %1$s</string>
+	<string name="matrix_join_room_confirm_alias">Join room alias %1$s?</string>
+	<string name="matrix_join_room_confirm_id">Join room ID %1$s?</string>
+	<string name="matrix_invalid_room_identifier">Enter a room ID (!room:server), alias (#alias:server), or user ID (@user:server).</string>
+	<string name="matrix_start_direct_chat">Start direct chat</string>
+	<string name="matrix_direct_chat_confirm">Start direct chat with %1$s?</string>
+	<string name="matrix_invalid_homeserver">That homeserver address is not valid. Check it and try again.</string>
+	<string name="matrix_discovery_failed">Could not reach or identify the homeserver. Check the address and your connection, then try again.</string>
+	<string name="matrix_invalid_credentials">The homeserver rejected your sign-in. Check your username and password, then try again.</string>
+	<plurals name="matrix_rate_limited_wait">
+		<item quantity="one">Homeserver rate limit reached. Please wait %1$d second before retrying.</item>
+		<item quantity="other">Homeserver rate limit reached. Please wait %1$d seconds before retrying.</item>
+	</plurals>
 </resources>

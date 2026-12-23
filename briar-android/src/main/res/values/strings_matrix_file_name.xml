@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_conversation_copy_file_name">Copy file name</string>
+	<string name="connector_conversation_file_name_copied_toast">File name copied</string>
+</resources>
