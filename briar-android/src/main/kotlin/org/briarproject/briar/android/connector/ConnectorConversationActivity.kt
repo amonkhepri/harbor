@@ -1104,6 +1104,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeMembersDialog = null
 			activeForwardDialog?.dismiss()
 			activeForwardDialog = null
+			forwardFailedSnackbar?.dismiss()
+			forwardFailedSnackbar = null
 			activeDownloadNoticeDialog?.dismiss()
 			activeDownloadNoticeDialog = null
 			activeDownloadedFilesDialog?.dismiss()
@@ -3538,7 +3540,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			target,
 			messageText = item.text,
 			onConfirm = {
-				sendForwardedMessage(item.text, sender, target.threadId)
+				val targetName = ConnectorForwardTargetPicker.displayName(target)
+				sendForwardedMessage(item.text, sender, target.threadId, targetName)
 			},
 			onBack = onBack,
 		)
@@ -3548,10 +3551,30 @@ class ConnectorConversationActivity : BriarActivity() {
 		text: String,
 		sender: ConnectorTextSender,
 		targetThreadId: String,
+		targetName: String = targetThreadId,
 	) {
+		val sourceRoomId = threadId
+		fun isStale() = isFinishing || isDestroyed || threadId != sourceRoomId
+
+		fun showSuccess() {
+			if (isFinishing || isDestroyed || !::list.isInitialized) return
+			val message = getString(R.string.connector_forward_succeeded, targetName)
+			BriarSnackbarBuilder().make(list, message, Snackbar.LENGTH_LONG).show()
+		}
+
 		fun showFailure() {
 			if (isFinishing || isDestroyed || !::list.isInitialized) return
-			forwardFailedSnackbar = BriarSnackbarBuilder().make(
+			val builder = BriarSnackbarBuilder()
+			if (!isStale()) {
+				var retried = false
+				builder.setAction(R.string.connector_conversation_retry_refresh) {
+					if (!retried && !isStale()) {
+						retried = true
+						sendForwardedMessage(text, sender, targetThreadId, targetName)
+					}
+				}
+			}
+			forwardFailedSnackbar = builder.make(
 				list,
 				R.string.connector_conversation_send_failed,
 				Snackbar.LENGTH_LONG,
@@ -3564,7 +3587,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			} catch (e: RuntimeException) {
 				false
 			}
-			if (!sent) runOnUiThread { showFailure() }
+			runOnUiThread { if (sent) showSuccess() else showFailure() }
 		}
 		try {
 			ioExecutor.execute(send)

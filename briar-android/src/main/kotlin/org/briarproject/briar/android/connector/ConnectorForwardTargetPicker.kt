@@ -50,7 +50,7 @@ internal object ConnectorForwardTargetPicker {
 	private fun visibleTitle(thread: ConnectorThread): String? =
 		thread.title.takeUnless(::isBlankOrInvisible)
 
-	private fun displayName(thread: ConnectorThread) = visibleTitle(thread) ?: thread.threadId
+	fun displayName(thread: ConnectorThread) = visibleTitle(thread) ?: thread.threadId
 
 	private fun confirmName(thread: ConnectorThread) =
 		visibleTitle(thread)?.let { "$it (${thread.threadId})" } ?: thread.threadId

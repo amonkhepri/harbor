@@ -14,6 +14,7 @@ import android.text.Spanned
 import android.text.style.BackgroundColorSpan
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.CheckBox
@@ -86,6 +87,7 @@ import java.io.File
 import java.util.Calendar
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
@@ -416,6 +418,97 @@ class ConnectorConversationActivityTest {
 		confirm.performClick()
 		ShadowLooper.idleMainLooper()
 		assertEquals(listOf(target.threadId to item.text), sent)
+	}
+
+	@Test
+	fun forwardResultConfirmsSuccessAndRetriesFailureOncePerTap() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val root = FrameLayout(activity).apply { id = android.R.id.content }
+		val list = BriarRecyclerView(activity)
+		root.addView(list)
+		setField(activity, "list", list)
+		setField(activity, "threadId", "!source:example.org")
+		val queued = mutableListOf<Runnable>()
+		val queue = Executor { queued.add(it) }
+		activity.ioExecutor = queue
+		var result: () -> Boolean = { true }
+		val sent = mutableListOf<Pair<String, String>>()
+		val sender = object : ConnectorTextSender {
+			override fun sendText(threadId: String, text: String): Boolean {
+				sent.add(threadId to text)
+				return result()
+			}
+		}
+		val target = "!target:example.org" to "synthetic body"
+		fun send() {
+			activity.sendForwardedMessage(target.second, sender, target.first, "Team")
+		}
+		fun runQueued() {
+			queued.toList().also { queued.clear() }.forEach { it.run() }
+			ShadowLooper.idleMainLooper()
+		}
+		fun shown(view: View, text: String): Boolean = (view as? TextView)?.text?.toString() == text ||
+			view is ViewGroup &&
+			(0 until view.childCount).any { shown(view.getChildAt(it), text) }
+		fun retryButton() = activity.getForwardFailedSnackbar()!!.view
+			.findViewById<Button>(com.google.android.material.R.id.snackbar_action)
+		val confirmation = activity.getString(R.string.connector_forward_succeeded, "Team")
+
+		send()
+		runQueued()
+		ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+		assertTrue(shown(root, confirmation))
+		assertNull(activity.getForwardFailedSnackbar())
+
+		for (failure in listOf({ false }, { throw IllegalStateException() })) {
+			sent.clear()
+			result = failure
+			send()
+			runQueued()
+			assertTrue(queued.isEmpty())
+			assertEquals(listOf(target), sent)
+			val retry = retryButton()
+			assertEquals(
+				activity.getString(R.string.connector_conversation_retry_refresh),
+				retry.text.toString(),
+			)
+			result = { true }
+			retry.performClick()
+			retry.performClick()
+			assertEquals(1, queued.size)
+			runQueued()
+			assertEquals(listOf(target, target), sent)
+		}
+
+		sent.clear()
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+		send()
+		assertTrue(sent.isEmpty())
+		val rejectedRetry = retryButton()
+		activity.ioExecutor = queue
+		rejectedRetry.performClick()
+		rejectedRetry.performClick()
+		runQueued()
+		assertEquals(listOf(target), sent)
+
+		// A Retry left over from the previous room does nothing.
+		sent.clear()
+		result = { false }
+		send()
+		runQueued()
+		val staleRetry = retryButton()
+		setField(activity, "threadId", "!other:example.org")
+		staleRetry.performClick()
+		assertTrue(queued.isEmpty())
+
+		// A failure arriving after a room switch offers no Retry.
+		setField(activity, "threadId", "!source:example.org")
+		send()
+		setField(activity, "threadId", "!other:example.org")
+		runQueued()
+		assertEquals("", retryButton().text.toString())
+		assertEquals(listOf(target, target), sent)
 	}
 
 	@Test
