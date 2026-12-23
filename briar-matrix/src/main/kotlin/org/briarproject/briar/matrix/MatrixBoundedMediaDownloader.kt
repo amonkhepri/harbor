@@ -344,6 +344,10 @@ internal object MatrixBoundedMediaDownloader {
 
 				when (statusCode) {
 					HttpURLConnection.HTTP_OK -> {
+						// Byte bounds and v2 hashes apply to the raw body, so refuse encoded ones.
+						if (!hasOnlyIdentityContentEncoding(connection)) {
+							return SingleFetchOutcome.NETWORK_ERROR
+						}
 						val declaredContentLength = parseValidatedContentLength(connection)
 							?: return SingleFetchOutcome.NETWORK_ERROR
 						if (declaredContentLength > maxBytes) {
@@ -414,6 +418,14 @@ internal object MatrixBoundedMediaDownloader {
 			hop++
 		}
 	}
+
+	/** True if every `Content-Encoding` header is absent or lists only `identity` codings. */
+	private fun hasOnlyIdentityContentEncoding(connection: HttpURLConnection): Boolean =
+		connection.headerFields.entries
+			.filter { it.key.equals("Content-Encoding", ignoreCase = true) }
+			.flatMap { it.value }
+			.flatMap { it.split(',') }
+			.all { it.trim().equals("identity", ignoreCase = true) }
 
 	private fun extractSingleLocationHeader(connection: HttpURLConnection): String? {
 		var found: String? = null
@@ -488,9 +500,10 @@ internal object MatrixBoundedMediaDownloader {
 
 		val schemeAllowed = when (targetScheme) {
 			"https" -> true
-			"http" -> currentScheme == "http" &&
-				isLoopbackHost(currentHost) &&
-				isLoopbackHost(targetHost)
+			"http" ->
+				currentScheme == "http" &&
+					isLoopbackHost(currentHost) &&
+					isLoopbackHost(targetHost)
 			else -> false
 		}
 		if (!schemeAllowed) return null
