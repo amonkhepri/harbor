@@ -66,6 +66,7 @@ import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.android.util.ActivityLaunchers.GetImageAdvanced
 import org.briarproject.briar.android.util.ActivityLaunchers.OpenImageDocumentAdvanced
 import org.briarproject.briar.android.util.BriarSnackbarBuilder
+import org.briarproject.briar.android.util.UiUtils.formatDate
 import org.briarproject.briar.android.util.UiUtils.formatDateFull
 import org.briarproject.briar.android.util.UiUtils.launchActivityToOpenFile
 import org.briarproject.briar.android.view.BriarRecyclerView
@@ -4092,11 +4093,15 @@ class ConnectorConversationActivity : BriarActivity() {
 			item.attachment?.size?.takeIf { it > 0L } ?: item.downloadedFile?.length(),
 		)
 		val details = ConnectorFileMetadataFormatter.formatFileDetails(resources, mime, size)
-		return if (details.isNotEmpty()) {
-			getString(R.string.connector_file_details, name, details)
+		val date = item.dateMillis.takeIf { it > 0L }?.let { formatDate(this, it) }
+		val sender = if (item.isOutgoing) {
+			null
 		} else {
-			name
+			normalizeHeaderText(item.sender)?.trim()
 		}
+		return listOfNotNull(name, details, date, sender)
+			.filter { it.isNotEmpty() }
+			.reduce { label, part -> getString(R.string.connector_file_details, label, part) }
 	}
 
 	private fun openLoadedDownloadedFile(

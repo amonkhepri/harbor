@@ -34,6 +34,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.savedstate.SavedStateRegistryController
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.util.UiUtils.formatDate
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
@@ -2735,6 +2736,66 @@ class ConnectorConversationActivityTest {
 		elfList.performItemClick(elfList.getChildAt(1), 1, elfList.adapter.getItemId(1))
 		ShadowLooper.idleMainLooper()
 		assertNull(shadowOf(activity).nextStartedActivity)
+		assertTrue(fetched.isEmpty())
+
+		activity.clearOwnedDownloads()
+	}
+
+	@Test
+	fun downloadedFilesWithSameNameShowDateAndIncomingSenderAndOpenOwnFile() {
+		val fetched = mutableListOf<String>()
+		val activity = attachActivityForDownloads(fakeMatrixDownloader(fetched), emptyList())
+		val day = 24L * 60L * 60L * 1000L
+		val dates = listOf(400L * day, 800L * day, 1200L * day, 0L)
+		val senders = listOf("Alice", "Bob\u202e\n", "Me", "  ")
+		val files = dates.indices.map {
+			cachedAttachmentFile(activity, "mx272_$it", "document.pdf")
+		}
+		val messages = dates.indices.map {
+			matrixFileItem("\$doc$it", "document.pdf", 2048L).copy(
+				dateMillis = dates[it],
+				sender = senders[it],
+				isOutgoing = it == 2,
+				downloadState = ConnectorDownloadState.DOWNLOADED,
+				downloadedFile = files[it],
+			)
+		}
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = messages))
+		val uris = files.map { registerViewerForFile(activity, it, "application/octet-stream") }
+
+		activity.showDownloadedFiles()
+		ShadowLooper.idleMainLooper()
+		val adapter = activity.activeDownloadedFilesDialog!!.listView!!.adapter
+		val labels = (0 until adapter.count).map { adapter.getItem(it).toString() }
+
+		// Rows are newest-loaded first; unknown date and blank or own sender are omitted.
+		val base = labels[0]
+		assertTrue(base.startsWith("document.pdf"))
+		fun labelWith(vararg parts: String) = parts.fold(base) { label, part ->
+			activity.getString(R.string.connector_file_details, label, part)
+		}
+		assertEquals(
+			listOf(
+				base,
+				labelWith(formatDate(activity, dates[2])),
+				labelWith(formatDate(activity, dates[1]), "Bob"),
+				labelWith(formatDate(activity, dates[0]), "Alice"),
+			),
+			labels,
+		)
+		assertEquals(4, labels.toSet().size)
+
+		labels.indices.forEach { row ->
+			shadowOf(activity).clearNextStartedActivities()
+			activity.showDownloadedFiles()
+			ShadowLooper.idleMainLooper()
+			val list = activity.activeDownloadedFilesDialog!!.listView!!
+			list.performItemClick(list.getChildAt(row), row, list.adapter.getItemId(row))
+			ShadowLooper.idleMainLooper()
+			val chooser = shadowOf(activity).nextStartedActivity
+			val view = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+			assertEquals(uris[files.lastIndex - row], view.data)
+		}
 		assertTrue(fetched.isEmpty())
 
 		activity.clearOwnedDownloads()
