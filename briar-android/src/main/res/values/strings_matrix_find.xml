@@ -5,6 +5,7 @@
 	<string name="connector_conversation_find_whole_word">Match whole words</string>
 	<string name="connector_conversation_find_match_case">Match capitalization</string>
 	<string name="connector_conversation_find_links_only">Only messages with links</string>
+	<string name="connector_conversation_find_outgoing_only">Only my messages</string>
 	<string name="connector_conversation_find_from_date">From date</string>
 	<string name="connector_conversation_find_from_date_value">From %1$s</string>
 	<string name="connector_conversation_find_to_date">To date</string>

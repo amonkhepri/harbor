@@ -761,6 +761,60 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun findOutgoingOnlyExcludesNamesakeHitsAndResetsOnClose() {
+		val messages = listOf(
+			matrixMessage("\$theirs", 1_700_000_010, "Release notes").copy(sender = "Alice"),
+			matrixMessage("\$mine", 1_700_000_020, "Release notes", isOutgoing = true)
+				.copy(sender = "Alice"),
+		)
+		val matrixConnector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(messages)
+		}
+		val activity = attachActivityForDownloads(matrixConnector, emptyList())
+		val findBar = getField<View>(activity, "findBar")
+		val findQuery = getField<EditText>(activity, "findQuery")
+		val outgoingOnly = CheckBox(activity)
+		setField(activity, "findOutgoingOnly", outgoingOnly)
+		val onFindChanged = ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onFindQueryChanged")
+			.apply { isAccessible = true }
+		ConnectorConversationActivity.bindFindInputs(
+			findBar,
+			findQuery,
+			null,
+			findOutgoingOnly = outgoingOnly,
+		) { onFindChanged.invoke(activity) }
+		fun matchIds() = getField<ConnectorConversationSearchState>(activity, "searchState").matchIds
+
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		activity.retryRefresh()
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == messages.size
+		}
+		assertEquals(View.VISIBLE, outgoingOnly.visibility)
+
+		findBar.visibility = View.VISIBLE
+		findQuery.setText("Release")
+		assertEquals(2, matchIds().size)
+		outgoingOnly.isChecked = true
+		assertEquals(listOf("matrix:!room:example.org:\$mine"), matchIds())
+		findQuery.setText("")
+		assertEquals(listOf("matrix:!room:example.org:\$mine"), matchIds())
+
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("closeFind")
+			.apply { isAccessible = true }
+			.invoke(activity)
+		assertFalse(outgoingOnly.isChecked)
+		assertEquals(emptyList<String>(), matchIds())
+	}
+
+	@Test
 	fun findMatchCaseSeparatesLoadedMatrixBodiesAndRestoresDefault() {
 		val messages = listOf(
 			matrixMessage("\$upper", 1_700_000_010, "ABC"),

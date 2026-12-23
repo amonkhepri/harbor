@@ -72,11 +72,13 @@ internal data class ConnectorConversationSearchState(
 	val dateRange: ConnectorSearchDateRange = ConnectorSearchDateRange(),
 	val matchCase: Boolean = false,
 	val attachmentExtension: String = "",
+	val outgoingOnly: Boolean = false,
 ) {
 	val isActive: Boolean
 		get() = query.isNotEmpty() ||
 			sender.isNotEmpty() ||
 			linksOnly ||
+			outgoingOnly ||
 			dateRange.isActive ||
 			attachmentExtension.isNotEmpty()
 	val matchCount: Int get() = matchIds.size
@@ -92,11 +94,13 @@ internal data class ConnectorConversationSearchState(
 		timeZone: TimeZone = TimeZone.getDefault(),
 		matchCase: Boolean = false,
 		attachmentSuffix: String = "",
+		outgoingOnly: Boolean = false,
 	): ConnectorConversationSearchState {
 		val extension = normalizeExtension(attachmentSuffix)
 		if (query.isEmpty() &&
 			sender.isEmpty() &&
 			!linksOnly &&
+			!outgoingOnly &&
 			!dateRange.isActive &&
 			extension.isEmpty()
 		) {
@@ -112,6 +116,7 @@ internal data class ConnectorConversationSearchState(
 			timeZone,
 			matchCase,
 			extension,
+			outgoingOnly,
 		)
 		return ConnectorConversationSearchState(
 			query = query,
@@ -123,6 +128,7 @@ internal data class ConnectorConversationSearchState(
 			dateRange = dateRange,
 			matchCase = matchCase,
 			attachmentExtension = extension,
+			outgoingOnly = outgoingOnly,
 		)
 	}
 
@@ -139,6 +145,7 @@ internal data class ConnectorConversationSearchState(
 		timeZone,
 		matchCase,
 		attachmentExtension,
+		outgoingOnly,
 	)
 
 	fun withMessages(
@@ -156,6 +163,7 @@ internal data class ConnectorConversationSearchState(
 			timeZone,
 			matchCase,
 			attachmentExtension,
+			outgoingOnly,
 		)
 		val selected = selectedId?.takeIf { it in matches } ?: matches.firstOrNull()
 		return copy(matchIds = matches, selectedId = selected)
@@ -188,6 +196,7 @@ internal data class ConnectorConversationSearchState(
 			timeZone: TimeZone = TimeZone.getDefault(),
 			matchCase: Boolean = false,
 			attachmentSuffix: String = "",
+			outgoingOnly: Boolean = false,
 		): List<String> = messages
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.PENDING }
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.FAILED }
@@ -198,6 +207,7 @@ internal data class ConnectorConversationSearchState(
 							it.sender?.contains(sender, ignoreCase = true) == true
 						)
 			}
+			.filter { !outgoingOnly || it.isOutgoing }
 			.filter { !linksOnly || it.hasClickableWebLink() }
 			.filter { dateRange.contains(it.dateMillis, timeZone) }
 			.filter { it.hasAttachmentExtension(normalizeExtension(attachmentSuffix)) }

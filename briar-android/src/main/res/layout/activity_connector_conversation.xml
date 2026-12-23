@@ -56,6 +56,12 @@
 			android:layout_height="wrap_content"
 			android:text="@string/connector_conversation_find_links_only"
 			android:visibility="gone" />
+		<CheckBox
+			android:id="@+id/connectorConversationFindOutgoingOnly"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:text="@string/connector_conversation_find_outgoing_only"
+			android:visibility="gone" />
 		<LinearLayout
 			android:id="@+id/connectorConversationFindDateRange"
 			android:layout_width="match_parent"
