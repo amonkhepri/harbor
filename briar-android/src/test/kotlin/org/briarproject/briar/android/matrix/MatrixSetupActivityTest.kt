@@ -657,6 +657,60 @@ class MatrixSetupActivityTest {
 		assertTrue(session.submittedUsernames.isEmpty())
 	}
 
+	@Test fun keyboardGoAndDoneConfirmIdentifierOnceAndNotWhileBusy() {
+		for (action in listOf(EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_DONE)) {
+			for (identifier in listOf(
+				"#general:example.org",
+				"!room123:example.org",
+				"@alice:example.org",
+			)) {
+				val session = FakeJoinSession()
+				val queued = mutableListOf<Runnable>()
+				val (activity, _) = attachReadySetupActivity(session, Executor { queued.add(it) })
+				queued.removeAt(0).run()
+				shadowOf(Looper.getMainLooper()).idle()
+				val input = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+				assertEquals(EditorInfo.IME_ACTION_GO, input.imeOptions)
+				input.setText(identifier)
+				val direct = identifier.startsWith("@")
+				val shownDialog = {
+					if (direct) shownDirectChatDialog(activity) else shownJoinDialog(activity)
+				}
+
+				input.onEditorAction(action)
+				val dialog = requireNotNull(shownDialog())
+				input.onEditorAction(action)
+				assertTrue(dialog === shownDialog())
+				assertTrue(queued.isEmpty())
+
+				dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+				shadowOf(Looper.getMainLooper()).idle()
+				assertFalse(activity.findViewById<Button>(R.id.matrixJoinRoom).isEnabled)
+				input.onEditorAction(action)
+				shadowOf(Looper.getMainLooper()).idle()
+				assertNull(shownDialog())
+				assertEquals(1, queued.size)
+				queued.removeAt(0).run()
+				assertEquals(
+					listOf(identifier),
+					if (direct) session.executedDirectChats else session.executedJoins,
+				)
+			}
+		}
+	}
+
+	@Test fun keyboardGoDoesNothingWhileJoinRoomIsHidden() {
+		val session = FakeJoinSession()
+		session.current = Snapshot(MatrixAuthState.HOMESERVER_ENTRY, RecoverableErrorDetail.NONE)
+		val (activity, _) = attachReadySetupActivity(session)
+		val input = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+		input.setText("#general:example.org")
+		input.onEditorAction(EditorInfo.IME_ACTION_GO)
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(shownJoinDialog(activity))
+		assertNull(input.error)
+	}
+
 	@Test fun thrownRetryDoesNotRepeatStaleDiscoveryError() {
 		val session = FakeJoinSession()
 		session.current = Snapshot(

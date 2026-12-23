@@ -156,16 +156,17 @@ class MatrixSetupActivity : BriarActivity() {
 				else -> Unit
 			}
 		}
-		val submitFromKeyboard = OnEditorActionListener { _, actionId, _ ->
+		fun clickFromKeyboard(button: Button) = OnEditorActionListener { _, actionId, _ ->
 			val isSubmit = actionId == EditorInfo.IME_ACTION_GO ||
 				actionId == EditorInfo.IME_ACTION_DONE
-			if (isSubmit && submit.visibility == View.VISIBLE && submit.isEnabled) {
-				submit.performClick()
+			if (isSubmit && button.visibility == View.VISIBLE && button.isEnabled) {
+				button.performClick()
 			}
 			isSubmit
 		}
-		homeserver.setOnEditorActionListener(submitFromKeyboard)
-		password.setOnEditorActionListener(submitFromKeyboard)
+		homeserver.setOnEditorActionListener(clickFromKeyboard(submit))
+		password.setOnEditorActionListener(clickFromKeyboard(submit))
+		roomIdentifier.setOnEditorActionListener(clickFromKeyboard(joinRoom))
 		signOut.setOnClickListener {
 			if (model.state.value?.busy == true) return@setOnClickListener
 			MatrixSignOutDialogFragment().show(supportFragmentManager, MatrixSignOutDialogFragment.TAG)
