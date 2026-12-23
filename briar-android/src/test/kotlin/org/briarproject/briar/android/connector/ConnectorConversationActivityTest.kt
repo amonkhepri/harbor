@@ -50,6 +50,13 @@ import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorTextSender
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ReadOnlyConnector
+import android.os.Bundle
+import org.briarproject.bramble.BrambleAppComponent
+import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
+import org.briarproject.briar.android.AndroidComponent
+import org.briarproject.briar.android.BriarApplication
+import org.mockito.Mockito.RETURNS_DEEP_STUBS
+import org.robolectric.fakes.RoboMenuItem
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -672,6 +679,72 @@ class ConnectorConversationActivityTest {
 		setField(activity, "connector", connectorFor(ConnectorSources.TELEGRAM))
 		assertFalse(activity.copyRoomMemberId("@alice:example.org"))
 		assertEquals("sentinel", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+	}
+
+	class LifecycleApplication :
+		Application(),
+		BriarApplication {
+		val component = mock(AndroidComponent::class.java, RETURNS_DEEP_STUBS)
+		override fun getApplicationComponent() = component
+		override fun getBrambleAppComponent() = mock(BrambleAppComponent::class.java)
+		override fun getDefaultSharedPreferences() = getSharedPreferences("test", 0)
+		override fun isRunningInBackground() = false
+		override fun isInstrumentationTest() = true
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun backClosesFindBarBeforeLeavingConversation() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val connector = SyntheticMatrixReplyConnector({ emptyList() })
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+		fun open(state: Bundle? = null) =
+			Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent).also {
+				it.get().setTheme(R.style.BriarTheme)
+				it.create(state).start().resume().visible()
+			}
+		val controller = open()
+		val activity = controller.get()
+		val bar = activity.findViewById<View>(R.id.connectorConversationFindBar)
+		val query = activity.findViewById<EditText>(R.id.connectorConversationFindQuery)
+		val linksOnly = activity.findViewById<CheckBox>(R.id.connectorConversationFindLinksOnly)
+		fun openFind(target: ConnectorConversationActivity) = target.onOptionsItemSelected(
+			RoboMenuItem(R.id.action_find_connector_conversation),
+		)
+
+		openFind(activity)
+		query.setText("release")
+		linksOnly.isChecked = true
+		activity.onBackPressedDispatcher.onBackPressed()
+		assertEquals(View.GONE, bar.visibility)
+		assertEquals("", query.text.toString())
+		assertFalse(linksOnly.isChecked)
+		assertFalse(activity.isFinishing)
+
+		openFind(activity)
+		controller.newIntent(
+			Intent(intent).putExtra(ConnectorConversationActivity.THREAD_ID, "!other:example.org"),
+		)
+		assertEquals(View.GONE, bar.visibility)
+		activity.onBackPressedDispatcher.onBackPressed()
+		assertTrue(activity.isFinishing)
+
+		val searching = open()
+		openFind(searching.get())
+		val saved = Bundle()
+		searching.saveInstanceState(saved)
+		val restored = open(saved).get()
+		restored.onBackPressedDispatcher.onBackPressed()
+		assertFalse(restored.isFinishing)
+		openFind(restored)
+		restored.onOptionsItemSelected(RoboMenuItem(android.R.id.home))
+		assertTrue(restored.isFinishing)
 	}
 
 	@Test

@@ -34,6 +34,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.addCallback
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -713,6 +714,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var sendInFlight = false
 	private lateinit var imageUpload: ConnectorImageUploadState
 	private lateinit var findBar: View
+	private val findBackCallback = object : OnBackPressedCallback(false) {
+		override fun handleOnBackPressed() = closeFind()
+	}
 	private lateinit var findQuery: EditText
 	private var findSender: EditText? = null
 	private var findAttachmentSuffix: EditText? = null
@@ -796,6 +800,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
+		onBackPressedDispatcher.addCallback(this, findBackCallback)
 		sweepOrphanedDownloads(cacheDir)
 		setContentView(R.layout.activity_connector_conversation)
 
@@ -904,6 +909,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		// but hidden.
 		if (state?.getBoolean(STATE_FIND_VISIBLE) == true) {
 			findBar.visibility = View.VISIBLE
+			findBackCallback.isEnabled = true
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) {
 				findDateRange = ConnectorSearchDateRange.fromStateArray(
 					state.getIntArray(STATE_FIND_DATE_RANGE),
@@ -1446,6 +1452,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			return true
 		}
 		if (itemId == android.R.id.home) {
+			// Up still leaves the conversation even while the find bar is open.
+			findBackCallback.isEnabled = false
 			onBackPressed()
 			return true
 		} else if (isManualRefreshAction(itemId)) {
@@ -2813,6 +2821,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun closeFind() {
 		// Hide first so none of the input resets search with a partially cleared filter.
 		findBar.visibility = View.GONE
+		findBackCallback.isEnabled = false
 		findDatePickerDialog?.dismiss()
 		findDatePickerDialog = null
 		findDateRange = ConnectorSearchDateRange()
@@ -2833,6 +2842,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			closeFind()
 		} else {
 			findBar.visibility = View.VISIBLE
+			findBackCallback.isEnabled = true
 			updateFindUi()
 			findQuery.requestFocus()
 		}
