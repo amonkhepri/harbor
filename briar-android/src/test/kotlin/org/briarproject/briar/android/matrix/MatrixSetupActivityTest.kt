@@ -281,6 +281,9 @@ class MatrixSetupActivityTest {
 		override fun submitCredentials(username: String, password: String) {
 			submittedUsernames.add(username)
 		}
+		override fun changeHomeserver() {
+			current = Snapshot(MatrixAuthState.HOMESERVER_ENTRY, RecoverableErrorDetail.NONE)
+		}
 		override fun logout() {
 			current = Snapshot(MatrixAuthState.HOMESERVER_ENTRY, RecoverableErrorDetail.NONE)
 		}
@@ -389,6 +392,40 @@ class MatrixSetupActivityTest {
 				if (credentials) session.submittedUsernames else session.submittedHomeservers,
 			)
 		}
+	}
+
+	@Test fun changeHomeserverClearsCredentialsAndReturnsToHomeserverEntry() {
+		val session = FakeJoinSession()
+		session.current = Snapshot(
+			MatrixAuthState.CREDENTIAL_ENTRY,
+			RecoverableErrorDetail.NONE,
+			"https://matrix.example.org",
+		)
+		val (activity, _) = attachReadySetupActivity(session)
+		val change = activity.findViewById<Button>(R.id.matrixChangeHomeserver)
+		val username = activity.findViewById<EditText>(R.id.matrixUsername)
+		val password = activity.findViewById<EditText>(R.id.matrixPassword)
+		val signInHomeserver = activity.findViewById<TextView>(R.id.matrixSignInHomeserver)
+		assertEquals(View.VISIBLE, change.visibility)
+		assertEquals(View.VISIBLE, signInHomeserver.visibility)
+		username.setText("alice")
+		password.setText("secret")
+
+		change.performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+
+		assertEquals(View.GONE, change.visibility)
+		assertEquals("", username.text.toString())
+		assertEquals("", password.text.toString())
+		assertEquals(View.GONE, signInHomeserver.visibility)
+		assertEquals("", signInHomeserver.text.toString())
+		val homeserver = activity.findViewById<EditText>(R.id.matrixHomeserver)
+		assertEquals(View.VISIBLE, homeserver.visibility)
+		homeserver.setText("second.example.org")
+		activity.findViewById<Button>(R.id.matrixSubmit).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(listOf("second.example.org"), session.submittedHomeservers)
+		assertTrue(session.submittedUsernames.isEmpty())
 	}
 
 	@Test fun thrownRetryDoesNotRepeatStaleDiscoveryError() {

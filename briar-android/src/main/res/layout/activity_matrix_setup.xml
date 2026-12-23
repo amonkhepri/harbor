@@ -62,6 +62,12 @@
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
 			android:text="@string/matrix_continue" />
+		<Button
+			android:id="@+id/matrixChangeHomeserver"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_change_homeserver"
+			android:visibility="gone" />
 		<EditText
 			android:id="@+id/matrixRoomIdentifier"
 			android:layout_width="match_parent"

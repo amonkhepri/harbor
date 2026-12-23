@@ -40,6 +40,9 @@ interface MatrixAuthSession {
 	fun submitHomeserver(homeserverUrl: String)
 	fun submitCredentials(username: String, password: String)
 
+	/** Returns from the credential step to homeserver entry without touching persisted stores. */
+	fun changeHomeserver() {}
+
 	/** Captures the current session before queued join work; failures never expose SDK text. */
 	fun prepareJoinRoom(identifier: String): (() -> Boolean)? = null
 

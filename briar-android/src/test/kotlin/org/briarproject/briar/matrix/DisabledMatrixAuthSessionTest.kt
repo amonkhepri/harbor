@@ -15,6 +15,7 @@ class DisabledMatrixAuthSessionTest {
 		session.start()
 		session.submitHomeserver("")
 		session.submitCredentials("", "")
+		session.changeHomeserver()
 		session.logout()
 		session.close()
 		assertClosed(session)

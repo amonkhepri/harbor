@@ -82,6 +82,11 @@ internal class MatrixSetupViewModel(
 		runAction { session.submitCredentials(username.trim(), password) }
 	}
 
+	fun changeHomeserver() {
+		if (currentStep() != MatrixSetupStep.CREDENTIALS) return
+		runAction { session.changeHomeserver() }
+	}
+
 	fun joinRoom(identifier: String) {
 		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
 		val trimmed = identifier.trim()

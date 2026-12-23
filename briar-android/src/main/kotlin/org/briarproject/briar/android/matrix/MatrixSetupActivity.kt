@@ -47,6 +47,7 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var username: EditText
 	private lateinit var password: EditText
 	private lateinit var submit: Button
+	private lateinit var changeHomeserver: Button
 	private lateinit var status: TextView
 	private lateinit var account: TextView
 	private lateinit var copyId: Button
@@ -96,6 +97,13 @@ class MatrixSetupActivity : BriarActivity() {
 		username = findViewById(R.id.matrixUsername)
 		password = findViewById(R.id.matrixPassword)
 		submit = findViewById(R.id.matrixSubmit)
+		changeHomeserver = findViewById(R.id.matrixChangeHomeserver)
+		changeHomeserver.setOnClickListener {
+			if (model.state.value?.busy == true) return@setOnClickListener
+			username.text.clear()
+			password.text.clear()
+			model.changeHomeserver()
+		}
 		status = findViewById(R.id.matrixStatus)
 		account = findViewById(R.id.matrixAccount)
 		copyId = findViewById(R.id.matrixCopyId)
@@ -214,6 +222,8 @@ class MatrixSetupActivity : BriarActivity() {
 		val canSubmit = step == MatrixSetupStep.HOMESERVER || credentialsVisible
 		submit.visibility = if (canSubmit) View.VISIBLE else View.GONE
 		submit.isEnabled = !state.busy
+		changeHomeserver.visibility = if (credentialsVisible) View.VISIBLE else View.GONE
+		changeHomeserver.isEnabled = !state.busy
 		homeserver.isEnabled = !state.busy
 		username.isEnabled = !state.busy
 		password.isEnabled = !state.busy

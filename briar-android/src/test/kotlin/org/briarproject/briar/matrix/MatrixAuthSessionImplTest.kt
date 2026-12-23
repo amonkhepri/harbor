@@ -363,6 +363,68 @@ class MatrixAuthSessionImplTest {
 	}
 
 	@Test
+	fun `change homeserver leaves credential steps and accepts a second homeserver`() {
+		val discovery = FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org"))
+		val loginClient = FakeLoginClient(INVALID_CREDENTIALS)
+		val session = MatrixAuthSessionImpl(discovery, loginClient)
+		session.start()
+		session.submitHomeserver("matrix.example.org")
+
+		for (failLogin in listOf(false, true)) {
+			if (failLogin) session.submitCredentials("user", "pass")
+			session.changeHomeserver()
+
+			val snapshot = session.getSnapshot()
+			assertEquals(MatrixAuthState.HOMESERVER_ENTRY, snapshot.authState)
+			assertEquals(NONE, snapshot.errorDetail)
+			assertNull(snapshot.homeserverUrl)
+			session.submitHomeserver("other.example.org")
+			assertEquals(MatrixAuthState.CREDENTIAL_ENTRY, session.getSnapshot().authState)
+		}
+		assertEquals(3, discovery.discoveryCount)
+		assertEquals(0, loginClient.closeCount)
+	}
+
+	@Test
+	fun `change homeserver after expiry keeps the persisted store`() {
+		val storeConfiguration = fakeStoreConfiguration()
+		val provider = FakeStoreConfigurationProvider(storeConfiguration)
+		val loginClient = FakeLoginClient(NONE)
+		val session = MatrixAuthSessionImpl(
+			FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org")),
+			loginClient,
+			provider,
+		)
+		session.start()
+		session.submitHomeserver("matrix.example.org")
+		session.submitCredentials("user", "pass")
+		loginClient.triggerSessionExpired()
+
+		session.changeHomeserver()
+
+		assertEquals(MatrixAuthState.HOMESERVER_ENTRY, session.getSnapshot().authState)
+		assertEquals(storeConfiguration, provider.getStoreConfiguration())
+		assertEquals(0, loginClient.closeCount)
+	}
+
+	@Test
+	fun `change homeserver is ignored when ready or closed`() {
+		val session = MatrixAuthSessionImpl(
+			FakeDiscoveryClient(DiscoveryResult.Resolved("https://matrix.example.org")),
+			FakeLoginClient(NONE),
+		)
+		session.start()
+		session.submitHomeserver("matrix.example.org")
+		session.submitCredentials("user", "pass")
+		session.changeHomeserver()
+		assertEquals(MatrixAuthState.READY, session.getSnapshot().authState)
+
+		session.close()
+		session.changeHomeserver()
+		assertEquals(MatrixAuthState.CLOSED, session.getSnapshot().authState)
+	}
+
+	@Test
 	fun `credentials submitted while ready are ignored`() {
 		val loginClient = FakeLoginClient(NONE)
 		val session = MatrixAuthSessionImpl(
