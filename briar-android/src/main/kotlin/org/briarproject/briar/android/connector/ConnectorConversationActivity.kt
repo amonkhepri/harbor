@@ -701,6 +701,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var sourceName: String
 	private var threadId = ""
 	private var roomDetailsDialog: AlertDialog? = null
+	private var roomDetailsCopy: RoomDetailsCopy? = null
 	internal var activeDownloadNoticeDialog: AlertDialog? = null
 	private var roomAlias: String? = null
 	private lateinit var composeBar: View
@@ -1101,7 +1102,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			threadId = newThreadId
 			roomAlias = null
 			supportActionBar?.subtitle = null
-			bindRoomDetails(null, null)
+			bindRoomDetails(null, null, roomId = "")
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
 			restoreDraft(null)
 			configureDecryptionRetry()
@@ -2400,16 +2401,40 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	internal fun bindRoomDetails(topic: String?, canonicalAlias: String?) {
+	private class RoomDetailsCopy(val text: String, val toastRes: Int)
+
+	internal fun copyRoomIdentifier(sdkInt: Int = Build.VERSION.SDK_INT) {
+		if (isFinishing || isDestroyed) return
+		val copy = roomDetailsCopy ?: return
+		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+		val label = getString(R.string.connector_room_details)
+		clipboard.setPrimaryClip(ClipData.newPlainText(label, copy.text))
+		if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+			Toast.makeText(this, copy.toastRes, Toast.LENGTH_SHORT).show()
+		}
+	}
+
+	internal fun bindRoomDetails(topic: String?, canonicalAlias: String?, roomId: String = threadId) {
 		val header = findViewById<View>(androidx.appcompat.R.id.action_bar) ?: return
 		val alias = normalizeHeaderText(canonicalAlias)
 		val description = topic?.replace("\r\n", "\n")?.replace('\r', '\n')
 			?.replace(Regex("[\\p{Cc}\\p{Cf}\\p{Cs}&&[^\\n\\t]]"), "")
 			?.trim()?.takeIf { it.isNotEmpty() }
-		val message = listOfNotNull(
+		val matrixRoomId = roomId.takeIf {
+			connector?.source?.id == ConnectorSources.MATRIX_ID && hasValidThreadId(it)
+		}
+		val identifiers = listOfNotNull(
 			alias?.let { getString(R.string.connector_room_alias, it) },
-			description,
-		).joinToString("\n\n")
+			matrixRoomId?.let { getString(R.string.connector_room_id, it) },
+		).joinToString("\n").takeIf { it.isNotEmpty() }
+		val message = listOfNotNull(identifiers, description).joinToString("\n\n")
+		roomDetailsCopy = matrixRoomId?.let { id ->
+			if (alias != null) {
+				RoomDetailsCopy(alias, R.string.connector_room_alias_copied)
+			} else {
+				RoomDetailsCopy(id, R.string.connector_room_id_copied)
+			}
+		}
 		if (message.isEmpty()) {
 			roomDetailsDialog?.dismiss()
 			roomDetailsDialog = null
@@ -2425,6 +2450,11 @@ class ConnectorConversationActivity : BriarActivity() {
 				.setTitle(R.string.connector_room_details)
 				.setMessage(message)
 				.setPositiveButton(android.R.string.ok, null)
+				.apply {
+					if (roomDetailsCopy != null) {
+						setNeutralButton(R.string.connector_room_copy) { _, _ -> copyRoomIdentifier() }
+					}
+				}
 				.show()
 			roomDetailsDialog = dialog
 			dialog.setOnDismissListener {

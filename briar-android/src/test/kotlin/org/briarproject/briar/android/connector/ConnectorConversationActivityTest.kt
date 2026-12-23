@@ -9,6 +9,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
+import android.os.Looper
 import android.text.Spanned
 import android.text.style.BackgroundColorSpan
 import android.view.View
@@ -1200,6 +1201,62 @@ class ConnectorConversationActivityTest {
 			dialog.findViewById<TextView>(android.R.id.message)!!.text,
 		)
 		dialog.dismiss()
+	}
+
+	@Test
+	@Config(sdk = [28])
+	fun matrixRoomDetailsShowAndCopyAliasOrRoomIdAcrossRoomSwitch() {
+		val activity = attachActivityForDialogs()
+		activity.supportActionBar
+		val header = activity.findViewById<View>(androidx.appcompat.R.id.action_bar)
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		fun clipText() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+		fun open(): AlertDialog {
+			assertTrue(header.performClick())
+			return getField(activity, "roomDetailsDialog")
+		}
+		fun message(dialog: AlertDialog) =
+			dialog.findViewById<TextView>(android.R.id.message)!!.text.toString()
+		fun copy(dialog: AlertDialog) {
+			dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+			shadowOf(Looper.getMainLooper()).idle()
+		}
+		val connector = mock(ReadOnlyConnector::class.java)
+		`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		setField(activity, "connector", connector)
+		setField(activity, "threadId", "!first:example.org")
+
+		activity.bindRoomDetails("Topic", "#first:example.org")
+		val first = open()
+		assertEquals(
+			"Canonical alias: #first:example.org\nRoom ID: !first:example.org\n\nTopic",
+			message(first),
+		)
+		ShadowToast.reset()
+		copy(first)
+		assertEquals("#first:example.org", clipText())
+		assertEquals("Room alias copied", ShadowToast.getTextOfLatestToast())
+
+		val stale = open()
+		activity.bindRoomDetails(null, null, roomId = "")
+		assertFalse(stale.isShowing)
+		assertFalse(header.performClick())
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "sentinel"))
+		activity.copyRoomIdentifier()
+		assertEquals("sentinel", clipText())
+
+		setField(activity, "threadId", "!second:example.org")
+		activity.bindRoomDetails(null, null)
+		val second = open()
+		assertEquals("Room ID: !second:example.org", message(second))
+		ShadowToast.reset()
+		copy(second)
+		assertEquals("!second:example.org", clipText())
+		assertEquals("Room ID copied", ShadowToast.getTextOfLatestToast())
+
+		ShadowToast.reset()
+		activity.copyRoomIdentifier(sdkInt = 33)
+		assertNull(ShadowToast.getLatestToast())
 	}
 
 	@Test
