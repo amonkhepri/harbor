@@ -796,6 +796,108 @@ class ConnectorConversationActivityTest {
 
 	@Test
 	@Config(application = LifecycleApplication::class)
+	fun findsLoadedMessagesFromSelectedRoomMember() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val messages = listOf(
+			matrixMessage("\$a1", 1_700_000_010).copy(sender = "Alex"),
+			matrixMessage("\$a2", 1_700_000_020).copy(sender = "Alex"),
+			matrixMessage("\$b", 1_700_000_030).copy(sender = "B\u200Cea\u00A0 \u200FLee"),
+			matrixMessage("\$n", 1_700_000_040).copy(sender = "@noname:example.org"),
+		)
+		var sessionCurrent = true
+		val page = MemberPage(
+			listOf(
+				Member("@a:one.example", "Alex", JOINED),
+				Member("@a:two.example", "Alex", JOINED),
+				Member("@bea:example.org", "Bea Lee", JOINED),
+				Member("@noname:example.org", null, JOINED),
+				Member("@quiet:example.org", "Quiet", JOINED),
+			),
+		)
+		val connector = object : ReadOnlyConnector, ConnectorRoomMembers {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(messages)
+
+			override fun prepareRoomMembers(threadId: String) =
+				object : ConnectorRoomMembers.PreparedMembers {
+					override fun isCurrent() = sessionCurrent
+					override fun loadMembers(limit: Int) = page
+				}
+		}
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+		val controller = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+		val activity = controller.get()
+		activity.setTheme(R.style.BriarTheme)
+		controller.create().start().resume().visible()
+		awaitAdapterRows(getField(activity, "adapter")) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == messages.size
+		}
+		val bar = activity.findViewById<View>(R.id.connectorConversationFindBar)
+		val query = activity.findViewById<EditText>(R.id.connectorConversationFindQuery)
+		val sender = activity.findViewById<EditText>(R.id.connectorConversationFindSender)
+		val linksOnly = activity.findViewById<CheckBox>(R.id.connectorConversationFindLinksOnly)
+		val count = activity.findViewById<TextView>(R.id.connectorConversationFindCount)
+		fun select(userId: String): Pair<AlertDialog, Button> {
+			activity.showRoomMembers()
+			shadowOf(activity.mainLooper).idle()
+			val dialog = activity.activeMembersDialog!!
+			val content = ConnectorConversationActivity.MemberListView.findIn(dialog)!!
+			assertFalse(content.findMessages.isEnabled)
+			content.memberRows.findViewWithTag<View>(userId).performClick()
+			return dialog to content.findMessages
+		}
+		fun find(userId: String) {
+			val (dialog, button) = select(userId)
+			button.performClick()
+			shadowOf(activity.mainLooper).idle()
+			assertFalse(dialog.isShowing)
+			assertEquals(View.VISIBLE, bar.visibility)
+		}
+		fun matches(total: Int) = activity.getString(R.string.connector_conversation_find_count, 1, total)
+
+		find("@a:two.example")
+		assertEquals("Alex", sender.text.toString())
+		assertEquals(matches(2), count.text.toString())
+
+		query.setText("absent")
+		linksOnly.isChecked = true
+		find("@noname:example.org")
+		assertEquals("@noname:example.org", sender.text.toString())
+		assertEquals("", query.text.toString())
+		assertFalse(linksOnly.isChecked)
+		assertEquals(matches(1), count.text.toString())
+
+		find("@quiet:example.org")
+		assertEquals("Quiet", sender.text.toString())
+		assertEquals(
+			activity.getString(R.string.connector_conversation_find_no_matches),
+			count.text.toString(),
+		)
+
+		// The roster name is sanitized, while the timeline row keeps the raw profile name.
+		find("@bea:example.org")
+		assertEquals("Bea Lee", sender.text.toString())
+		assertEquals(matches(1), count.text.toString())
+
+		val (dialog, button) = select("@a:one.example")
+		sessionCurrent = false
+		button.performClick()
+		assertFalse(dialog.isShowing)
+		assertEquals("Bea Lee", sender.text.toString())
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
 	fun backClosesFindBarBeforeLeavingConversation() {
 		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
 		val connector = SyntheticMatrixReplyConnector({ emptyList() })

@@ -224,11 +224,7 @@ internal data class ConnectorConversationSearchState(
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.PENDING }
 			.filter { it.localEchoStatus != ConnectorLocalEchoStatus.FAILED }
 			.filter {
-				sender.isEmpty() ||
-					(
-						!it.isOutgoing &&
-							it.sender?.contains(sender, ignoreCase = true) == true
-						)
+				sender.isEmpty() || (!it.isOutgoing && senderMatches(it.sender, sender))
 			}
 			.filter { !outgoingOnly || it.isOutgoing }
 			.filter { !linksOnly || it.hasClickableWebLink() }
@@ -239,6 +235,32 @@ internal data class ConnectorConversationSearchState(
 				query.isEmpty() || body.matchRange(query, wholeWord, matchCase, acrossLines) != null
 			}
 			.map { it.stableId }
+
+		private fun senderMatches(name: String?, sender: String): Boolean {
+			if (name == null) return false
+			if (name.contains(sender, ignoreCase = true)) return true
+			val wanted = normalizeSenderName(sender)
+			return wanted.isNotEmpty() &&
+				normalizeSenderName(name).contains(wanted, ignoreCase = true)
+		}
+
+		// The same cleanup the Matrix member roster applies to display names; timeline names are raw.
+		private fun normalizeSenderName(raw: String): String {
+			val result = StringBuilder(raw.length)
+			var index = 0
+			while (index < raw.length) {
+				val point = raw.codePointAt(index)
+				index += Character.charCount(point)
+				when {
+					Character.isWhitespace(point) || Character.isSpaceChar(point) ->
+						if (result.isNotEmpty() && result.last() != ' ') result.append(' ')
+					Character.getType(point).toByte() !in
+						listOf(Character.CONTROL, Character.FORMAT, Character.SURROGATE) ->
+						result.appendCodePoint(point)
+				}
+			}
+			return result.toString().trim()
+		}
 
 		// "pdf" and ".pdf" both select the extension; a bare dot selects nothing.
 		private fun normalizeExtension(suffix: String): String = suffix.trim().trimStart('.')

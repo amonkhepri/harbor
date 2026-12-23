@@ -7,4 +7,5 @@
 	<string name="connector_room_members_retry">Retry</string>
 	<string name="connector_room_member_invited">%1$s (Invited)</string>
 	<string name="connector_room_members_truncated">Showing first %d members</string>
+	<string name="connector_room_member_find_messages">Find loaded messages</string>
 </resources>
