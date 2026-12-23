@@ -345,7 +345,7 @@ class ConnectorLocalEchoTest {
 		setField(activity, "imageSender", connector)
 		setField(activity, "imageUpload", ConnectorImageUploadState())
 
-		invokeUriMethod(activity, "onImageChosen", Uri.parse("content://picker/image/1"))
+		invokeUriMethod(activity, "sendImage", Uri.parse("content://picker/image/1"))
 
 		val pending = messageState(activity).messages.last()
 		assertEquals(ConnectorMessageType.PHOTO, pending.type)
@@ -382,7 +382,7 @@ class ConnectorLocalEchoTest {
 		val executor = activity.ioExecutor
 		activity.ioExecutor = Executor { throw RejectedExecutionException() }
 
-		invokeUriMethod(activity, "onImageChosen", uri)
+		invokeUriMethod(activity, "sendImage", uri)
 
 		assertEquals(0, connector.imageSendCount)
 		assertEquals(ConnectorImageUploadState.Status.FAILED, upload.status.value)
@@ -411,7 +411,7 @@ class ConnectorLocalEchoTest {
 		assertEquals(FAILED, echoStatus(activity))
 
 		activity.ioExecutor = executor
-		invokeUriMethod(activity, "onImageChosen", Uri.parse(upload.pendingImage!!))
+		invokeUriMethod(activity, "sendImage", Uri.parse(upload.pendingImage!!))
 		work.removeAt(0).run()
 
 		assertEquals(1, connector.imageSendCount)
@@ -428,7 +428,7 @@ class ConnectorLocalEchoTest {
 		setField(activity, "imageUpload", imageUpload)
 		val uri = Uri.parse("content://picker/image/2")
 
-		invokeUriMethod(activity, "onImageChosen", uri)
+		invokeUriMethod(activity, "sendImage", uri)
 		imageUpload.complete(false)
 		invokeCompleteEcho(activity, "completeImageEcho", false)
 
@@ -448,7 +448,7 @@ class ConnectorLocalEchoTest {
 		fileUpload.pick(connector.prepareFileSend("room")!!)
 		setField(activity, "fileUpload", fileUpload)
 
-		invokeUriMethod(activity, "onFileChosen", Uri.parse("content://provider/document/1"))
+		invokeUriMethod(activity, "sendChosenFile", Uri.parse("content://provider/document/1"))
 
 		val pending = messageState(activity).messages.last()
 		assertEquals(ConnectorMessageType.FILE, pending.type)
@@ -479,7 +479,7 @@ class ConnectorLocalEchoTest {
 		fileUpload.pick(connector.prepareFileSend("room")!!)
 		setField(activity, "fileUpload", fileUpload)
 
-		invokeUriMethod(activity, "onFileChosen", Uri.parse("content://provider/document/2"))
+		invokeUriMethod(activity, "sendChosenFile", Uri.parse("content://provider/document/2"))
 		invokeCompleteEcho(activity, "completeFileEcho", false)
 
 		val failed = messageState(activity).messages.last()

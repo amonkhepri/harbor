@@ -1118,6 +1118,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		intent = newIntent
 		if (switching) {
 			fileUpload.discard()
+			discardUnconfirmedAttachment()
 			setReplyTarget(null)
 			stopRoomObserver()
 			stopTypingObserver()
@@ -3320,6 +3321,43 @@ class ConnectorConversationActivity : BriarActivity() {
 		hasValidThreadId(threadId)
 
 	private fun onFileChosen(uri: Uri?) {
+		// Without a pending pick there is nothing to confirm, so the send path reports failure.
+		if (uri != null && fileUpload.status.value == ConnectorFileUploadState.Status.PICKING) {
+			confirmAttachment(uri, isImage = false)
+		} else {
+			sendChosenFile(uri)
+		}
+	}
+
+	private fun confirmAttachment(uri: Uri, isImage: Boolean) {
+		ConnectorAttachmentConfirmDialogFragment.newInstance(
+			threadId,
+			supportActionBar?.title?.toString().orEmpty(),
+			uri,
+			isImage,
+		).show(supportFragmentManager, ConnectorAttachmentConfirmDialogFragment.TAG)
+	}
+
+	internal fun onAttachmentConfirmed(confirmedThreadId: String, uri: Uri, isImage: Boolean) {
+		if (confirmedThreadId != threadId) return
+		if (isImage) sendImage(uri) else sendChosenFile(uri)
+	}
+
+	internal fun onAttachmentCancelled(isImage: Boolean) {
+		if (!isImage && fileUpload.status.value == ConnectorFileUploadState.Status.PICKING) {
+			fileUpload.choose(false)
+		}
+	}
+
+	/** A selection made for the room being left is never sent. */
+	private fun discardUnconfirmedAttachment() {
+		val tag = ConnectorAttachmentConfirmDialogFragment.TAG
+		(supportFragmentManager.findFragmentByTag(tag) as? DialogFragment)
+			?.dismissAllowingStateLoss()
+		onAttachmentCancelled(isImage = false)
+	}
+
+	private fun sendChosenFile(uri: Uri?) {
 		val prepared = fileUpload.choose(uri != null) ?: return
 		if (!canSendFile() || uri?.scheme != "content") {
 			fileUpload.complete(false)
@@ -3357,6 +3395,11 @@ class ConnectorConversationActivity : BriarActivity() {
 	)
 
 	private fun onImageChosen(uri: Uri?) {
+		if (uri == null || sendInFlight) return
+		confirmAttachment(uri, isImage = true)
+	}
+
+	private fun sendImage(uri: Uri?) {
 		if (uri == null || sendInFlight) return
 		if (!imageUpload.begin(uri.toString())) return
 		if (!canSendImage()) {
@@ -3512,7 +3555,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				snackbar.setAction(R.string.connector_reconnect) { launchReconnect() }
 			} else if (!clearComposeText) {
 				snackbar.setAction(R.string.connector_image_retry) {
-					onImageChosen(imageUpload.pendingImage?.let(Uri::parse))
+					sendImage(imageUpload.pendingImage?.let(Uri::parse))
 				}
 			}
 			snackbar.make(
