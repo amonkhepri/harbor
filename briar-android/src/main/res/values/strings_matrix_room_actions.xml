@@ -30,4 +30,8 @@
 	<string name="connector_discard_draft_title">Discard draft?</string>
 	<string name="connector_discard_draft_message">The unsent text for this room will be removed.</string>
 	<string name="connector_discard_draft_confirm">Discard</string>
+	<string name="connector_edit_abandon_title">Discard changes?</string>
+	<string name="connector_edit_abandon_message">Your changes to this message have not been sent.</string>
+	<string name="connector_edit_abandon_keep">Keep editing</string>
+	<string name="connector_edit_abandon_discard">Discard</string>
 </resources>

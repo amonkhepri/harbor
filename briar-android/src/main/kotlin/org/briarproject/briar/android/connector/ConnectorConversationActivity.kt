@@ -34,6 +34,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.addCallback
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -4267,6 +4268,8 @@ class ConnectorEditMessageDialogFragment : DialogFragment() {
 	private var originalText = ""
 	private var proposedInput: EditText? = null
 	private var handled = false
+	internal var activeAbandonDialog: AlertDialog? = null
+		private set
 
 	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
 		val activity = requireActivity() as ConnectorConversationActivity
@@ -4354,6 +4357,7 @@ class ConnectorEditMessageDialogFragment : DialogFragment() {
 				updateSaveButton(dialog)
 			}
 		})
+		dialog.onBackPressedDispatcher.addCallback { requestDismiss(dialog) }
 		dialog.setOnShowListener { bindPositiveButton(dialog, activity, threadId, messageId) }
 		return dialog
 	}
@@ -4369,6 +4373,8 @@ class ConnectorEditMessageDialogFragment : DialogFragment() {
 	}
 
 	override fun onDestroyView() {
+		activeAbandonDialog?.dismiss()
+		activeAbandonDialog = null
 		proposedInput = null
 		super.onDestroyView()
 	}
@@ -4381,6 +4387,8 @@ class ConnectorEditMessageDialogFragment : DialogFragment() {
 	) {
 		val saveButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE) ?: return
 		updateSaveButton(dialog)
+		// Replaces the default listener, which would dismiss before we could ask.
+		dialog.getButton(DialogInterface.BUTTON_NEGATIVE)?.setOnClickListener { requestDismiss(dialog) }
 		saveButton.setOnClickListener {
 			val proposed = proposedInput?.text?.toString().orEmpty()
 			if (!handled &&
@@ -4395,8 +4403,25 @@ class ConnectorEditMessageDialogFragment : DialogFragment() {
 		}
 	}
 
+	private fun requestDismiss(dialog: AlertDialog) {
+		val proposed = proposedInput?.text?.toString().orEmpty()
+		if (handled || proposed == originalText) {
+			dialog.cancel()
+			return
+		}
+		if (activeAbandonDialog?.isShowing == true) return
+		activeAbandonDialog = AlertDialog.Builder(dialog.context, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_edit_abandon_title)
+			.setMessage(R.string.connector_edit_abandon_message)
+			.setPositiveButton(R.string.connector_edit_abandon_discard) { _, _ -> dialog.cancel() }
+			.setNegativeButton(R.string.connector_edit_abandon_keep, null)
+			.show()
+	}
+
 	private fun updateSaveButton(dialog: AlertDialog) {
 		val proposed = proposedInput?.text?.toString().orEmpty()
+		// An outside tap must not silently drop a changed edit.
+		dialog.setCanceledOnTouchOutside(proposed == originalText)
 		dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.isEnabled =
 			!handled &&
 			canSubmitMessageEdit(originalText, proposed)

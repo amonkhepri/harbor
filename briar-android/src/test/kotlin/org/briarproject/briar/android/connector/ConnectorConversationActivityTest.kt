@@ -259,6 +259,52 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun dismissingChangedEditAsksBeforeDiscarding() {
+		val activity = attachActivityForDialogs()
+		fun open(): Pair<ConnectorEditMessageDialogFragment, AlertDialog> {
+			val fragment = ConnectorEditMessageDialogFragment.newInstance(
+				"!room:example.org",
+				"\$edit3",
+				"Original",
+			)
+			fragment.showNow(activity.supportFragmentManager, ConnectorEditMessageDialogFragment.TAG)
+			ShadowLooper.idleMainLooper()
+			return fragment to fragment.requireDialog() as AlertDialog
+		}
+		fun click(dialog: AlertDialog, button: Int) {
+			dialog.getButton(button).performClick()
+			ShadowLooper.idleMainLooper()
+		}
+
+		val (fragment, dialog) = open()
+		dialog.findViewById<EditText>(android.R.id.edit)!!.setText("Correction")
+		dialog.onBackPressed()
+		ShadowLooper.idleMainLooper()
+		val prompt = fragment.activeAbandonDialog!!
+		assertTrue(prompt.isShowing)
+		click(prompt, DialogInterface.BUTTON_NEGATIVE)
+		assertFalse(prompt.isShowing)
+		assertTrue(dialog.isShowing)
+		assertEquals("Correction", dialog.findViewById<EditText>(android.R.id.edit)!!.text.toString())
+
+		click(dialog, DialogInterface.BUTTON_NEGATIVE)
+		click(fragment.activeAbandonDialog!!, DialogInterface.BUTTON_POSITIVE)
+		assertFalse(dialog.isShowing)
+
+		for (useBack in listOf(true, false)) {
+			val (unchanged, unchangedDialog) = open()
+			if (useBack) {
+				unchangedDialog.onBackPressed()
+				ShadowLooper.idleMainLooper()
+			} else {
+				click(unchangedDialog, DialogInterface.BUTTON_NEGATIVE)
+			}
+			assertFalse(unchangedDialog.isShowing)
+			assertEquals(null, unchanged.activeAbandonDialog)
+		}
+	}
+
+	@Test
 	fun loadedDayPickerUsesLocalMidnightAndCurrentMessagePositions() {
 		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
 		activity.setTheme(R.style.BriarTheme)
