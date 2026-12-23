@@ -1458,10 +1458,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		renderRoomMembers(content, page, "")
 		if (page.members.isEmpty()) {
 			content.filter.visibility = View.GONE
+			content.count.visibility = View.GONE
 			content.setFilterWatcher(null)
 			return
 		}
 		content.filter.visibility = View.VISIBLE
+		content.count.visibility = View.VISIBLE
 		content.setFilterWatcher(
 			object : TextWatcher {
 				override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -1485,6 +1487,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		val matches = page.members.filter {
 			it.label.contains(query, ignoreCase = true) || it.userId.contains(query, ignoreCase = true)
 		}
+		content.count.text =
+			getString(R.string.connector_room_members_filter_count, matches.size, page.members.size)
 		if (matches.isEmpty()) {
 			content.showStatus(getString(R.string.connector_room_members_no_matches))
 			return
@@ -1569,6 +1573,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			isSaveEnabled = false
 			visibility = View.GONE
 		}
+		val count = TextView(context).apply { visibility = View.GONE }
 		val results = TextView(context).apply { id = android.R.id.text1 }
 		val memberRows = LinearLayout(context).apply {
 			orientation = VERTICAL
@@ -1588,7 +1593,15 @@ class ConnectorConversationActivity : BriarActivity() {
 			val density = resources.displayMetrics.density
 			val margin = (24 * density).toInt()
 			setPadding(margin, margin / 2, margin, 0)
-			addView(filter, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+			val filterRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+			filterRow.addView(filter, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+			filterRow.addView(
+				count,
+				LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+					marginStart = (8 * density).toInt()
+				},
+			)
+			addView(filterRow, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			scrollContent.addView(results, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			scrollContent.addView(memberRows, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			scrollContent.addView(

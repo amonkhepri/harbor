@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 	<string name="connector_room_members_filter">Filter loaded members by name or ID</string>
+	<string name="connector_room_members_filter_count">%1$d of %2$d loaded</string>
 	<string name="connector_room_members_loaded_only">Loaded members only</string>
 	<string name="connector_room_members_no_matches">No matching loaded members.</string>
 	<string name="connector_room_member_with_id">%1$s (%2$s)</string>

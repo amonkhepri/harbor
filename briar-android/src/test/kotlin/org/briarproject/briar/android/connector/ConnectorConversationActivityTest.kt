@@ -437,6 +437,8 @@ class ConnectorConversationActivityTest {
 		content.layout(0, 0, content.measuredWidth, content.measuredHeight)
 		assertTrue(content.filter.height > 0)
 		assertTrue(content.filter.bottom <= content.scroll.top)
+		assertTrue(content.count.width > 0)
+		assertTrue(content.count.left >= content.filter.right)
 		assertTrue(content.scroll.height > 0)
 		assertTrue(content.scroll.bottom <= content.height)
 		assertTrue(content.scroll.canScrollVertically(1))
@@ -456,6 +458,7 @@ class ConnectorConversationActivityTest {
 		)
 		activity.bindMemberFilter(content, page)
 		val original = content.renderedText()
+		assertEquals("3 of 3 loaded", content.count.text.toString())
 		assertTrue(original.contains("Alex (@a:one.example)"))
 		assertTrue(original.contains("Alex (@b:two.example)"))
 
@@ -464,12 +467,18 @@ class ConnectorConversationActivityTest {
 			"Loaded members only\nAlex (@a:one.example)\nAlex (@b:two.example)",
 			content.renderedText(),
 		)
+		assertEquals("2 of 3 loaded", content.count.text.toString())
 		content.filter.setText("@b:two.example")
+		assertEquals("1 of 3 loaded", content.count.text.toString())
 		assertEquals("Loaded members only\nAlex (@b:two.example)", content.renderedText())
 		content.filter.setText("nobody")
 		assertEquals("No matching loaded members.", content.renderedText())
+		assertEquals("0 of 3 loaded", content.count.text.toString())
 		content.filter.text.clear()
 		assertEquals(original, content.renderedText())
+		assertEquals("3 of 3 loaded", content.count.text.toString())
+		activity.bindMemberFilter(content, MemberPage(emptyList(), hasMore = false))
+		assertEquals(View.GONE, content.count.visibility)
 	}
 
 	@Test
