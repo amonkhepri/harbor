@@ -77,16 +77,18 @@ class MatrixShareTargetActivityTest {
 	@After
 	fun cleanUp() = ConnectorDraftStore.clearAll()
 
-	private fun room(id: String, title: String, invited: Boolean = false) = ConnectorThread(
-		ConnectorSources.MATRIX,
-		id,
-		title,
-		0,
-		"",
-		false,
-		ConnectorMessageType.TEXT,
-		isInvited = invited,
-	)
+	private fun room(id: String, title: String, invited: Boolean = false, direct: Boolean? = null) =
+		ConnectorThread(
+			ConnectorSources.MATRIX,
+			id,
+			title,
+			0,
+			"",
+			false,
+			ConnectorMessageType.TEXT,
+			isInvited = invited,
+			isDirect = direct,
+		)
 
 	private fun share(text: String? = "https://example.org") =
 		Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
@@ -134,11 +136,19 @@ class MatrixShareTargetActivityTest {
 	private fun roomLimitNote(activity: MatrixShareTargetActivity) =
 		activity.findViewById<TextView>(R.id.matrixShareRoomLimitNote)
 
-	private fun selectServer(activity: MatrixShareTargetActivity, server: String) {
-		val spinner = serverFilter(activity)
+	private fun kindFilter(activity: MatrixShareTargetActivity) =
+		activity.findViewById<Spinner>(R.id.matrixShareKindFilter)
+
+	private fun selectServer(activity: MatrixShareTargetActivity, server: String) =
+		selectOption(activity, serverFilter(activity), server)
+
+	private fun selectKind(activity: MatrixShareTargetActivity, kind: Int) =
+		selectOption(activity, kindFilter(activity), activity.getString(kind))
+
+	private fun selectOption(activity: MatrixShareTargetActivity, spinner: Spinner, option: String) {
 		val options = (0 until spinner.adapter.count).map { spinner.adapter.getItem(it).toString() }
-		val position = options.indexOf(server)
-		assertTrue("Expected server option $server in $options", position >= 0)
+		val position = options.indexOf(option)
+		assertTrue("Expected option $option in $options", position >= 0)
 		spinner.setSelection(position)
 		shadowOf(activity.mainLooper).idle()
 	}
@@ -1041,5 +1051,79 @@ class MatrixShareTargetActivityTest {
 		assertEquals(expectedCount(limit), roomCount(atLimit).text.toString())
 		assertEquals(View.VISIBLE, roomLimitNote(atLimit).visibility)
 		assertEquals(1, connector.threadLoads)
+	}
+
+	@Test fun roomKindFilterCombinesWithTextAndServerAndClearResetsIt() {
+		connector.threads = listOf(
+			room("!a:alpha.example", "Ada", direct = true),
+			room("!b:beta.example", "Bob", direct = true),
+			room("!c:alpha.example", "Club", direct = false),
+			room("!d:alpha.example", "Unsorted"),
+		)
+		val activity = show()
+		val list = rooms(activity)
+		val filter = activity.findViewById<EditText>(R.id.matrixShareFilter)
+		val clear = activity.findViewById<Button>(R.id.matrixShareClear)
+		val spinner = kindFilter(activity)
+		val label = activity.findViewById<TextView>(R.id.matrixShareKindFilterLabel)
+		fun labels() = (0 until list.count).map { list.getItemAtPosition(it) }
+
+		assertEquals(View.VISIBLE, spinner.visibility)
+		assertEquals(View.VISIBLE, label.visibility)
+		assertEquals(R.id.matrixShareKindFilter, label.labelFor)
+		assertEquals(listOf("Ada", "Bob", "Club", "Unsorted"), labels())
+		assertFalse(clear.isEnabled)
+
+		selectKind(activity, R.string.matrix_share_group_rooms)
+		assertEquals(listOf("Club"), labels())
+		assertTrue(clear.isEnabled)
+		selectKind(activity, R.string.matrix_share_direct_chats)
+		assertEquals(listOf("Ada", "Bob"), labels())
+		selectServer(activity, "alpha.example")
+		assertEquals(listOf("Ada"), labels())
+		filter.setText("bob")
+		assertEquals(0, list.count)
+		assertEquals(activity.getString(R.string.matrix_share_no_matches), status(activity))
+
+		clear.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(0, spinner.selectedItemPosition)
+		assertEquals(0, serverFilter(activity).selectedItemPosition)
+		assertEquals("", filter.text.toString())
+		assertEquals(listOf("Ada", "Bob", "Club", "Unsorted"), labels())
+		assertFalse(clear.isEnabled)
+
+		selectKind(activity, R.string.matrix_share_direct_chats)
+		clear.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(0, spinner.selectedItemPosition)
+		assertEquals(4, list.count)
+		assertEquals(1, connector.threadLoads)
+
+		selectKind(activity, R.string.matrix_share_group_rooms)
+		shadowOf(list).performItemClick(0)
+		confirmSelectedRoom(activity)
+		val started = shadowOf(application).nextStartedActivity
+		assertEquals("!c:alpha.example", started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
+	}
+
+	@Test fun roomKindFilterIsHiddenUnlessBothDirectAndGroupRoomsAreLoaded() {
+		val singleKindLists = listOf(
+			listOf(true, true),
+			listOf(false, false),
+			listOf(true, null),
+			listOf(false, null),
+			listOf(null, null),
+		)
+		for (kinds in singleKindLists) {
+			connector.threads = kinds.mapIndexed { index, direct ->
+				room("!$index:example.org", "Room $index", direct = direct)
+			}
+			val activity = show()
+			val label = activity.findViewById<TextView>(R.id.matrixShareKindFilterLabel)
+			assertEquals("$kinds", View.GONE, kindFilter(activity).visibility)
+			assertEquals("$kinds", View.GONE, label.visibility)
+			assertEquals(2, rooms(activity).count)
+		}
 	}
 }

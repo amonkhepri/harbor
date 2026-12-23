@@ -173,12 +173,12 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val filterBar = findViewById<View>(R.id.matrixShareFilterBar)
 		val serverFilterLabel = findViewById<TextView>(R.id.matrixShareServerFilterLabel)
 		val serverFilter = findViewById<Spinner>(R.id.matrixShareServerFilter)
+		val kindFilterLabel = findViewById<TextView>(R.id.matrixShareKindFilterLabel)
+		val kindFilter = findViewById<Spinner>(R.id.matrixShareKindFilter)
 		if (threads.isEmpty()) {
 			filterBar.visibility = View.GONE
-			serverFilterLabel.visibility = View.GONE
-			serverFilter.visibility = View.GONE
-			serverFilter.onItemSelectedListener = null
-			serverFilter.adapter = null
+			bindFilter(serverFilterLabel, serverFilter, emptyList()) {}
+			bindFilter(kindFilterLabel, kindFilter, emptyList()) {}
 			roomCount.visibility = View.GONE
 			roomCount.text = ""
 			roomLimitNote.visibility = View.GONE
@@ -200,12 +200,15 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val threadDomains = threads.map { roomServerDomain(it.threadId) }
 		val servers = threadDomains.filterNotNull().distinct().sorted()
 		var selectedServer: String? = null
+		// Null shows every room; rooms of unknown kind are only listed then.
+		var selectedDirect: Boolean? = null
 		var displayedIndices = emptyList<Int>()
 		fun updateRooms() {
 			val input = filter.text.toString()
 			val query = input.trim()
 			val matches = threads.indices.filter { index ->
 				(selectedServer == null || threadDomains[index] == selectedServer) &&
+					(selectedDirect == null || threads[index].isDirect == selectedDirect) &&
 					(
 						query.isEmpty() ||
 							labels[index].contains(query, ignoreCase = true) ||
@@ -213,7 +216,10 @@ class MatrixShareTargetActivity : BriarActivity() {
 						)
 			}
 			displayedIndices = matches
-			clear.isEnabled = input.isNotEmpty() || selectedServer != null
+			clear.isEnabled =
+				input.isNotEmpty() ||
+				selectedServer != null ||
+				selectedDirect != null
 			status.setText(
 				if (matches.isEmpty()) {
 					R.string.matrix_share_no_matches
@@ -239,41 +245,43 @@ class MatrixShareTargetActivity : BriarActivity() {
 			rooms.setItemChecked(position, true)
 			confirmRoom(threads[threadIndex], text)
 		}
-		serverFilter.onItemSelectedListener = null
-		if (servers.size > 1) {
-			val options = listOf(getString(R.string.matrix_share_all_servers)) + servers
-			val serverAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, options)
-			serverAdapter.setDropDownViewResource(android.R.layout.simple_list_item_activated_1)
-			serverFilter.adapter = serverAdapter
-			serverFilter.setSelection(0)
-			serverFilterLabel.visibility = View.VISIBLE
-			serverFilter.visibility = View.VISIBLE
-			serverFilter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-				override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-					val nextServer = if (position in 1..servers.size) servers[position - 1] else null
-					if (nextServer != selectedServer) {
-						selectedServer = nextServer
-						updateRooms()
-					}
-				}
-
-				override fun onNothingSelected(parent: AdapterView<*>?) {
-					if (selectedServer != null) {
-						selectedServer = null
-						updateRooms()
-					}
-				}
-			}
+		val serverOptions = if (servers.size > 1) {
+			listOf(getString(R.string.matrix_share_all_servers)) + servers
 		} else {
-			serverFilterLabel.visibility = View.GONE
-			serverFilter.visibility = View.GONE
-			serverFilter.adapter = null
+			emptyList()
+		}
+		bindFilter(serverFilterLabel, serverFilter, serverOptions) { position ->
+			val nextServer = servers.getOrNull(position - 1)
+			if (nextServer != selectedServer) {
+				selectedServer = nextServer
+				updateRooms()
+			}
+		}
+		val hasBothKinds =
+			threads.any { it.isDirect == true } && threads.any { it.isDirect == false }
+		val kindOptions = if (hasBothKinds) {
+			listOf(
+				getString(R.string.matrix_share_all_rooms),
+				getString(R.string.matrix_share_direct_chats),
+				getString(R.string.matrix_share_group_rooms),
+			)
+		} else {
+			emptyList()
+		}
+		bindFilter(kindFilterLabel, kindFilter, kindOptions) { position ->
+			// Same order as the options above: all, direct, group.
+			val nextDirect = listOf(null, true, false).getOrNull(position)
+			if (nextDirect != selectedDirect) {
+				selectedDirect = nextDirect
+				updateRooms()
+			}
 		}
 		clear.setOnClickListener {
 			selectedServer = null
-			if (servers.size > 1 && serverFilter.selectedItemPosition != 0) {
-				serverFilter.setSelection(0)
-			}
+			selectedDirect = null
+			listOf(serverFilter, kindFilter)
+				.filter { it.selectedItemPosition > 0 }
+				.forEach { it.setSelection(0) }
 			if (filter.text.isNotEmpty()) {
 				filter.text.clear()
 			} else {
@@ -290,6 +298,33 @@ class MatrixShareTargetActivity : BriarActivity() {
 		filter.addTextChangedListener(watcher)
 		updateRooms()
 		restoreSelection(threads, displayedIndices, text)
+	}
+
+	/** Shows [spinner] with [options], or hides it and its label when there are none. */
+	private fun bindFilter(
+		label: View,
+		spinner: Spinner,
+		options: List<String>,
+		onSelected: (Int) -> Unit,
+	) {
+		spinner.onItemSelectedListener = null
+		val visibility = if (options.isEmpty()) View.GONE else View.VISIBLE
+		label.visibility = visibility
+		spinner.visibility = visibility
+		if (options.isEmpty()) {
+			spinner.adapter = null
+			return
+		}
+		val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, options)
+		adapter.setDropDownViewResource(android.R.layout.simple_list_item_activated_1)
+		spinner.adapter = adapter
+		spinner.setSelection(0)
+		spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+			override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) =
+				onSelected(position)
+
+			override fun onNothingSelected(parent: AdapterView<*>?) = onSelected(0)
+		}
 	}
 
 	private fun restoreSelection(

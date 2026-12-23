@@ -58,6 +58,26 @@
 		android:saveEnabled="false"
 		android:visibility="gone" />
 	<TextView
+		android:id="@+id/matrixShareKindFilterLabel"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginStart="16dp"
+		android:layout_marginEnd="16dp"
+		android:layout_marginTop="4dp"
+		android:labelFor="@id/matrixShareKindFilter"
+		android:text="@string/matrix_share_kind_filter"
+		android:visibility="gone" />
+	<Spinner
+		android:id="@+id/matrixShareKindFilter"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginStart="16dp"
+		android:layout_marginEnd="16dp"
+		android:minHeight="48dp"
+		android:prompt="@string/matrix_share_kind_filter"
+		android:saveEnabled="false"
+		android:visibility="gone" />
+	<TextView
 		android:id="@+id/matrixShareRoomCount"
 		android:layout_width="match_parent"
 		android:layout_height="wrap_content"
