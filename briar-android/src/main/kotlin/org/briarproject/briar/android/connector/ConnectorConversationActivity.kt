@@ -3032,7 +3032,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val hasDateRange = isMatrix && findDateRange.isActive
 		findDateReset?.visibility = if (hasDateRange) View.VISIBLE else View.GONE
 		findDateReset?.isEnabled = hasDateRange
-		findCount.text = when {
+		val countText = when {
 			!searchState.isActive -> ""
 			searchState.matchCount == 0 -> getString(R.string.connector_conversation_find_no_matches)
 			else -> getString(
@@ -3041,6 +3041,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				searchState.matchCount,
 			)
 		}
+		// The count is a live region: rewriting unchanged text can announce it again.
+		if (findCount.text.toString() != countText) findCount.text = countText
 		if (::findOlder.isInitialized) {
 			findOlder.visibility = if (connector is ConnectorOlderMessageLoader) View.VISIBLE else View.GONE
 			findOlder.isEnabled = searchState.isActive &&
