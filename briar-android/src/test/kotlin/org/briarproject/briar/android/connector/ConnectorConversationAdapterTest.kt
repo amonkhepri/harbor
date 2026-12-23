@@ -2319,6 +2319,58 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun copyFileNameActionRequiresFileRowWithUsableName() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false).also(parent::addView)
+		val copied = mutableListOf<ConnectorConversationMessageItem>()
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view, onDeleteClicked = null)
+		holder.onCopyFileNameClicked = { copied.add(it) }
+		val file = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!r",
+			"\$f",
+			1_000L,
+			false,
+			"",
+			ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(fileName = "report.pdf"),
+		)
+		val actionId = ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY_FILE_NAME
+		val ineligible = listOf(null, "", "   ", "\u202E\u0000", "dir/").map {
+			file.copy(attachment = ConnectorAttachmentMetadata(fileName = it))
+		} + file.copy(attachment = null) +
+			listOf(
+				ConnectorMessageType.TEXT,
+				ConnectorMessageType.PHOTO,
+				ConnectorMessageType.DELETED,
+			).map { file.copy(type = it) }
+		for (item in ineligible) {
+			holder.bind(item)
+			assertFalse(view.performLongClick())
+		}
+		assertTrue(copied.isEmpty())
+
+		// A single action runs directly, without a menu.
+		holder.bind(file)
+		assertTrue(view.findViewById<View>(R.id.connectorFileLayout).performLongClick())
+		assertNull(holder.latestPopupMenu)
+		assertEquals(listOf(file), copied)
+
+		holder.onReplyClicked = { }
+		holder.bind(file)
+		assertTrue(view.performLongClick())
+		val menu = holder.latestPopupMenu!!.menu
+		assertEquals(
+			activity.getString(R.string.connector_conversation_copy_file_name),
+			menu.findItem(actionId).title,
+		)
+		menu.performIdentifierAction(actionId, 0)
+		assertEquals(listOf(file, file), copied)
+	}
+
+	@Test
 	fun longMatrixBodyExpandsInPlaceStaysKeyedAcrossRecycleAndCopiesFullText() {
 		val context = RuntimeEnvironment.getApplication()
 		val parent = FrameLayout(context)

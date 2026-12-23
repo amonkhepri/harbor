@@ -1650,6 +1650,50 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun copyFileNameWritesExactSanitizedNameAndToastsOnlyBeforeAndroid13() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		fun clipText() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+		fun file(name: String?) = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "!room:example.org",
+			connectorMessageId = "\$1",
+			dateMillis = 1000L,
+			isOutgoing = false,
+			text = "body is not the name",
+			type = ConnectorMessageType.FILE,
+			attachment = ConnectorAttachmentMetadata(fileName = name),
+		)
+
+		ShadowToast.reset()
+		activity.onCopyFileNameClicked(file("../dir\\re\u202Epo\u0007rt\u2066.pdf"), sdkInt = 32)
+		assertEquals("report.pdf", clipText())
+		assertEquals(
+			activity.getString(R.string.connector_conversation_file_name_copied_toast),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		ShadowToast.reset()
+		val longName = "a".repeat(300) + ".pdf"
+		activity.onCopyFileNameClicked(file(longName), sdkInt = 33)
+		assertEquals(ConnectorFileMetadataFormatter.sanitizeFileName(longName, ""), clipText())
+		assertEquals(ConnectorFileMetadataFormatter.MAX_FILENAME_LENGTH, clipText()!!.length)
+		assertNull(ShadowToast.getLatestToast())
+
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "sentinel"))
+		val rejected = listOf(
+			file(null),
+			file(" \u202E "),
+			file("a.pdf").copy(type = ConnectorMessageType.PHOTO),
+			file("a.pdf").copy(type = ConnectorMessageType.TEXT),
+			file("a.pdf").copy(connectorSource = ConnectorSources.TELEGRAM),
+		)
+		rejected.forEach { activity.onCopyFileNameClicked(it, sdkInt = 32) }
+		assertEquals("sentinel", clipText())
+		assertNull(ShadowToast.getLatestToast())
+	}
+
+	@Test
 	fun copyMessageOmitsNonTextTypes() {
 		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
 		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

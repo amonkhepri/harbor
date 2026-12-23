@@ -833,6 +833,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onSaveCopyClicked else null
 		adapter.onCopyQuoteClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyQuoteClicked else null
+		adapter.onCopyFileNameClicked =
+			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyFileNameClicked else null
 		adapter.onRemoveFailedClicked = ::onRemoveFailedClicked
 		imageSender = connector as? ConnectorImageSender
 		fileSender = connector as? ConnectorFileSender
@@ -1150,6 +1152,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onSaveCopyClicked else null
 			adapter.onCopyQuoteClicked =
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyQuoteClicked else null
+			adapter.onCopyFileNameClicked =
+				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyFileNameClicked else null
 			imageSender = connector as? ConnectorImageSender
 			fileSender = connector as? ConnectorFileSender
 			readMarker = connector as? ConnectorReadMarker
@@ -3399,6 +3403,27 @@ class ConnectorConversationActivity : BriarActivity() {
 			Toast.makeText(
 				this,
 				R.string.connector_conversation_text_copied_toast,
+				Toast.LENGTH_SHORT,
+			).show()
+		}
+	}
+
+	internal fun onCopyFileNameClicked(
+		item: ConnectorConversationMessageItem,
+		sdkInt: Int = Build.VERSION.SDK_INT,
+	) {
+		if (isFinishing || isDestroyed) return
+		if (item.type != ConnectorMessageType.FILE) return
+		if (item.connectorSource.id != ConnectorSources.MATRIX_ID) return
+		if (threadId.isNotEmpty() && item.connectorThreadId != threadId) return
+		val name = ConnectorFileMetadataFormatter.sanitizeFileName(item.attachment?.fileName, "")
+		if (name.isEmpty()) return
+		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, name))
+		if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+			Toast.makeText(
+				this,
+				R.string.connector_conversation_file_name_copied_toast,
 				Toast.LENGTH_SHORT,
 			).show()
 		}
