@@ -20,6 +20,7 @@
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
 			android:hint="@string/connector_conversation_find_hint"
+			android:imeOptions="actionSearch"
 			android:inputType="text"
 			android:maxLines="1" />
 		<EditText

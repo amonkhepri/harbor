@@ -19,9 +19,11 @@ import android.os.PersistableBundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import android.widget.Button
@@ -904,6 +906,20 @@ class ConnectorConversationActivity : BriarActivity() {
 		)
 		findPrevious.setOnClickListener { navigateFind(forward = false) }
 		findNext.setOnClickListener { navigateFind(forward = true) }
+		findQuery.setOnEditorActionListener { _, actionId, _ ->
+			val isSearch = actionId == EditorInfo.IME_ACTION_SEARCH
+			if (isSearch) navigateFind(forward = true)
+			isSearch
+		}
+		// TextView doesn't report every Enter key as an editor action, so take the keys directly.
+		// Consuming repeats and key-up too steps once per press and keeps focus here.
+		findQuery.setOnKeyListener { _, keyCode, event ->
+			val isEnter = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+			if (isEnter && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+				navigateFind(forward = true)
+			}
+			isEnter
+		}
 		// EditText restores its own typed text across recreation by default; restore the find
 		// bar's visibility to match so a rotation can't leave that restored query search active
 		// but hidden.

@@ -12,7 +12,9 @@ import android.content.pm.ResolveInfo
 import android.os.Looper
 import android.text.Spanned
 import android.text.style.BackgroundColorSpan
+import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.CheckedTextView
@@ -745,6 +747,67 @@ class ConnectorConversationActivityTest {
 		openFind(restored)
 		restored.onOptionsItemSelected(RoboMenuItem(android.R.id.home))
 		assertTrue(restored.isFinishing)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun keyboardSearchAndEnterStepToNextFindMatchOnce() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val messages = listOf("alpha one", "alpha two", "alpha three beta")
+			.mapIndexed { i, text -> matrixMessage("\$m$i", 1_700_000_000 + i, text) }
+		val connector = SyntheticMatrixReplyConnector({ messages })
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+			.also { it.get().setTheme(R.style.BriarTheme) }
+			.setup().get()
+		awaitAdapterRows(getField(activity, "adapter")) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == messages.size
+		}
+		activity.onOptionsItemSelected(RoboMenuItem(R.id.action_find_connector_conversation))
+		val query = activity.findViewById<EditText>(R.id.connectorConversationFindQuery)
+		val compose = activity.findViewById<EditText>(R.id.connectorConversationComposeText)
+		assertEquals(EditorInfo.IME_ACTION_SEARCH, query.imeOptions and EditorInfo.IME_MASK_ACTION)
+		assertFalse(compose.imeOptions and EditorInfo.IME_MASK_ACTION == EditorInfo.IME_ACTION_SEARCH)
+		fun selected() = getField<ConnectorConversationSearchState>(activity, "searchState").selectedIndex
+		fun enter(keyCode: Int, repeat: Int = 0) {
+			query.dispatchKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, keyCode, repeat))
+		}
+		fun release(keyCode: Int) {
+			query.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+		}
+
+		for ((text, count) in listOf("absent" to 0, "beta" to 1, "alpha" to 3)) {
+			query.setText(text)
+			query.requestFocus()
+			fun expected(steps: Int) = if (count == 0) -1 else steps % count
+			assertEquals(expected(0), selected())
+			for (step in 1..3) {
+				query.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
+				assertEquals(expected(step), selected())
+			}
+			var steps = 3
+			for (keyCode in listOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+				enter(keyCode)
+				enter(keyCode, repeat = 1)
+				release(keyCode)
+				assertEquals(expected(++steps), selected())
+				assertTrue(query.isFocused)
+			}
+		}
+
+		query.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
+		val before = selected()
+		compose.setText("draft")
+		compose.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
+		assertEquals(before, selected())
+		assertEquals("draft", compose.text.toString())
+		assertTrue(connector.sentTexts.isEmpty())
 	}
 
 	@Test
