@@ -1,17 +1,21 @@
 package org.briarproject.briar.android.connector
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
+import android.os.Build
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.MutableLiveData
@@ -246,19 +250,34 @@ internal fun Menu.addImageBackdrop(
 	}
 }
 
-internal fun Menu.addImageDetails(context: Context, image: ImageState.Loaded?) {
+internal fun Menu.addImageDetails(
+	context: Context,
+	image: ImageState.Loaded?,
+	sdkInt: Int = Build.VERSION.SDK_INT,
+) {
 	if (image == null) return
 	add(R.string.matrix_image_details).setOnMenuItemClickListener {
 		val format = image.mimeType?.substringAfter('/', "")
 			?.takeIf { it.isNotBlank() }
 			?.uppercase(Locale.ROOT)
 			?: context.getString(R.string.matrix_image_unknown_format)
+		val info = context.getString(R.string.matrix_image_info, image.width, image.height, format)
 		AlertDialog.Builder(context)
 			.setTitle(R.string.matrix_image_details)
-			.setMessage(context.getString(R.string.matrix_image_info, image.width, image.height, format))
+			.setMessage(info)
+			.setNeutralButton(android.R.string.copy) { _, _ -> copyImageInfo(context, info, sdkInt) }
 			.setPositiveButton(android.R.string.ok, null)
 			.show()
 		true
+	}
+}
+
+private fun copyImageInfo(context: Context, info: String, sdkInt: Int) {
+	val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+	clipboard.setPrimaryClip(ClipData.newPlainText(null, info))
+	// Android 13 and later confirm clipboard writes themselves.
+	if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+		Toast.makeText(context, R.string.matrix_image_details_copied, Toast.LENGTH_SHORT).show()
 	}
 }
 

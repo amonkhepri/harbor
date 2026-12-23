@@ -1,6 +1,8 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
@@ -40,6 +42,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowBitmapFactory
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.RejectedExecutionException
@@ -137,9 +140,36 @@ class ConnectorImageViewerActivityTest {
 			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
 			val dialog = ShadowDialog.getLatestDialog() as AlertDialog
 			val message = dialog.findViewById<android.widget.TextView>(android.R.id.message)
-			assertEquals("3200 × 128 px\n${format.name}", message!!.text.toString())
-			dialog.dismiss()
+			val expected = "3200 × 128 px\n${format.name}"
+			assertEquals(expected, message!!.text.toString())
+			ShadowToast.reset()
+			val copied = copyFrom(dialog)
+			assertEquals(expected, copied)
+			assertTrue(cacheDir.path !in copied && file.name !in copied)
+			assertEquals(
+				toolbar.context.getString(R.string.matrix_image_details_copied),
+				ShadowToast.getTextOfLatestToast(),
+			)
 		}
+	}
+
+	@Test
+	fun copyingDetailsLeavesConfirmationToAndroid13() {
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		val image = ImageState.Loaded(bitmap(), 4, 2, "image/png")
+		toolbar.menu.addImageDetails(toolbar.context, image, sdkInt = 33)
+		assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
+		ShadowToast.reset()
+		assertEquals("4 × 2 px\nPNG", copyFrom(ShadowDialog.getLatestDialog() as AlertDialog))
+		assertNull(ShadowToast.getLatestToast())
+	}
+
+	private fun copyFrom(dialog: AlertDialog): String {
+		assertTrue(dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick())
+		shadowOf(Looper.getMainLooper()).idle()
+		val clipboard = RuntimeEnvironment.getApplication()
+			.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		return clipboard.primaryClip!!.getItemAt(0).text.toString()
 	}
 
 	@Test
