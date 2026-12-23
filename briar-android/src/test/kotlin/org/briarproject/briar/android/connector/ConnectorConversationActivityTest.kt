@@ -41,6 +41,9 @@ import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorReactionRemover
+import org.briarproject.briar.api.connector.ConnectorReactionSender
+import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorReplySender
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
@@ -58,7 +61,10 @@ import org.briarproject.bramble.BrambleAppComponent
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.android.AndroidComponent
 import org.briarproject.briar.android.BriarApplication
+import org.mockito.ArgumentMatchers.anyInt
+import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.RETURNS_DEEP_STUBS
+import org.mockito.Mockito.verify
 import org.robolectric.fakes.RoboMenuItem
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -840,6 +846,63 @@ class ConnectorConversationActivityTest {
 		openFind(restored)
 		restored.onOptionsItemSelected(RoboMenuItem(android.R.id.home))
 		assertTrue(restored.isFinishing)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun reactionChipTapsSendExactArgumentsOncePerInFlightKey() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val message = matrixMessage("\$m", 1_700_000_000).copy(
+			reactions = listOf(
+				ConnectorReactionSummary("👍", 2, isOwn = true, senderIds = listOf("@me:example.org")),
+				ConnectorReactionSummary("party", 1, senderIds = listOf("@a:example.org")),
+			),
+		)
+		val connector = mock(
+			ReadOnlyConnector::class.java,
+			withSettings().extraInterfaces(
+				ConnectorReactionSender::class.java,
+				ConnectorReactionRemover::class.java,
+			),
+		)
+		`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		`when`(connector.isEnabled()).thenReturn(true)
+		`when`(connector.isAuthorized()).thenReturn(true)
+		`when`(connector.getRecentMessageReadResult(anyString(), anyInt()))
+			.thenReturn(ConnectorMessageReadResult.Success(listOf(message)))
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+			.also { it.get().setTheme(R.style.BriarTheme) }
+			.setup().get()
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		awaitAdapterRows(adapter) { rows -> rows.any { it is ConnectorConversationRow.Message } }
+		val index = adapter.currentList.indexOfFirst { it is ConnectorConversationRow.Message }
+		val holder = adapter.onCreateViewHolder(
+			FrameLayout(activity),
+			adapter.getItemViewType(index),
+		) as ConnectorConversationAdapter.MessageViewHolder
+		adapter.onBindViewHolder(holder, index)
+		val chips = holder.itemView.findViewById<ViewGroup>(R.id.connectorReactionChips)
+		val queued = mutableListOf<Runnable>()
+		activity.ioExecutor = Executor { queued.add(it) }
+
+		repeat(2) {
+			chips.getChildAt(0).performClick()
+			chips.getChildAt(1).performClick()
+		}
+		assertEquals(2, queued.size)
+		queued.forEach { it.run() }
+
+		val sender = connector as ConnectorReactionSender
+		val remover = connector as ConnectorReactionRemover
+		verify(remover).removeReaction("!room:example.org", "\$m", "👍")
+		verify(sender).sendReaction("!room:example.org", "\$m", "party")
 	}
 
 	@Test

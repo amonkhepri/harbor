@@ -822,6 +822,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		reactionSender = connector as? ConnectorReactionSender
 		reactionRemover = connector as? ConnectorReactionRemover
 		if (reactionSender != null || reactionRemover != null) adapter.onReactClicked = ::onReactClicked
+		bindReactionChipActions()
 		adapter.editsOwnText = connector is ConnectorMessageEditor
 		if (connector?.source?.id == ConnectorSources.MATRIX_ID && textSender != null) {
 			adapter.onForwardClicked = ::onForwardMessageClicked
@@ -1138,6 +1139,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			reactionRemover = connector as? ConnectorReactionRemover
 			adapter.onReactClicked =
 				if (reactionSender != null || reactionRemover != null) ::onReactClicked else null
+			bindReactionChipActions()
 			adapter.editsOwnText = connector is ConnectorMessageEditor
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID && textSender != null) {
 				adapter.onForwardClicked = ::onForwardMessageClicked
@@ -3624,6 +3626,21 @@ class ConnectorConversationActivity : BriarActivity() {
 			item.connectorMessageId,
 			ownReactions,
 		).show(supportFragmentManager, ConnectorReactionDialogFragment.TAG)
+	}
+
+	private fun bindReactionChipActions() {
+		adapter.onReactionAddClicked = if (reactionSender == null) {
+			null
+		} else {
+			{ item, key -> confirmReaction(item.connectorThreadId, item.connectorMessageId, key) }
+		}
+		adapter.onReactionRemoveClicked = if (reactionRemover == null) {
+			null
+		} else {
+			{ item, key ->
+				confirmReaction(item.connectorThreadId, item.connectorMessageId, key, isRemove = true)
+			}
+		}
 	}
 
 	internal fun confirmReaction(

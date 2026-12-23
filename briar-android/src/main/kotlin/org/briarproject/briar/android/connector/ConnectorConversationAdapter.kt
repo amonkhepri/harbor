@@ -63,6 +63,12 @@ internal class ConnectorConversationAdapter(
 	var onRemoveFailedClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
 
+	/** Tapping another participant's reaction chip joins it; null without that capability. */
+	var onReactionAddClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
+
+	/** Tapping an own reaction chip withdraws it; null without that capability. */
+	var onReactionRemoveClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
+
 	private val expandedEventKeys = LinkedHashSet<Pair<String, String>>()
 
 	/** Session-only: Matrix rows show their localized time of day instead of a relative date. */
@@ -145,6 +151,8 @@ internal class ConnectorConversationAdapter(
 			is ConnectorConversationRow.Message -> (holder as MessageViewHolder).let {
 				it.onReplyClicked = onReplyClicked
 				it.onReactClicked = onReactClicked
+				it.onReactionAddClicked = onReactionAddClicked
+				it.onReactionRemoveClicked = onReactionRemoveClicked
 				it.editsOwnText = editsOwnText
 				it.onReplyPreviewClicked = onReplyPreviewClicked
 				it.onLinkClicked = onLinkClicked
@@ -226,6 +234,8 @@ internal class ConnectorConversationAdapter(
 		var onReplyPreviewClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onCopyQuoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onRemoveFailedClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onReactionAddClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
+		var onReactionRemoveClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		var onLinkLongClicked: ((String) -> Unit)? = null
@@ -274,7 +284,7 @@ internal class ConnectorConversationAdapter(
 			date.setOnClickListener(null)
 			date.isClickable = false
 			latestPopupMenu = null
-			reactionChips.removeAllViews()
+			clearReactionChips()
 			reactionChips.visibility = View.GONE
 			thumbnailCancellation?.cancel()
 			thumbnailCancellation = null
@@ -431,11 +441,11 @@ internal class ConnectorConversationAdapter(
 			}
 			val showChips = item.connectorSource == ConnectorSources.MATRIX &&
 				item.reactions.any { it.senderIds.isNotEmpty() || it.isOwn }
-			reactionChips.removeAllViews()
+			clearReactionChips()
 			reactionChips.visibility = if (showChips) View.VISIBLE else View.GONE
 			if (showChips) {
 				item.reactions.forEach { reaction ->
-					reactionChips.addView(buildReactionChip(reaction))
+					reactionChips.addView(buildReactionChip(item, reaction))
 				}
 			}
 			val allReactions = if (item.reactions.isEmpty()) {
@@ -699,10 +709,7 @@ internal class ConnectorConversationAdapter(
 					item.type != ConnectorMessageType.DELETED &&
 					onDeleteClicked != null
 				val canReply = onReplyClicked != null && ConnectorReplyTarget.canReplyTo(item)
-				val canReact = onReactClicked != null &&
-					item.localEchoStatus == null &&
-					item.type != ConnectorMessageType.DELETED &&
-					item.connectorMessageId.isNotBlank()
+				val canReact = onReactClicked != null && acceptsReactions(item)
 				val canCopy = onCopyClicked != null && item.type == ConnectorMessageType.TEXT
 				val canCopyQuote = onCopyQuoteClicked != null && canCopyAsQuote(item)
 				val canForward = onForwardClicked != null && item.type == ConnectorMessageType.TEXT
@@ -793,7 +800,22 @@ internal class ConnectorConversationAdapter(
 			}
 		}
 
-		private fun buildReactionChip(reaction: ConnectorReactionSummary): TextView {
+		private fun acceptsReactions(item: ConnectorConversationMessageItem): Boolean =
+			item.localEchoStatus == null &&
+				item.type != ConnectorMessageType.DELETED &&
+				item.connectorMessageId.isNotBlank()
+
+		private fun clearReactionChips() {
+			for (index in 0 until reactionChips.childCount) {
+				reactionChips.getChildAt(index).setOnClickListener(null)
+			}
+			reactionChips.removeAllViews()
+		}
+
+		private fun buildReactionChip(
+			item: ConnectorConversationMessageItem,
+			reaction: ConnectorReactionSummary,
+		): TextView {
 			val context = itemView.context
 			val resources = text.resources
 			val density = resources.displayMetrics.density
@@ -872,6 +894,17 @@ internal class ConnectorConversationAdapter(
 					setOnLongClickListener {
 						showReactionSenders(reaction)
 						true
+					}
+				}
+				val toggle = if (reaction.isOwn) onReactionRemoveClicked else onReactionAddClicked
+				if (toggle != null && acceptsReactions(item)) {
+					setOnClickListener { toggle(item, reaction.key) }
+					if (reaction.senderIds.isEmpty()) {
+						// A clickable chip would otherwise swallow the row's long press.
+						setOnLongClickListener {
+							this@MessageViewHolder.itemView.performLongClick()
+							true
+						}
 					}
 				}
 			}

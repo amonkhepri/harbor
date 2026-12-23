@@ -569,6 +569,63 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun reactionChipTapsFollowCapabilityEchoStateAndRecycling() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val item = ConnectorConversationMessageItem(
+			ConnectorSources.MATRIX,
+			"!room:example.org",
+			"\$event",
+			1_000L,
+			false,
+			"body",
+			ConnectorMessageType.TEXT,
+			reactions = listOf(
+				ConnectorReactionSummary("👍", 1, isOwn = true),
+				ConnectorReactionSummary("party", 1, senderIds = listOf("@a:example.org")),
+			),
+		)
+		val chips = view.findViewById<ViewGroup>(R.id.connectorReactionChips)
+		val taps = mutableListOf<String>()
+		var rowLongPresses = 0
+		holder.onReactClicked = { rowLongPresses++ }
+
+		holder.bind(item)
+		assertFalse(chips.getChildAt(0).isClickable)
+		assertFalse(chips.getChildAt(1).isClickable)
+
+		holder.onReactionAddClicked = { target, key -> taps.add("add ${target.connectorMessageId} $key") }
+		holder.bind(item)
+		assertFalse(chips.getChildAt(0).isClickable)
+		assertTrue(chips.getChildAt(1).performClick())
+
+		holder.onReactionRemoveClicked = { target, key ->
+			taps.add("remove ${target.connectorMessageId} $key")
+		}
+		holder.bind(item)
+		val staleChip = chips.getChildAt(0)
+		assertTrue(staleChip.performClick())
+		assertEquals(listOf("add \$event party", "remove \$event 👍"), taps)
+		assertTrue(staleChip.performLongClick())
+		assertEquals(1, rowLongPresses)
+
+		holder.recycle()
+		assertEquals(0, chips.childCount)
+		assertFalse(staleChip.hasOnClickListeners())
+
+		listOf(
+			item.copy(localEchoStatus = ConnectorLocalEchoStatus.PENDING),
+			item.copy(type = ConnectorMessageType.DELETED),
+			item.copy(connectorMessageId = ""),
+		).forEach { inert ->
+			holder.bind(inert)
+			assertFalse(chips.getChildAt(0).isClickable)
+			assertFalse(chips.getChildAt(1).isClickable)
+		}
+	}
+
+	@Test
 	fun daySeparatorsUseTheirOwnViewTypeAndRenderTheDate() {
 		val context = RuntimeEnvironment.getApplication()
 		val adapter = ConnectorConversationAdapter()
