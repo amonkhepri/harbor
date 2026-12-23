@@ -104,21 +104,44 @@ class MatrixSetupActivityTest {
 		app.setTheme(R.style.BriarTheme)
 		val layout = LayoutInflater.from(app).inflate(R.layout.activity_matrix_setup, null)
 		val line = layout.findViewById<TextView>(R.id.matrixConnectedHomeserver)
+		val copy = layout.findViewById<Button>(R.id.matrixCopyHomeserver)
 		assertEquals(View.GONE, line.visibility)
+		assertEquals(View.GONE, copy.visibility)
 		val ready = Snapshot(MatrixAuthState.READY, RecoverableErrorDetail.NONE, "https://example.org")
-		renderConnectedHomeserver(line, ready)
+		renderConnectedHomeserver(line, copy, ready)
 		assertEquals(View.VISIBLE, line.visibility)
+		assertEquals(View.VISIBLE, copy.visibility)
 		assertEquals("Homeserver: https://example.org", line.text.toString())
 		for (snapshot in listOf(
 			ready.copy(authState = MatrixAuthState.CLOSED),
 			ready.copy(homeserverUrl = null),
 			null,
 		)) {
-			renderConnectedHomeserver(line, snapshot)
+			renderConnectedHomeserver(line, copy, snapshot)
 			assertEquals(View.GONE, line.visibility)
 			assertEquals("", line.text.toString())
-			renderConnectedHomeserver(line, ready)
+			assertEquals(View.GONE, copy.visibility)
+			assertFalse(copy.performClick())
+			renderConnectedHomeserver(line, copy, ready)
 		}
+	}
+
+	@Test fun copiesExactSensitiveHomeserverUrlAndHidesActionOnSignOut() {
+		val session = FakeJoinSession()
+		val (activity, model) = attachReadySetupActivity(session)
+		val copy = activity.findViewById<Button>(R.id.matrixCopyHomeserver)
+		assertEquals(View.VISIBLE, copy.visibility)
+		copy.performClick()
+		val clipboard = activity.getSystemService(ClipboardManager::class.java)!!
+		val clip = requireNotNull(clipboard.primaryClip)
+		assertEquals(1, clip.itemCount)
+		assertEquals("https://matrix.example.org", clip.getItemAt(0).text.toString())
+		assertTrue(clip.description.extras!!.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE))
+
+		model.logout(true)
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(View.GONE, copy.visibility)
+		assertFalse(copy.performClick())
 	}
 
 	@Test fun signInHomeserverShowsDiscoveredHostBesideCredentialsAndClearsOnBackNavigation() {

@@ -29,6 +29,12 @@
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
 			android:visibility="gone" />
+		<Button
+			android:id="@+id/matrixCopyHomeserver"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_copy_homeserver"
+			android:visibility="gone" />
 		<EditText
 			android:id="@+id/matrixHomeserver"
 			android:layout_width="match_parent"

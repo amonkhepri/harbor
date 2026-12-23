@@ -52,6 +52,7 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var account: TextView
 	private lateinit var copyId: Button
 	private lateinit var connectedHomeserver: TextView
+	private lateinit var copyHomeserver: Button
 	private lateinit var signOut: Button
 	private lateinit var roomIdentifier: EditText
 	private lateinit var joinRoom: Button
@@ -108,6 +109,7 @@ class MatrixSetupActivity : BriarActivity() {
 		account = findViewById(R.id.matrixAccount)
 		copyId = findViewById(R.id.matrixCopyId)
 		connectedHomeserver = findViewById(R.id.matrixConnectedHomeserver)
+		copyHomeserver = findViewById(R.id.matrixCopyHomeserver)
 		signOut = findViewById(R.id.matrixSignOut)
 		roomIdentifier = findViewById(R.id.matrixRoomIdentifier)
 		joinRoom = findViewById(R.id.matrixJoinRoom)
@@ -266,7 +268,7 @@ class MatrixSetupActivity : BriarActivity() {
 			status.setText(message)
 		}
 		renderAccount(account, copyId, state.snapshot)
-		renderConnectedHomeserver(connectedHomeserver, state.snapshot)
+		renderConnectedHomeserver(connectedHomeserver, copyHomeserver, state.snapshot)
 		renderSignInHomeserver(signInHomeserver, state.snapshot)
 
 		val ready = step == MatrixSetupStep.READY
@@ -450,22 +452,36 @@ internal fun renderAccount(
 	}
 	val context = account.context
 	account.text = context.getString(R.string.matrix_signed_in_as, userId)
-	copyId.setOnClickListener {
-		val clip = ClipData.newPlainText(copyId.text, userId)
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-			clip.description.extras = PersistableBundle().apply {
-				putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-			}
-		}
-		val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-		clipboard.setPrimaryClip(clip)
-	}
+	copyId.setOnClickListener { copySensitiveText(context, copyId.text, userId) }
 }
 
-internal fun renderConnectedHomeserver(view: TextView, snapshot: MatrixAuthSession.Snapshot?) {
+internal fun renderConnectedHomeserver(
+	view: TextView,
+	copyHomeserver: Button,
+	snapshot: MatrixAuthSession.Snapshot?,
+) {
 	val url = connectedHomeserverUrl(snapshot)
 	view.visibility = if (url != null) View.VISIBLE else View.GONE
 	view.text = url?.let { view.context.getString(R.string.matrix_connected_homeserver, it) }.orEmpty()
+	copyHomeserver.visibility = view.visibility
+	if (url == null) {
+		copyHomeserver.setOnClickListener(null)
+		return
+	}
+	copyHomeserver.setOnClickListener {
+		copySensitiveText(view.context, copyHomeserver.text, url)
+	}
+}
+
+private fun copySensitiveText(context: Context, label: CharSequence, text: String) {
+	val clip = ClipData.newPlainText(label, text)
+	if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+		clip.description.extras = PersistableBundle().apply {
+			putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+		}
+	}
+	val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+	clipboard.setPrimaryClip(clip)
 }
 
 internal fun renderSignInHomeserver(view: TextView, snapshot: MatrixAuthSession.Snapshot?) {
