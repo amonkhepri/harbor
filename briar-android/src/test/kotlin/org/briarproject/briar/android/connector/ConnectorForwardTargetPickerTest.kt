@@ -586,18 +586,6 @@ class ConnectorForwardTargetPickerTest {
 	@Test
 	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
 	fun recreationReopensOnlyThePickerWithItsQueryAndSendsNothing() {
-		val app = RuntimeEnvironment.getApplication()
-			as ConnectorConversationActivityTest.LifecycleApplication
-		val source = ConnectorMessage(
-			source = ConnectorSources.MATRIX,
-			threadId = sourceRoomId,
-			messageId = "$1",
-			dateSeconds = 1000,
-			isOutgoing = false,
-			text = "Synthetic body",
-			sourceMessageOrder = 1L,
-			type = ConnectorMessageType.TEXT,
-		)
 		var lookups = 0
 		val connector = FakeMatrixConnector(
 			threadsProvider = {
@@ -605,30 +593,9 @@ class ConnectorForwardTargetPickerTest {
 				listOf(createThread(targetRoomId, "Target"), createThread("!o:example.org", "Other"))
 			},
 		)
+		val source = syntheticSource()
 		connector.messages = listOf(source)
-		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
-		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
-		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
-		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
-		val intent = Intent(app, ConnectorConversationActivity::class.java)
-			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
-			.putExtra(ConnectorConversationActivity.THREAD_ID, sourceRoomId)
-		fun open(state: Bundle? = null) =
-			Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent).also {
-				it.get().setTheme(R.style.BriarTheme)
-				it.create(state).start().resume().visible()
-				ShadowLooper.idleMainLooper()
-			}
-		fun recreate(
-			from: ActivityController<ConnectorConversationActivity>,
-		): ActivityController<ConnectorConversationActivity> {
-			val saved = Bundle()
-			from.saveInstanceState(saved).pause().stop().destroy()
-			return open(saved)
-		}
-
-		fun search(from: ActivityController<ConnectorConversationActivity>) =
-			from.get().getActiveForwardDialog()!!.findViewById<EditText>(android.R.id.input)!!
+		installComponent(connector, Executor { it.run() })
 
 		val first = open()
 		first.get().onForwardMessageClicked(createMessageItem("Synthetic body"))
@@ -666,6 +633,103 @@ class ConnectorForwardTargetPickerTest {
 		assertEquals(4, lookups)
 		assertEquals(0, connector.sendAttempts)
 	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun rotatingDuringTheRestoredLookupKeepsThePickerAndQuery() {
+		var lookups = 0
+		var targets = listOf(createThread(targetRoomId, "Target"))
+		val connector = FakeMatrixConnector(
+			threadsProvider = {
+				lookups++
+				targets
+			},
+		)
+		connector.messages = listOf(syntheticSource())
+		val queued = mutableListOf<Runnable>()
+		installComponent(connector, Executor { queued.add(it) })
+
+		// Runs what is queued now, leaving anything those tasks queue for the next call.
+		fun runQueued() {
+			val tasks = queued.toList()
+			queued.clear()
+			tasks.forEach { it.run() }
+			ShadowLooper.idleMainLooper()
+		}
+
+		val first = open()
+		runQueued()
+		first.get().onForwardMessageClicked(createMessageItem("Synthetic body"))
+		runQueued()
+		search(first).setText("targ")
+
+		val second = recreate(first)
+		runQueued()
+		assertNull(second.get().getActiveForwardDialog())
+		val third = recreate(second)
+		runQueued()
+		runQueued()
+		assertEquals("targ", search(third).text.toString())
+		// The first lookup and the third activity's; the abandoned one also ran but showed nothing.
+		assertEquals(3, lookups)
+
+		// A lookup that ends without targets is finished and is not repeated.
+		targets = emptyList()
+		val fourth = recreate(third)
+		runQueued()
+		runQueued()
+		assertNull(fourth.get().getActiveForwardDialog())
+		recreate(fourth)
+		runQueued()
+		runQueued()
+		assertEquals(4, lookups)
+		assertEquals(0, connector.sendAttempts)
+	}
+
+	private fun syntheticSource() = ConnectorMessage(
+		source = ConnectorSources.MATRIX,
+		threadId = sourceRoomId,
+		messageId = "$1",
+		dateSeconds = 1000,
+		isOutgoing = false,
+		text = "Synthetic body",
+		sourceMessageOrder = 1L,
+		type = ConnectorMessageType.TEXT,
+	)
+
+	private fun installComponent(connector: ReadOnlyConnector, executor: Executor) {
+		val app = RuntimeEnvironment.getApplication()
+			as ConnectorConversationActivityTest.LifecycleApplication
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(executor)
+	}
+
+	private fun open(state: Bundle? = null): ActivityController<ConnectorConversationActivity> {
+		val intent = Intent(
+			RuntimeEnvironment.getApplication(),
+			ConnectorConversationActivity::class.java,
+		)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, sourceRoomId)
+		return Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent).also {
+			it.get().setTheme(R.style.BriarTheme)
+			it.create(state).start().resume().visible()
+			ShadowLooper.idleMainLooper()
+		}
+	}
+
+	private fun recreate(
+		from: ActivityController<ConnectorConversationActivity>,
+	): ActivityController<ConnectorConversationActivity> {
+		val saved = Bundle()
+		from.saveInstanceState(saved).pause().stop().destroy()
+		return open(saved)
+	}
+
+	private fun search(from: ActivityController<ConnectorConversationActivity>) =
+		from.get().getActiveForwardDialog()!!.findViewById<EditText>(android.R.id.input)!!
 
 	private fun createThread(
 		id: String,

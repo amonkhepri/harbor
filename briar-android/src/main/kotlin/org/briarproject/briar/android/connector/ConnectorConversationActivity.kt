@@ -1129,6 +1129,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeForwardDialog?.dismiss()
 			activeForwardDialog = null
 			pendingForward = null
+			forwardLookup = null
 			forwardFailedSnackbar?.dismiss()
 			forwardFailedSnackbar = null
 			editFailedSnackbar?.dismiss()
@@ -1329,7 +1330,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		// Only the source message and filter text survive, never a chosen target or confirmation.
 		val openForward = activeForwardDialog?.takeIf { it.isShowing }
 		val forward = if (openForward == null) {
-			pendingForward
+			forwardLookup ?: pendingForward
 		} else {
 			forwardMessageId?.let {
 				val search = openForward.findViewById<EditText>(android.R.id.input)
@@ -3619,6 +3620,9 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	/** Source message ID and filter text of a picker waiting for its message to load again. */
 	private var pendingForward: Pair<String, String>? = null
+
+	/** The same pair while the target lookup is in flight, so another rotation keeps it. */
+	private var forwardLookup: Pair<String, String>? = null
 	private var editFailedSnackbar: Snackbar? = null
 
 	internal fun getEditFailedSnackbar(): Snackbar? = editFailedSnackbar
@@ -3659,7 +3663,13 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		pendingForward = null
 		val sourceRoomId = threadId
+		val request = item.connectorMessageId to query
+		forwardLookup = request
+		fun finishLookup() {
+			if (forwardLookup === request) forwardLookup = null
+		}
 		fun showFailure() {
+			finishLookup()
 			if (isFinishing || isDestroyed || !::list.isInitialized) return
 			BriarSnackbarBuilder()
 				.setAction(R.string.connector_conversation_retry_refresh) {
@@ -3687,6 +3697,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			runOnUiThread {
 				if (isFinishing || isDestroyed || threadId != sourceRoomId) return@runOnUiThread
 				if (targets == null) return@runOnUiThread showFailure()
+				finishLookup()
 				if (targets.isEmpty()) {
 					if (::list.isInitialized) {
 						BriarSnackbarBuilder().make(
