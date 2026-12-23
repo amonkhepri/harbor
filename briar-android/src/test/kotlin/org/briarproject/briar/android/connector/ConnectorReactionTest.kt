@@ -1,22 +1,32 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Application
+import android.widget.Button
+import android.widget.FrameLayout
+import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.never
+import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoMoreInteractions
 import org.mockito.Mockito.withSettings
+import org.mockito.Mockito.`when`
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+import org.robolectric.util.ReflectionHelpers.setField
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
@@ -134,6 +144,104 @@ class ConnectorReactionTest {
 	@Test
 	fun rejectedReactionRemovalCanBeRetried() {
 		assertReactionRetry(isRemove = true)
+	}
+
+	@Test
+	fun failedReactionAddCanBeRetriedOnceFromTheSnackbar() {
+		assertSnackbarRetry(isRemove = false)
+	}
+
+	@Test
+	fun failedReactionRemovalCanBeRetriedOnceFromTheSnackbar() {
+		assertSnackbarRetry(isRemove = true)
+	}
+
+	@Test
+	fun reactionRetryIsIgnoredAfterRoomLeaveSessionLossOrDestroy() {
+		val (activity, connector, pending) = attachReactingActivity()
+		val sender = connector as ConnectorReactionSender
+		fun failThenTapRetry(makeStale: () -> Unit) {
+			activity.confirmReaction("room", "a", "👍")
+			pending.removeAt(0).run()
+			ShadowLooper.idleMainLooper()
+			val action = activity.retryAction()
+			makeStale()
+			action.performClick()
+			assertTrue(pending.isEmpty())
+		}
+
+		failThenTapRetry { setField(activity, "threadId", "other") }
+		setField(activity, "threadId", "room")
+		failThenTapRetry { `when`(connector.isSessionExpired()).thenReturn(true) }
+		`when`(connector.isSessionExpired()).thenReturn(false)
+		failThenTapRetry { activity.finish() }
+
+		verify(sender, times(3)).sendReaction("room", "a", "👍")
+	}
+
+	private fun assertSnackbarRetry(isRemove: Boolean) {
+		val (activity, connector, pending) = attachReactingActivity()
+		val sender = connector as ConnectorReactionSender
+		val remover = connector as ConnectorReactionRemover
+		`when`(sender.sendReaction("room", "a", "👍")).thenReturn(false, true)
+		`when`(remover.removeReaction("room", "a", "👍")).thenReturn(false, true)
+
+		activity.confirmReaction("room", "a", "👍", isRemove)
+		pending.removeAt(0).run()
+		ShadowLooper.idleMainLooper()
+		val action = activity.retryAction()
+		action.performClick()
+		action.performClick()
+		assertEquals(1, pending.size)
+		pending.removeAt(0).run()
+		ShadowLooper.idleMainLooper()
+
+		assertTrue(pending.isEmpty())
+		if (isRemove) {
+			verify(remover, times(2)).removeReaction("room", "a", "👍")
+			verify(sender, never()).sendReaction("room", "a", "👍")
+		} else {
+			verify(sender, times(2)).sendReaction("room", "a", "👍")
+			verify(remover, never()).removeReaction("room", "a", "👍")
+		}
+	}
+
+	private fun ConnectorConversationActivity.retryAction(): Button {
+		val action = getReactionFailedSnackbar()!!.view
+			.findViewById<Button>(com.google.android.material.R.id.snackbar_action)
+		assertEquals(getString(R.string.connector_conversation_retry_refresh), action.text.toString())
+		return action
+	}
+
+	private fun attachReactingActivity(): Triple<
+		ConnectorConversationActivity,
+		ReadOnlyConnector,
+		MutableList<Runnable>,
+		> {
+		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val list = BriarRecyclerView(activity)
+		FrameLayout(activity).apply { id = android.R.id.content }.addView(list)
+		val connector = mock(
+			ReadOnlyConnector::class.java,
+			withSettings().extraInterfaces(
+				ConnectorReactionSender::class.java,
+				ConnectorReactionRemover::class.java,
+			),
+		)
+		`when`(connector.isEnabled()).thenReturn(true)
+		`when`(connector.isAuthorized()).thenReturn(true)
+		mapOf(
+			"list" to list,
+			"connector" to connector,
+			"reactionSender" to connector,
+			"reactionRemover" to connector,
+			"threadId" to "room",
+		).forEach { (name, value) -> setField(activity, name, value) }
+		val pending = mutableListOf<Runnable>()
+		activity.ioExecutor = Executor { pending.add(it) }
+		return Triple(activity, connector, pending)
 	}
 
 	private fun assertReactionRetry(isRemove: Boolean) {

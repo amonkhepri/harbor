@@ -1119,6 +1119,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			editFailedSnackbar = null
 			deleteFailedSnackbar?.dismiss()
 			deleteFailedSnackbar = null
+			reactionFailedSnackbar?.dismiss()
+			reactionFailedSnackbar = null
 			activeDownloadNoticeDialog?.dismiss()
 			activeDownloadNoticeDialog = null
 			activeDownloadedFilesDialog?.dismiss()
@@ -2149,6 +2151,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		editFailedSnackbar = null
 		deleteFailedSnackbar?.dismiss()
 		deleteFailedSnackbar = null
+		reactionFailedSnackbar?.dismiss()
+		reactionFailedSnackbar = null
 		saveFileSnackbar?.dismiss()
 		saveFileSnackbar = null
 		loadFailedSnackbar?.dismiss()
@@ -3559,6 +3563,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun getDeleteFailedSnackbar(): Snackbar? = deleteFailedSnackbar
 
 	private var forwardFailedSnackbar: Snackbar? = null
+	private var reactionFailedSnackbar: Snackbar? = null
+
+	internal fun getReactionFailedSnackbar(): Snackbar? = reactionFailedSnackbar
 
 	internal fun getForwardFailedSnackbar(): Snackbar? = forwardFailedSnackbar
 	internal fun getActiveForwardDialog(): AlertDialog? = activeForwardDialog
@@ -3772,6 +3779,16 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (!isRemove && sender == null) return
 		val flightKey = "$targetThreadId:$connectorMessageId:$reaction"
 		if (!inFlightReactions.add(flightKey)) return
+		val sourceConnector = connector
+		fun isStale() = isFinishing ||
+			isDestroyed ||
+			threadId != targetThreadId ||
+			connector !== sourceConnector ||
+			sourceConnector == null ||
+			!sourceConnector.isEnabled() ||
+			!sourceConnector.isAuthorized() ||
+			sourceConnector.isSessionExpired()
+
 		fun showFailure() {
 			if (isFinishing || isDestroyed || !::list.isInitialized) return
 			val errorRes = if (isRemove) {
@@ -3779,7 +3796,18 @@ class ConnectorConversationActivity : BriarActivity() {
 			} else {
 				R.string.connector_conversation_reaction_failed
 			}
-			Snackbar.make(list, errorRes, Snackbar.LENGTH_LONG).show()
+			val builder = BriarSnackbarBuilder()
+			if (!isStale()) {
+				var retried = false
+				builder.setAction(R.string.connector_conversation_retry_refresh) {
+					if (!retried && !isStale()) {
+						retried = true
+						confirmReaction(targetThreadId, connectorMessageId, reaction, isRemove)
+					}
+				}
+			}
+			reactionFailedSnackbar = builder.make(list, errorRes, Snackbar.LENGTH_LONG)
+				.apply { show() }
 		}
 
 		try {
