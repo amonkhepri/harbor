@@ -48,6 +48,10 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		internal const val MAX_IMAGE_DIMENSION = 2048
 		private const val STATE_QUARTER_TURNS = "connector.QUARTER_TURNS"
 
+		/** The downloader stages each attachment as `<random UUID>_<name>`. */
+		private val STAGING_PREFIX =
+			Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_")
+
 		internal fun intent(context: Context, file: File): Intent =
 			Intent(context, ConnectorImageViewerActivity::class.java)
 				.putExtra(EXTRA_IMAGE_PATH, file.absolutePath)
@@ -216,7 +220,8 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			?: return onSaveResult(ConnectorCachedFileCopy.Result.MISSING_SOURCE)
 		if (!saveFile.beginPick("", source, null)) return
 		val mime = ConnectorCachedFileCopy.mimeType(image.mimeType, source.name)
-		val name = ConnectorCachedFileCopy.suggestedName(source.name, mime)
+		val attachmentName = source.name.replaceFirst(STAGING_PREFIX, "")
+		val name = ConnectorCachedFileCopy.suggestedName(attachmentName, mime)
 		val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
 			.setType(mime).putExtra(Intent.EXTRA_TITLE, name)
 		runCatching { saveLauncher.launch(intent) }.onFailure {

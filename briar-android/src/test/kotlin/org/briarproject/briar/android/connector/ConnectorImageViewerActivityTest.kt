@@ -57,6 +57,7 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
@@ -516,8 +517,8 @@ class ConnectorImageViewerActivityTest {
 	private fun picked(code: Int = Activity.RESULT_OK) =
 		ActivityResult(code, Intent().setData(destination))
 
-	private fun stagedPng(folder: String) = File(cacheDir, "matrix_attachments/$folder/photo.png")
-		.apply {
+	private fun stagedPng(folder: String, name: String = "photo.png") =
+		File(cacheDir, "matrix_attachments/$folder/$name").apply {
 			parentFile!!.mkdirs()
 			outputStream().use { assertTrue(bitmap().compress(Bitmap.CompressFormat.PNG, 100, it)) }
 		}
@@ -558,7 +559,10 @@ class ConnectorImageViewerActivityTest {
 
 	@Test
 	fun saveMenuLaunchesCreateDocumentOnceAndCancelWritesNothing() {
-		val (activity, viewer) = openViewer(stagedPng("cancel"), null)
+		val (activity, viewer) = openViewer(
+			stagedPng("cancel", "${UUID.randomUUID()}_photo.png"),
+			null,
+		)
 		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
 		toolbar.menu.addImageSave(viewer.image.value as ImageState.Loaded, activity::saveCopy)
 		val item = toolbar.menu.getItem(0)
