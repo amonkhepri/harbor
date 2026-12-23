@@ -733,6 +733,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var findFromDate: Button? = null
 	private var findToDate: Button? = null
 	private var findDateReset: Button? = null
+	private var findClear: Button? = null
+	private var clearingFind = false
 	private var findDateRange = ConnectorSearchDateRange()
 	private var findDatePickerDialog: DatePickerDialog? = null
 	private lateinit var findCount: TextView
@@ -893,6 +895,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		findToDate = findViewById(R.id.connectorConversationFindToDate)
 		findDateReset = findViewById(R.id.connectorConversationFindDateReset)
 		bindFindDateControls()
+		findClear = findViewById(R.id.connectorConversationFindClear)
+		findClear?.setOnClickListener { clearFindFilters() }
 		findCount = findViewById(R.id.connectorConversationFindCount)
 		findPrevious = findViewById(R.id.connectorConversationFindPrevious)
 		findNext = findViewById(R.id.connectorConversationFindNext)
@@ -2881,6 +2885,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun onFindQueryChanged() {
+		if (clearingFind) return
 		val isMatrix = connector?.source?.id == ConnectorSources.MATRIX_ID
 		searchState = searchState.withQuery(
 			findQuery.text.toString(),
@@ -2910,8 +2915,22 @@ class ConnectorConversationActivity : BriarActivity() {
 		findBackCallback.isEnabled = false
 		findDatePickerDialog?.dismiss()
 		findDatePickerDialog = null
-		findDateRange = ConnectorSearchDateRange()
 		searchState = ConnectorConversationSearchState()
+		resetFindInputs()
+		updateFindUi()
+	}
+
+	private fun clearFindFilters() {
+		// Search once after every input is reset, never with a partially cleared filter.
+		clearingFind = true
+		resetFindInputs()
+		clearingFind = false
+		onFindQueryChanged()
+		findQuery.requestFocus()
+	}
+
+	private fun resetFindInputs() {
+		findDateRange = ConnectorSearchDateRange()
 		findQuery.setText("")
 		findSender?.setText("")
 		findAttachmentSuffix?.setText("")
@@ -2920,7 +2939,6 @@ class ConnectorConversationActivity : BriarActivity() {
 		findLinksOnly?.isChecked = false
 		findOutgoingOnly?.isChecked = false
 		findAcrossLines?.isChecked = false
-		updateFindUi()
 	}
 
 	/** Starts a fresh find over loaded messages, using the name that timeline rows show. */
@@ -3032,6 +3050,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		val hasDateRange = isMatrix && findDateRange.isActive
 		findDateReset?.visibility = if (hasDateRange) View.VISIBLE else View.GONE
 		findDateReset?.isEnabled = hasDateRange
+		findClear?.isEnabled = findDateRange.isActive ||
+			listOf(findQuery, findSender, findAttachmentSuffix).any { !it?.text.isNullOrEmpty() } ||
+			listOf(findWholeWord, findMatchCase, findLinksOnly, findOutgoingOnly, findAcrossLines)
+				.any { it?.isChecked == true }
 		val countText = when {
 			!searchState.isActive -> ""
 			searchState.matchCount == 0 -> getString(R.string.connector_conversation_find_no_matches)

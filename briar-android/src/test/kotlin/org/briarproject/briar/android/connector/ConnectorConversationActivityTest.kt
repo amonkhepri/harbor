@@ -901,6 +901,87 @@ class ConnectorConversationActivityTest {
 
 	@Test
 	@Config(application = LifecycleApplication::class)
+	fun clearFiltersResetsEveryFindInputWithOneSearchAndKeepsBarOpen() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val messages = listOf(matrixMessage("\$m", 1_700_000_000, "release notes"))
+		val connector = SyntheticMatrixReplyConnector({ messages })
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+			.also { it.get().setTheme(R.style.BriarTheme) }
+			.setup().get()
+		awaitAdapterRows(getField(activity, "adapter")) { rows ->
+			rows.any { it is ConnectorConversationRow.Message }
+		}
+		activity.onOptionsItemSelected(RoboMenuItem(R.id.action_find_connector_conversation))
+		val bar = activity.findViewById<View>(R.id.connectorConversationFindBar)
+		val clear = activity.findViewById<Button>(R.id.connectorConversationFindClear)
+		val count = activity.findViewById<TextView>(R.id.connectorConversationFindCount)
+		val texts = listOf(
+			R.id.connectorConversationFindQuery,
+			R.id.connectorConversationFindSender,
+			R.id.connectorConversationFindAttachmentSuffix,
+		).map { activity.findViewById<EditText>(it) }
+		val boxes = listOf(
+			R.id.connectorConversationFindWholeWord,
+			R.id.connectorConversationFindMatchCase,
+			R.id.connectorConversationFindAcrossLines,
+			R.id.connectorConversationFindLinksOnly,
+			R.id.connectorConversationFindOutgoingOnly,
+		).map { activity.findViewById<CheckBox>(it) }
+		fun pickDate() {
+			val dialog = activity.showFindDatePicker(isEnd = false)!!
+			dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+			ShadowLooper.idleMainLooper()
+		}
+		fun assertCleared() {
+			assertTrue(texts.all { it.text.isEmpty() })
+			assertTrue(boxes.none { it.isChecked })
+			assertFalse(getField<ConnectorSearchDateRange>(activity, "findDateRange").isActive)
+			assertFalse(getField<ConnectorConversationSearchState>(activity, "searchState").isActive)
+			assertEquals("", count.text.toString())
+			assertFalse(clear.isEnabled)
+			assertEquals(View.VISIBLE, bar.visibility)
+			assertTrue(texts.first().isFocused)
+		}
+
+		assertFalse(clear.isEnabled)
+		val setters = texts.map { { it.setText("release") } } +
+			boxes.map { { it.isChecked = true } } + { pickDate() }
+		for (set in setters) {
+			set()
+			assertTrue(clear.isEnabled)
+			clear.performClick()
+			assertCleared()
+		}
+
+		setters.forEach { it() }
+		var countWrites = 0
+		count.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				countWrites++
+			}
+		})
+		clear.performClick()
+		assertCleared()
+		assertEquals(1, countWrites)
+
+		texts.first().setText("release")
+		assertEquals("1/1", count.text.toString())
+		activity.onBackPressedDispatcher.onBackPressed()
+		assertEquals(View.GONE, bar.visibility)
+		assertFalse(clear.isEnabled)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
 	fun backClosesFindBarBeforeLeavingConversation() {
 		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
 		val connector = SyntheticMatrixReplyConnector({ emptyList() })

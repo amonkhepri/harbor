@@ -12,4 +12,5 @@
 	<string name="connector_conversation_find_to_date">To date</string>
 	<string name="connector_conversation_find_to_date_value">To %1$s</string>
 	<string name="connector_conversation_find_date_reset">Reset</string>
+	<string name="connector_conversation_find_clear_filters">Clear filters</string>
 </resources>
