@@ -15,12 +15,14 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.Toolbar
+import androidx.core.graphics.ColorUtils
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import com.github.chrisbanes.photoview.PhotoView
+import com.google.android.material.shape.MaterialShapeDrawable
 import org.briarproject.briar.R
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -340,6 +342,15 @@ class ConnectorImageViewerActivityTest {
 			assertSame(source, (photo.drawable as BitmapDrawable).bitmap)
 			assertArrayEquals(original, pixels())
 		}
+	}
+
+	@Test
+	fun toolbarStaysReadableOverLightBackdrop() {
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		val scrim = (toolbar.background as MaterialShapeDrawable).fillColor!!.defaultColor
+		val bar = ColorUtils.compositeColors(scrim, Color.WHITE)
+		// The title, up arrow and menu controls are all white.
+		assertTrue(ColorUtils.calculateContrast(Color.WHITE, bar) >= 4.5)
 	}
 
 	@Test
