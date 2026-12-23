@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * In-memory store for room-qualified text drafts across conversation navigation (MX-049).
@@ -12,15 +13,17 @@ internal object ConnectorDraftStore {
 	private data class Key(val sourceId: String, val threadId: String)
 
 	private val drafts = ConcurrentHashMap<Key, String>()
-	private val generations = ConcurrentHashMap<String, Int>()
-	private val restoreListeners = CopyOnWriteArraySet<() -> Unit>()
+	private val sends = AtomicInteger()
+	private val clearedAt = ConcurrentHashMap<String, Int>()
+	private val restored = ConcurrentHashMap<Key, Pair<String, Int>>()
+	private val restoreListeners = CopyOnWriteArraySet<(String?) -> Unit>()
 
-	/** [listener] runs after unsent text was put back, on the thread that restored it. */
-	fun addRestoreListener(listener: () -> Unit) {
+	/** [listener] gets the replaced draft after unsent text was put back, on that thread. */
+	fun addRestoreListener(listener: (String?) -> Unit) {
 		restoreListeners.add(listener)
 	}
 
-	fun removeRestoreListener(listener: () -> Unit) {
+	fun removeRestoreListener(listener: (String?) -> Unit) {
 		restoreListeners.remove(listener)
 	}
 
@@ -44,23 +47,28 @@ internal object ConnectorDraftStore {
 		drafts.remove(Key(sourceId, threadId))
 	}
 
-	/** Changes whenever [clearSource] drops a source's drafts, e.g. on sign-out. */
-	fun sourceGeneration(sourceId: String?): Int = sourceId?.let { generations[it] } ?: 0
+	/** Numbers a send, ordering it against other sends and [clearSource]. */
+	fun nextSend(): Int = sends.incrementAndGet()
 
-	/** Puts unsent text back unless a newer draft exists or the source was cleared since. */
+	/** Puts unsent text over nothing or an older send's restored text, never a typed draft. */
 	@Synchronized
-	fun restoreUnsentDraft(sourceId: String?, threadId: String?, draft: String, generation: Int) {
+	fun restoreUnsentDraft(sourceId: String?, threadId: String?, draft: String, send: Int) {
 		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty() || draft.isEmpty()) return
-		if (sourceGeneration(sourceId) != generation) return
-		if (drafts.putIfAbsent(Key(sourceId, threadId), draft) == null) {
-			restoreListeners.forEach { it() }
-		}
+		if (send < (clearedAt[sourceId] ?: 0)) return
+		val key = Key(sourceId, threadId)
+		val current = drafts[key]
+		val (text, from) = restored[key] ?: (null to 0)
+		if (current != null && (current != text || send < from)) return
+		drafts[key] = draft
+		restored[key] = draft to send
+		restoreListeners.forEach { it(current) }
 	}
 
 	@Synchronized
 	fun clearSource(sourceId: String?) {
 		if (sourceId.isNullOrEmpty()) return
-		generations[sourceId] = sourceGeneration(sourceId) + 1
+		clearedAt[sourceId] = nextSend()
+		restored.keys.removeAll { it.sourceId == sourceId }
 		val iterator = drafts.entries.iterator()
 		while (iterator.hasNext()) {
 			if (iterator.next().key.sourceId == sourceId) {
@@ -71,5 +79,6 @@ internal object ConnectorDraftStore {
 
 	fun clearAll() {
 		drafts.clear()
+		restored.clear()
 	}
 }

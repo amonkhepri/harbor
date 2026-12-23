@@ -715,7 +715,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var sendButton: Button
 	private lateinit var attachButton: ImageButton
 	private var sendInFlight = false
-	private val draftRestoreListener: () -> Unit = { showRestoredDraft() }
+	private val draftRestoreListener: (String?) -> Unit = { showRestoredDraft(it) }
 	private lateinit var imageUpload: ConnectorImageUploadState
 	private lateinit var findBar: View
 	private val findBackCallback = object : OnBackPressedCallback(false) {
@@ -1357,7 +1357,6 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun reloadOnResume() {
-		// Covers a screen recreated from saved state that predates the restored text.
 		showRestoredDraft()
 		val returningFromBackground = consumeForegroundReturn()
 		if (connector?.isSessionExpired() == false &&
@@ -1377,11 +1376,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		super.onPause()
 	}
 
-	/** Fills an empty, idle composer, whose next save would otherwise drop the draft (MX-277). */
-	private fun showRestoredDraft() {
-		if (::composeText.isInitialized && !sendInFlight && composeText.text.isNullOrEmpty()) {
-			restoreDraft(null)
-		}
+	/** Fills an idle composer that is empty or shows the [replaced] draft (MX-277). */
+	private fun showRestoredDraft(replaced: String? = null) {
+		if (!::composeText.isInitialized || sendInFlight) return
+		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+		val own = ConnectorDraftStore.getDraft(sourceId, threadId)
+		val shown = composeText.text?.toString().orEmpty()
+		if (shown.isEmpty() || (own != null && shown == replaced)) restoreDraft(null)
 	}
 
 	internal fun restoreDraft(state: Bundle?) {
@@ -3070,7 +3071,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		setComposeEnabled(false)
 		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
 		ConnectorDraftStore.clearDraft(sourceId, threadId)
-		val draftGeneration = ConnectorDraftStore.sourceGeneration(sourceId)
+		val sendNumber = ConnectorDraftStore.nextSend()
 		val owner = connector
 		val target = replyTarget
 		val replyToId = target?.messageId
@@ -3088,12 +3089,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		// The composer is gone, so keep failed text for the next visit to this room (MX-277).
 		fun keepUnsentText() {
 			if (owner?.isEnabled() == true && owner.isAuthorized()) {
-				ConnectorDraftStore.restoreUnsentDraft(
-					sourceId,
-					activeThreadId,
-					composed,
-					draftGeneration,
-				)
+				ConnectorDraftStore
+					.restoreUnsentDraft(sourceId, activeThreadId, composed, sendNumber)
 			}
 		}
 		try {
@@ -3456,7 +3453,6 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (enabled) R.string.connector_conversation_send else R.string.connector_message_sending,
 		)
 		updateDiscardDraftItem()
-		// A failure restored during an upload had to wait until the composer was idle.
 		if (enabled) showRestoredDraft()
 	}
 

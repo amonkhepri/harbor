@@ -399,6 +399,9 @@ class ConnectorConversationDraftTest {
 		setField(activity, "mDestroyed", true)
 	}
 
+	private fun storeDraft(text: String) =
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!room1:matrix.org", text)
+
 	private fun reopen(): ConnectorConversationActivity =
 		createActivity().also { it.restoreDraft(null) }
 
@@ -427,11 +430,7 @@ class ConnectorConversationDraftTest {
 	@Test
 	fun failedSendAfterLeavingKeepsNewerDraft() {
 		val composer = sendAndLeave("Old text", sent = false) {
-			ConnectorDraftStore.setDraft(
-				ConnectorSources.MATRIX_ID,
-				"!room1:matrix.org",
-				"Newer draft",
-			)
+			storeDraft("Newer draft")
 		}
 
 		assertEquals("Newer draft", composer)
@@ -439,17 +438,12 @@ class ConnectorConversationDraftTest {
 
 	@Test
 	fun failedSendAfterSignOutDoesNotRestoreText() {
-		val composer = sendAndLeave("Private text", sent = false) {
-			fakeConnector.authorized = false
-		}
-
-		assertEquals("", composer)
+		assertEquals("", sendAndLeave("Private text", false) { fakeConnector.authorized = false })
 	}
 
 	@Test
 	fun failedSendAfterSignOutAndBackInDoesNotRestoreText() {
 		val composer = sendAndLeave("Private text", sent = false) {
-			// Sign-out clears the source; the next session is authorized again.
 			ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID)
 		}
 
@@ -497,13 +491,24 @@ class ConnectorConversationDraftTest {
 	}
 
 	@Test
+	fun newerFailedSendWinsInEitherCompletionOrder() {
+		fakeConnector.sendResult = false
+		for (first in listOf(0, 1)) {
+			ConnectorDraftStore.clearAll()
+			sendThenDestroy("Older")
+			sendThenDestroy("Newer")
+			val reopened = reopen()
+			work.removeAt(first).run()
+			work.removeAt(0).run()
+			pause(reopened)
+			assertEquals("Newer", getComposeText(reopen()).text.toString())
+		}
+	}
+
+	@Test
 	fun resumeShowsRestoredTextInEmptyComposer() {
 		val activity = createActivity()
-		ConnectorDraftStore.setDraft(
-			ConnectorSources.MATRIX_ID,
-			"!room1:matrix.org",
-			"Unsent text",
-		)
+		storeDraft("Unsent text")
 
 		activity.reloadOnResume()
 
@@ -536,11 +541,7 @@ class ConnectorConversationDraftTest {
 		}
 		val state = Bundle()
 		state.putBundle("android:viewHierarchyState", attached().window.saveHierarchyState())
-		ConnectorDraftStore.setDraft(
-			ConnectorSources.MATRIX_ID,
-			"!room1:matrix.org",
-			"Unsent text",
-		)
+		storeDraft("Unsent text")
 		val recreated = attached()
 
 		ConnectorConversationActivity::class.java
