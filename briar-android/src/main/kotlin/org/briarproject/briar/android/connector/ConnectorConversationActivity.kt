@@ -1715,6 +1715,27 @@ class ConnectorConversationActivity : BriarActivity() {
 		return true
 	}
 
+	private fun canMentionMember(): Boolean = ::composeBar.isInitialized &&
+		composeBar.visibility == View.VISIBLE &&
+		composeText.isEnabled &&
+		!sendInFlight &&
+		canViewRoomMembers()
+
+	/** Types the member's Matrix ID over the composer selection, spaced from adjacent words. */
+	private fun mentionRoomMember(userId: String) {
+		val text = composeText.text ?: return
+		val first = composeText.selectionStart
+		val second = composeText.selectionEnd
+		val start = if (first < 0 || second < 0) text.length else minOf(first, second)
+		val end = if (first < 0 || second < 0) text.length else maxOf(first, second)
+		val before = if (start > 0 && !text[start - 1].isWhitespace()) " " else ""
+		val after = if (end < text.length && text[end].isWhitespace()) "" else " "
+		val mention = before + userId + after
+		composeText.requestFocus()
+		text.replace(start, end, mention)
+		composeText.setSelection(start + mention.length)
+	}
+
 	internal class MemberListView(context: Context) : LinearLayout(context) {
 		companion object {
 			internal fun findIn(dialog: AlertDialog): MemberListView? {
@@ -1742,6 +1763,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		val footer = TextView(context).apply { visibility = View.GONE }
 		val findMessages = Button(context).apply {
 			setText(R.string.connector_room_member_find_messages)
+			visibility = View.GONE
+		}
+		val mention = Button(context).apply {
+			setText(R.string.connector_room_member_mention)
 			visibility = View.GONE
 		}
 		val scroll = ScrollView(context)
@@ -1777,6 +1802,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			scroll.addView(scrollContent, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 			addView(findMessages, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+			addView(mention, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
 		}
 
 		fun setFilterWatcher(watcher: TextWatcher?) {
@@ -1897,6 +1923,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		fun updateMemberActions(selected: ConnectorRoomMembers.Member?) {
 			content.findMessages.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			content.findMessages.isEnabled = loadedMembers && selected != null
+			val mentionable = loadedMembers && canMentionMember()
+			content.mention.visibility = if (mentionable) View.VISIBLE else View.GONE
+			content.mention.isEnabled = mentionable &&
+				selected != null &&
+				canonicalMemberUserId(selected.userId) != null
 			val copyButton = dialog.getButton(DialogInterface.BUTTON_NEUTRAL) ?: return
 			copyButton.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			copyButton.isEnabled = loadedMembers &&
@@ -1988,6 +2019,15 @@ class ConnectorConversationActivity : BriarActivity() {
 				content.selectedMember?.let {
 					dialog.dismiss()
 					findMessagesFrom(it)
+				}
+			}
+		}
+		content.mention.setOnClickListener {
+			onAction {
+				val userId = canonicalMemberUserId(content.selectedMember?.userId)
+				if (userId != null && canMentionMember()) {
+					dialog.dismiss()
+					mentionRoomMember(userId)
 				}
 			}
 		}
