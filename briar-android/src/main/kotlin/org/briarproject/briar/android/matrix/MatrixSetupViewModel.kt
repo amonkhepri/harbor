@@ -14,6 +14,7 @@ import org.briarproject.briar.api.matrix.MatrixVerificationSessionHandle
 import org.briarproject.briar.api.matrix.MatrixVerificationState
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
+import java.util.logging.Logger
 
 internal enum class MatrixSetupStep { HOMESERVER, CREDENTIALS, READY, UNAVAILABLE }
 
@@ -94,7 +95,8 @@ internal class MatrixSetupViewModel(
 		if (trimmed.startsWith("@")) {
 			val directChat = try {
 				session.prepareDirectChat(trimmed)
-			} catch (_: RuntimeException) {
+			} catch (e: RuntimeException) {
+				logFailure(MatrixSetupStep.READY.name, e)
 				null
 			}
 			if (directChat == null) {
@@ -112,7 +114,8 @@ internal class MatrixSetupViewModel(
 		}
 		val join = try {
 			session.prepareJoinRoom(trimmed)
-		} catch (_: RuntimeException) {
+		} catch (e: RuntimeException) {
+			logFailure(MatrixSetupStep.READY.name, e)
 			mutableState.value = failureState(state.value ?: MatrixSetupState())
 			return
 		}
@@ -316,6 +319,9 @@ internal class MatrixSetupViewModel(
 	) {
 		if (!enabled || state.value?.busy == true) return
 		val previous = state.value ?: MatrixSetupState()
+		// A fixed category naming where the action began; never derived from user input.
+		val step = previous.snapshot?.takeUnless { startingSession }?.let(::setupStep)?.name
+			?: "START"
 		mutableState.value =
 			previous.copy(
 				busy = true,
@@ -335,8 +341,12 @@ internal class MatrixSetupViewModel(
 					} catch (_: Exception) {
 						null
 					}
+					val snapshot = session.getSnapshot()
+					if (snapshot.errorDetail != RecoverableErrorDetail.NONE) {
+						LOG.warning("Matrix setup failed: step=$step detail=${snapshot.errorDetail}")
+					}
 					MatrixSetupState(
-						session.getSnapshot(),
+						snapshot,
 						started = true,
 						roomJoined = joiningRoom,
 						openedRoomId = openingRoomId?.invoke(),
@@ -353,8 +363,10 @@ internal class MatrixSetupViewModel(
 							current.verificationState
 						},
 					)
-				} catch (_: Exception) {
-					// SDK exceptions may contain credentials or server responses. Do not log them.
+				} catch (e: Exception) {
+					// SDK exceptions may contain credentials or server responses, so only
+					// class names are logged.
+					logFailure(step, e)
 					// A failed start() must be retryable; a failed later action must not re-trigger start().
 					val current = mutableState.value ?: previous
 					val stillStarted = if (startingSession) false else current.started
@@ -382,7 +394,8 @@ internal class MatrixSetupViewModel(
 				}
 				mutableState.postValue(result)
 			}
-		} catch (_: RuntimeException) {
+		} catch (e: RuntimeException) {
+			logFailure(step, e)
 			val current = mutableState.value ?: previous
 			val stillStarted = if (startingSession) false else current.started
 			val stateToFail = if (reconcileLogoutFailure) {
@@ -402,6 +415,14 @@ internal class MatrixSetupViewModel(
 		}
 	}
 
+	/** Never pass the throwable or its message to the logger: both may carry secrets. */
+	private fun logFailure(step: String, failure: Throwable) {
+		val cause = failure.cause?.javaClass?.name ?: "none"
+		LOG.warning(
+			"Matrix setup failed: step=$step error=${failure.javaClass.name} cause=$cause",
+		)
+	}
+
 	private fun failureState(previous: MatrixSetupState, directChatFailed: Boolean = false) =
 		MatrixSetupState(
 			snapshot = previous.snapshot ?: MatrixAuthSession.Snapshot(
@@ -414,4 +435,8 @@ internal class MatrixSetupViewModel(
 			deviceTrustState = previous.deviceTrustState,
 			verificationState = previous.verificationState,
 		)
+
+	private companion object {
+		val LOG: Logger = Logger.getLogger(MatrixSetupViewModel::class.java.name)
+	}
 }
