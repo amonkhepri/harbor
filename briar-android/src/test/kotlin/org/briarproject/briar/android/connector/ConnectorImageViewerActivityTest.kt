@@ -32,6 +32,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import com.github.chrisbanes.photoview.PhotoView
 import com.google.android.material.shape.MaterialShapeDrawable
+import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.junit.Assert.assertArrayEquals
@@ -40,6 +41,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.robolectric.Robolectric
@@ -569,7 +571,7 @@ class ConnectorImageViewerActivityTest {
 		val (first, viewer) = openViewer(file, null)
 		viewer.rotateQuarterTurn()
 		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
-		toolbar.menu.addImageSave(null, first::saveCopy)
+		toolbar.menu.addImageSave(ImageState.Loading, file, first::saveCopy)
 		assertEquals(0, toolbar.menu.size())
 		val saved = Bundle().also { first.saveViewer(it) }
 
@@ -590,7 +592,7 @@ class ConnectorImageViewerActivityTest {
 			null,
 		)
 		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
-		toolbar.menu.addImageSave(viewer.image.value as ImageState.Loaded, activity::saveCopy)
+		toolbar.menu.addImageSave(viewer.image.value, null, activity::saveCopy)
 		val item = toolbar.menu.getItem(0)
 		assertEquals(activity.getString(R.string.connector_file_save_copy), item.title)
 		activity.saveResolver = resolver
@@ -637,6 +639,49 @@ class ConnectorImageViewerActivityTest {
 
 		Mockito.verifyNoInteractions(resolver)
 		assertFeedback(activity, R.string.connector_file_save_missing)
+	}
+
+	@Test
+	fun undecodableStagedImageCanStillBeSaved() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		// Robolectric otherwise creates a placeholder bitmap for arbitrary bytes.
+		ShadowBitmapFactory.setAllowInvalidImageData(false)
+		val file = File(cacheDir, "matrix_attachments/broken/${UUID.randomUUID()}_photo.jpg")
+		file.parentFile!!.mkdirs()
+		file.writeBytes(ByteArray(64) { 0x7f })
+		val (activity, viewer) = openViewer(file, null)
+		assertSame(ImageState.Failed, viewer.image.value)
+		val menu = viewerLayout().findViewById<Toolbar>(R.id.toolbar).menu
+		activity.onCreateOptionsMenu(menu)
+
+		assertEquals(1, menu.size())
+		val item = menu.getItem(0)
+		assertEquals(activity.getString(R.string.connector_file_save_copy), item.title)
+		assertTrue(menu.performIdentifierAction(item.itemId, 0))
+		val picker = shadowOf(activity).nextStartedActivityForResult.intent
+		assertEquals(Intent.ACTION_CREATE_DOCUMENT, picker.action)
+		assertEquals("photo.jpg", picker.getStringExtra(Intent.EXTRA_TITLE))
+		val output = ByteArrayOutputStream()
+		outputTo(output)
+		activity.saveResolver = resolver
+		activity.onSaveDocumentResult(picked())
+
+		assertArrayEquals(file.readBytes(), output.toByteArray())
+		assertFeedback(activity, R.string.connector_file_saved)
+	}
+
+	@Test
+	fun failedViewerWithoutAStagedFileOffersNoActions() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val outside = File(cacheDir, "outside.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+		val missing = File(cacheDir, "matrix_attachments/broken/gone.jpg")
+		for (file in listOf(missing, outside)) {
+			val (activity, viewer) = openViewer(file, null)
+			assertSame(ImageState.Failed, viewer.image.value)
+			val menu = viewerLayout().findViewById<Toolbar>(R.id.toolbar).menu
+			activity.onCreateOptionsMenu(menu)
+			assertEquals(0, menu.size())
+		}
 	}
 
 	@Test

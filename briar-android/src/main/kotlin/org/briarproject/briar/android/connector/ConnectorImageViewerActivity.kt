@@ -185,7 +185,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
 			menu.addImageBackdrop(loaded, lightBackdrop, ::toggleBackdrop)
 			menu.addImageDetails(this, loaded)
-			menu.addImageSave(loaded, ::saveCopy)
+			menu.addImageSave(viewer.image.value, stagedSource(), ::saveCopy)
 		}
 		return true
 	}
@@ -232,11 +232,11 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	private fun attachmentName(staged: File) = staged.name.replaceFirst(STAGING_PREFIX, "")
 
-	internal fun saveCopy(image: ImageState.Loaded) {
+	internal fun saveCopy(mimeType: String?) {
 		val source = stagedSource()?.takeIf { it.isFile }
 			?: return onSaveResult(ConnectorCachedFileCopy.Result.MISSING_SOURCE)
 		if (!saveFile.beginPick("", source, null)) return
-		val mime = ConnectorCachedFileCopy.mimeType(image.mimeType, source.name)
+		val mime = ConnectorCachedFileCopy.mimeType(mimeType, source.name)
 		val name = ConnectorCachedFileCopy.suggestedName(attachmentName(source), mime)
 		val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
 			.setType(mime).putExtra(Intent.EXTRA_TITLE, name)
@@ -333,10 +333,12 @@ internal fun Menu.addImageBackdrop(
 	}
 }
 
-internal fun Menu.addImageSave(image: ImageState.Loaded?, onSave: (ImageState.Loaded) -> Unit) {
-	if (image == null) return
+/** An image that failed to decode can still be saved, as long as its staged file exists. */
+internal fun Menu.addImageSave(state: ImageState?, source: File?, onSave: (String?) -> Unit) {
+	val image = state as? ImageState.Loaded
+	if (image == null && (state !is ImageState.Failed || source?.isFile != true)) return
 	add(R.string.connector_file_save_copy).setOnMenuItemClickListener {
-		onSave(image)
+		onSave(image?.mimeType)
 		true
 	}
 }
