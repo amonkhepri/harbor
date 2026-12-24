@@ -234,6 +234,13 @@ internal fun canCopyAsQuote(item: ConnectorConversationMessageItem): Boolean =
 		item.type == ConnectorMessageType.TEXT &&
 		item.text.isNotBlank()
 
+/** Sent or received Matrix text; local echoes and deleted rows have nothing to share. */
+internal fun canShareText(item: ConnectorConversationMessageItem): Boolean =
+	item.connectorSource == ConnectorSources.MATRIX &&
+		item.localEchoStatus == null &&
+		item.type == ConnectorMessageType.TEXT &&
+		item.text.isNotBlank()
+
 internal fun formatPlainQuotation(item: ConnectorConversationMessageItem): String? {
 	if (!canCopyAsQuote(item)) return null
 	val author = ConnectorConversationActivity.normalizeHeaderText(item.sender)
@@ -849,6 +856,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyQuoteClicked else null
 		adapter.onCopyFileNameClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyFileNameClicked else null
+		adapter.onShareTextClicked =
+			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareTextClicked else null
 		adapter.onRemoveFailedClicked = ::onRemoveFailedClicked
 		imageSender = connector as? ConnectorImageSender
 		fileSender = connector as? ConnectorFileSender
@@ -1189,6 +1198,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyQuoteClicked else null
 			adapter.onCopyFileNameClicked =
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyFileNameClicked else null
+			adapter.onShareTextClicked =
+				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareTextClicked else null
 			imageSender = connector as? ConnectorImageSender
 			fileSender = connector as? ConnectorFileSender
 			readMarker = connector as? ConnectorReadMarker
@@ -3699,6 +3710,29 @@ class ConnectorConversationActivity : BriarActivity() {
 				R.string.connector_quote_copied_toast,
 				Toast.LENGTH_SHORT,
 			).show()
+		}
+	}
+
+	/** Hands only the body to the system chooser: no sender, room or message identifiers. */
+	internal fun onShareTextClicked(item: ConnectorConversationMessageItem) {
+		if (isFinishing || isDestroyed) return
+		if (threadId.isNotEmpty() && item.connectorThreadId != threadId) return
+		// The row may have been edited or deleted while its menu was open.
+		val current = messageState.messages.firstOrNull {
+			it.localEchoStatus == null &&
+				it.connectorSource == item.connectorSource &&
+				it.connectorThreadId == item.connectorThreadId &&
+				it.connectorMessageId == item.connectorMessageId
+		} ?: item
+		if (!canShareText(current)) return
+		val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+			.putExtra(Intent.EXTRA_TEXT, current.text)
+		try {
+			startActivity(Intent.createChooser(send, null))
+		} catch (e: ActivityNotFoundException) {
+			BriarSnackbarBuilder()
+				.make(list, R.string.error_start_activity, Snackbar.LENGTH_SHORT)
+				.show()
 		}
 	}
 

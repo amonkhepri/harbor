@@ -62,6 +62,7 @@ internal class ConnectorConversationAdapter(
 	var onCopyQuoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onCopyFileNameClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	var onRemoveFailedClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
+	var onShareTextClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 ) : ListAdapter<ConnectorConversationRow, RecyclerView.ViewHolder>(RowCallback()) {
 
 	/** Tapping another participant's reaction chip joins it; null without that capability. */
@@ -145,6 +146,7 @@ internal class ConnectorConversationAdapter(
 			onLinkLongClicked = this@ConnectorConversationAdapter.onLinkLongClicked
 			onCopyQuoteClicked = this@ConnectorConversationAdapter.onCopyQuoteClicked
 			onCopyFileNameClicked = this@ConnectorConversationAdapter.onCopyFileNameClicked
+			onShareTextClicked = this@ConnectorConversationAdapter.onShareTextClicked
 		}
 	}
 
@@ -162,6 +164,7 @@ internal class ConnectorConversationAdapter(
 				it.onCopyClicked = onCopyClicked
 				it.onCopyQuoteClicked = onCopyQuoteClicked
 				it.onCopyFileNameClicked = onCopyFileNameClicked
+				it.onShareTextClicked = onShareTextClicked
 				it.onRemoveFailedClicked = onRemoveFailedClicked
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
@@ -240,6 +243,7 @@ internal class ConnectorConversationAdapter(
 		var onCopyFileNameClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onReactionAddClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
 		var onReactionRemoveClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
+		var onShareTextClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		var onLinkLongClicked: ((String) -> Unit)? = null
@@ -717,6 +721,7 @@ internal class ConnectorConversationAdapter(
 				val canCopy = onCopyClicked != null && item.type == ConnectorMessageType.TEXT
 				val canCopyQuote = onCopyQuoteClicked != null && canCopyAsQuote(item)
 				val canForward = onForwardClicked != null && item.type == ConnectorMessageType.TEXT
+				val canShare = onShareTextClicked != null && canShareText(item)
 				val canSaveCopy = onSaveCopyClicked != null &&
 					(item.type == ConnectorMessageType.FILE || item.type == ConnectorMessageType.PHOTO) &&
 					item.downloadState == ConnectorDownloadState.DOWNLOADED &&
@@ -734,6 +739,7 @@ internal class ConnectorConversationAdapter(
 						(if (canCopy) 1 else 0) +
 						(if (canCopyQuote) 1 else 0) +
 						(if (canForward) 1 else 0) +
+						(if (canShare) 1 else 0) +
 						(if (canSaveCopy) 1 else 0) +
 						(if (canCopyFileName) 1 else 0) +
 						(if (canRemoveFailed) 1 else 0)
@@ -751,6 +757,7 @@ internal class ConnectorConversationAdapter(
 							canCopyQuote,
 							canRemoveFailed,
 							canCopyFileName,
+							canShare,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
@@ -758,6 +765,7 @@ internal class ConnectorConversationAdapter(
 					canCopy -> onCopyClicked?.invoke(item)
 					canCopyQuote -> onCopyQuoteClicked?.invoke(item)
 					canForward -> onForwardClicked?.invoke(item)
+					canShare -> onShareTextClicked?.invoke(item)
 					canSaveCopy -> onSaveCopyClicked?.invoke(item)
 					canCopyFileName -> onCopyFileNameClicked?.invoke(item)
 				}
@@ -950,6 +958,7 @@ internal class ConnectorConversationAdapter(
 			canCopyQuote: Boolean = false,
 			canRemoveFailed: Boolean = false,
 			canCopyFileName: Boolean = false,
+			canShare: Boolean = false,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -976,6 +985,14 @@ internal class ConnectorConversationAdapter(
 					ACTION_COPY_QUOTE,
 					3,
 					R.string.connector_conversation_copy_quote,
+				)
+			}
+			if (canShare) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_SHARE_TEXT,
+					3,
+					R.string.connector_conversation_share_text,
 				)
 			}
 			if (canForward) {
@@ -1012,6 +1029,7 @@ internal class ConnectorConversationAdapter(
 					ACTION_COPY -> onCopyClicked?.invoke(item)
 					ACTION_COPY_QUOTE -> onCopyQuoteClicked?.invoke(item)
 					ACTION_COPY_FILE_NAME -> onCopyFileNameClicked?.invoke(item)
+					ACTION_SHARE_TEXT -> onShareTextClicked?.invoke(item)
 					ACTION_FORWARD -> onForwardClicked?.invoke(item)
 					ACTION_SAVE_COPY -> onSaveCopyClicked?.invoke(item)
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
@@ -1033,6 +1051,7 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_COPY_QUOTE = 7
 			const val ACTION_REMOVE_FAILED = 8
 			const val ACTION_COPY_FILE_NAME = 9
+			const val ACTION_SHARE_TEXT = 10
 		}
 	}
 
