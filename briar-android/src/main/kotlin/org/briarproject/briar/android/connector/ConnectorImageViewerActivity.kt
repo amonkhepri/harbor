@@ -24,6 +24,7 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.preference.PreferenceManager
 import com.github.chrisbanes.photoview.PhotoView
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.BuildConfig
@@ -47,6 +48,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		internal const val EXTRA_IMAGE_PATH = "connector.IMAGE_PATH"
 		internal const val MAX_IMAGE_DIMENSION = 2048
 		private const val STATE_QUARTER_TURNS = "connector.QUARTER_TURNS"
+		private const val PREF_LIGHT_BACKDROP = "connector.LIGHT_BACKDROP"
 
 		/** The downloader stages each attachment as `<random UUID>_<name>`. */
 		private val STAGING_PREFIX =
@@ -165,6 +167,11 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		ViewModelProvider(this)[ConnectorImageViewerState::class.java]
 	}
 	private var loaded: ImageState.Loaded? = null
+
+	/** The default preferences are cleared when the account is deleted. */
+	private val preferences by lazy { PreferenceManager.getDefaultSharedPreferences(this) }
+	internal val lightBackdrop: Boolean
+		get() = preferences.getBoolean(PREF_LIGHT_BACKDROP, false)
 	private val saveFile by lazy { ViewModelProvider(this)[ConnectorSaveFileState::class.java] }
 	private val saveLauncher =
 		registerForActivityResult(StartActivityForResult(), ::onSaveDocumentResult)
@@ -175,15 +182,18 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) {
 			menu.addImageFit(loaded) { findViewById<PhotoView>(R.id.connectorImageView).fitImage() }
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
-			menu.addImageBackdrop(loaded, viewer.lightBackdrop) {
-				viewer.lightBackdrop = !viewer.lightBackdrop
-				findViewById<View>(R.id.connectorImageRoot).showBackdrop(viewer.lightBackdrop)
-				invalidateOptionsMenu()
-			}
+			menu.addImageBackdrop(loaded, lightBackdrop, ::toggleBackdrop)
 			menu.addImageDetails(this, loaded)
 			menu.addImageSave(loaded, ::saveCopy)
 		}
 		return true
+	}
+
+	internal fun toggleBackdrop() {
+		val light = !lightBackdrop
+		preferences.edit().putBoolean(PREF_LIGHT_BACKDROP, light).apply()
+		findViewById<View>(R.id.connectorImageRoot).showBackdrop(light)
+		invalidateOptionsMenu()
 	}
 
 	override fun onCreate(state: Bundle?) {
@@ -196,7 +206,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		setContentView(R.layout.activity_connector_image_viewer)
 		// The overlay theme has no window action bar, so supply the toolbar for title and up.
 		setUpCustomToolbar(false)
-		findViewById<View>(R.id.connectorImageRoot).showBackdrop(viewer.lightBackdrop)
+		findViewById<View>(R.id.connectorImageRoot).showBackdrop(lightBackdrop)
 		val photoView: PhotoView = findViewById(R.id.connectorImageView)
 		val progress: ProgressBar = findViewById(R.id.connectorImageProgress)
 		val error: TextView = findViewById(R.id.connectorImageError)
@@ -379,9 +389,6 @@ internal class ConnectorImageViewerState(
 	) -> ImageState.Loaded? = { ConnectorImageViewerActivity.decodeImage(it) },
 ) : ViewModel() {
 	val image = MutableLiveData<ImageState>()
-
-	/** Kept for this viewer only, across recreation; never written to settings. */
-	var lightBackdrop = false
 
 	/** Session rotation from saved state, applied when a new viewer decodes the image. */
 	var restoredQuarterTurns = 0

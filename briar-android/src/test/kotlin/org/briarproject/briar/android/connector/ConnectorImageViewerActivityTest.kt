@@ -363,16 +363,16 @@ class ConnectorImageViewerActivityTest {
 		}
 		val zoomed = photo.displayRect.let { listOf(it.left, it.top, it.right, it.bottom) }
 		val toolbar = layout.findViewById<Toolbar>(R.id.toolbar)
-		val viewer = ConnectorImageViewerState()
+		var backdrop = false
 		toolbar.menu.addImageBackdrop(null, false) {}
 		assertEquals(0, toolbar.menu.size())
 
 		for (light in listOf(true, false)) {
 			toolbar.menu.clear()
 			val loaded = ImageState.Loaded(source, 4, 2, "image/png")
-			toolbar.menu.addImageBackdrop(loaded, viewer.lightBackdrop) {
-				viewer.lightBackdrop = !viewer.lightBackdrop
-				layout.showBackdrop(viewer.lightBackdrop)
+			toolbar.menu.addImageBackdrop(loaded, backdrop) {
+				backdrop = !backdrop
+				layout.showBackdrop(backdrop)
 			}
 			val item = toolbar.menu.getItem(0)
 			assertEquals(!light, item.isChecked)
@@ -385,6 +385,29 @@ class ConnectorImageViewerActivityTest {
 			assertEquals(zoomed, listOf(rect.left, rect.top, rect.right, rect.bottom))
 			assertSame(source, (photo.drawable as BitmapDrawable).bitmap)
 			assertArrayEquals(original, pixels())
+		}
+	}
+
+	@Test
+	fun backdropChoiceIsKeptForLaterViewersAndRecreation() {
+		val file = stagedPng("backdrop")
+		fun assertBackdrop(light: Boolean, activity: ConnectorImageViewerActivity) {
+			assertEquals(light, activity.lightBackdrop)
+			val root = activity.findViewById<View>(R.id.connectorImageRoot)
+			val expected = if (light) Color.WHITE else Color.BLACK
+			assertEquals(expected, (root.background as ColorDrawable).color)
+		}
+
+		val (first, _) = openViewer(file, null)
+		assertBackdrop(false, first)
+		for (light in listOf(true, false)) {
+			val (chooser, _) = openViewer(file, null)
+			chooser.toggleBackdrop()
+			assertBackdrop(light, chooser)
+
+			assertBackdrop(light, openViewer(stagedPng("other"), null).first)
+			val saved = Bundle().also { chooser.saveViewer(it) }
+			assertBackdrop(light, openViewer(file, saved).first)
 		}
 	}
 
