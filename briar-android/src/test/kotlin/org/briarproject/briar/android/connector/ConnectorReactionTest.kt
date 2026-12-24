@@ -17,6 +17,8 @@ import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
+import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
@@ -231,6 +233,132 @@ class ConnectorReactionTest {
 		assertEquals(
 			activity.getString(R.string.connector_room_member_id_copied),
 			ShadowToast.getTextOfLatestToast(),
+		)
+	}
+
+	@Test
+	fun reactionSenderListNamesKnownMembersAndKeepsOtherIds() {
+		val ids = listOf("@a:x.org", "@b:x.org", "@blank:x.org", "@gone:x.org")
+		val page = ConnectorRoomMembers.MemberPage(
+			listOf(member(ids[0], "Sam"), member(ids[1], "Sam"), member(ids[2], " ")),
+		)
+		val senders = openSenderList(ids, count = 6) { page }
+		val more = senders.activity.getString(R.string.connector_reaction_more_senders, 2)
+		assertEquals(ids + more, senders.rows())
+
+		senders.finishLoading()
+
+		assertEquals(
+			listOf("Sam (@a:x.org)", "Sam (@b:x.org)", ids[2], ids[3], more),
+			senders.rows(),
+		)
+		val list = senders.dialog.listView
+		list.performItemClick(list, 1, 1L)
+		val clipboard = senders.activity
+			.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		assertEquals(ids[1], clipboard.primaryClip!!.getItemAt(0).text.toString())
+	}
+
+	@Test
+	fun reactionSenderListKeepsIdsWhenTheMemberLoadFails() {
+		val ids = listOf("@a:x.org")
+		listOf<() -> ConnectorRoomMembers.MemberPage?>(
+			{ null },
+			{ throw IllegalStateException() },
+		).forEach { load ->
+			val senders = openSenderList(ids, load = load)
+			senders.finishLoading()
+			assertEquals(ids, senders.rows())
+		}
+	}
+
+	@Test
+	fun reactionSenderNamesAreDroppedAfterARoomSwitchOrSessionChange() {
+		val ids = listOf("@a:x.org")
+		val page = ConnectorRoomMembers.MemberPage(listOf(member(ids[0], "Sam")))
+
+		val switched = openSenderList(ids) { page }
+		setField(switched.activity, "threadId", "!other:x.org")
+		switched.finishLoading()
+		assertEquals(ids, switched.rows())
+
+		val replaced = openSenderList(ids) { page }
+		`when`(replaced.prepared.isCurrent()).thenReturn(false)
+		replaced.finishLoading()
+		assertEquals(ids, replaced.rows())
+		verify(replaced.prepared, never()).loadMembers(50)
+	}
+
+	private fun member(id: String, name: String) = ConnectorRoomMembers.Member(
+		id,
+		name,
+		ConnectorRoomMembers.Membership.JOINED,
+	)
+
+	private class SenderList(
+		val activity: ConnectorConversationActivity,
+		val prepared: ConnectorRoomMembers.PreparedMembers,
+		val dialog: AlertDialog,
+		private val pending: MutableList<Runnable>,
+	) {
+		fun finishLoading() {
+			pending.removeAt(0).run()
+			ShadowLooper.idleMainLooper()
+		}
+
+		fun rows() = (0 until dialog.listView.adapter.count).map {
+			dialog.listView.adapter.getItem(it).toString()
+		}
+	}
+
+	private fun openSenderList(
+		ids: List<String>,
+		count: Int = ids.size,
+		load: () -> ConnectorRoomMembers.MemberPage?,
+	): SenderList {
+		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val connector = mock(
+			ReadOnlyConnector::class.java,
+			withSettings().extraInterfaces(ConnectorRoomMembers::class.java),
+		)
+		`when`(connector.source)
+			.thenReturn(ConnectorSource(ConnectorSources.MATRIX_ID, "Matrix"))
+		`when`(connector.isEnabled()).thenReturn(true)
+		`when`(connector.isAuthorized()).thenReturn(true)
+		val prepared = mock(ConnectorRoomMembers.PreparedMembers::class.java)
+		`when`(prepared.isCurrent()).thenReturn(true)
+		`when`(prepared.loadMembers(50)).thenAnswer { load() }
+		`when`((connector as ConnectorRoomMembers).prepareRoomMembers("!room:x.org"))
+			.thenReturn(prepared)
+		setField(activity, "connector", connector)
+		setField(activity, "threadId", "!room:x.org")
+		val pending = mutableListOf<Runnable>()
+		activity.ioExecutor = Executor { pending.add(it) }
+
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		holder.onReactionSendersShown = activity::loadReactionSenderNames
+		holder.bind(
+			ConnectorConversationMessageItem(
+				ConnectorSources.MATRIX,
+				"!room:x.org",
+				"\$event",
+				1_000L,
+				false,
+				"body",
+				ConnectorMessageType.TEXT,
+				reactions = listOf(ConnectorReactionSummary("👍", count, senderIds = ids)),
+			),
+		)
+		view.findViewById<ViewGroup>(R.id.connectorReactionChips).getChildAt(0).performLongClick()
+		ShadowLooper.idleMainLooper()
+		return SenderList(
+			activity,
+			prepared,
+			ShadowDialog.getLatestDialog() as AlertDialog,
+			pending,
 		)
 	}
 

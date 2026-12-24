@@ -807,6 +807,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var loadFailedSnackbar: Snackbar? = null
 
 	@Volatile internal var activeMembersDialog: AlertDialog? = null
+	private var activeReactionSendersDialog: AlertDialog? = null
 	private var membersSessionValid: (() -> Boolean)? = null
 	private var lastLoadFailed = false
 	private var roomObserverSubscription: ConnectorRoomObserver.RoomSubscription? = null
@@ -1173,6 +1174,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			lastMentionId = null
 			activeMembersDialog?.dismiss()
 			activeMembersDialog = null
+			activeReactionSendersDialog?.dismiss()
+			activeReactionSendersDialog = null
 			activeForwardDialog?.dismiss()
 			activeForwardDialog = null
 			pendingForward = null
@@ -2324,6 +2327,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		findDatePickerDialog = null
 		activeMembersDialog?.dismiss()
 		activeMembersDialog = null
+		activeReactionSendersDialog?.dismiss()
+		activeReactionSendersDialog = null
 		activeForwardDialog?.dismiss()
 		activeForwardDialog = null
 		activeDownloadNoticeDialog?.dismiss()
@@ -4150,7 +4155,47 @@ class ConnectorConversationActivity : BriarActivity() {
 		).show(supportFragmentManager, ConnectorReactionDialogFragment.TAG)
 	}
 
+	/** Replaces known sender IDs with names from one member page; any failure keeps the IDs. */
+	internal fun loadReactionSenderNames(
+		dialog: AlertDialog,
+		showNames: (Map<String, String>) -> Unit,
+	) {
+		activeReactionSendersDialog = dialog
+		val owner = connector
+		val active = owner as? ConnectorRoomMembers ?: return
+		if (!canViewRoomMembers()) return
+		val room = threadId
+		val prepared = active.prepareRoomMembers(room) ?: return
+		fun isStale() = isFinishing ||
+			isDestroyed ||
+			!dialog.isShowing ||
+			connector !== owner ||
+			threadId != room ||
+			!prepared.isCurrent()
+		try {
+			ioExecutor.execute {
+				val page = try {
+					if (prepared.isCurrent()) {
+						prepared.loadMembers(ROOM_MEMBERS_PAGE_SIZE)
+					} else {
+						null
+					}
+				} catch (_: RuntimeException) {
+					null
+				} ?: return@execute
+				val labels = page.members.filter { it.label != it.userId }.associate {
+					it.userId to
+						getString(R.string.connector_room_member_with_id, it.label, it.userId)
+				}
+				runOnUiThread { if (!isStale()) showNames(labels) }
+			}
+		} catch (_: RuntimeException) {
+			// The list already shows raw IDs.
+		}
+	}
+
 	private fun bindReactionChipActions() {
+		adapter.onReactionSendersShown = ::loadReactionSenderNames
 		adapter.onReactionAddClicked = if (reactionSender == null) {
 			null
 		} else {

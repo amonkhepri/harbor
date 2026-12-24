@@ -22,6 +22,7 @@ import android.view.LayoutInflater
 import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.TextView
@@ -75,6 +76,9 @@ internal class ConnectorConversationAdapter(
 
 	/** Tapping an own reaction chip withdraws it; null without that capability. */
 	var onReactionRemoveClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
+
+	/** Sees each opened sender list and may later supply labels keyed by sender ID. */
+	var onReactionSendersShown: ((AlertDialog, (Map<String, String>) -> Unit) -> Unit)? = null
 
 	/** Read at each day separator bind to decide Today and Yesterday; replaced in tests. */
 	var clock: () -> Long = System::currentTimeMillis
@@ -168,6 +172,7 @@ internal class ConnectorConversationAdapter(
 				it.onReactClicked = onReactClicked
 				it.onReactionAddClicked = onReactionAddClicked
 				it.onReactionRemoveClicked = onReactionRemoveClicked
+				it.onReactionSendersShown = onReactionSendersShown
 				it.editsOwnText = editsOwnText
 				it.onReplyPreviewClicked = onReplyPreviewClicked
 				it.onLinkClicked = onLinkClicked
@@ -275,6 +280,7 @@ internal class ConnectorConversationAdapter(
 		var onCopyFileNameClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onReactionAddClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
 		var onReactionRemoveClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
+		var onReactionSendersShown: ((AlertDialog, (Map<String, String>) -> Unit) -> Unit)? = null
 		var onShareTextClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onShareFileClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onCopyMessageLinkClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
@@ -997,14 +1003,20 @@ internal class ConnectorConversationAdapter(
 					),
 				)
 			}
-			AlertDialog.Builder(itemView.context, R.style.BriarDialogTheme)
+			// The dialog's list reads this array, so names can replace IDs after it opens.
+			val rows = entries.toTypedArray<CharSequence>()
+			val dialog = AlertDialog.Builder(itemView.context, R.style.BriarDialogTheme)
 				.setTitle(reaction.key)
-				.setItems(entries.toTypedArray()) { _, index ->
+				.setItems(rows) { _, index ->
 					// The overflow count row follows the senders and has no ID to copy.
 					senders.getOrNull(index)?.let { copySenderId(it) }
 				}
 				.setPositiveButton(android.R.string.ok, null)
 				.show()
+			onReactionSendersShown?.invoke(dialog) { labels ->
+				senders.forEachIndexed { index, id -> rows[index] = labels[id] ?: id }
+				(dialog.listView.adapter as BaseAdapter).notifyDataSetChanged()
+			}
 		}
 
 		private fun copySenderId(senderId: String) {
