@@ -691,6 +691,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	private val leaveOwner = ConnectorConversationLoadOwner()
 	private val roomMuteOwner = ConnectorConversationLoadOwner()
 	private var leavePending = false
+
+	// Tracked apart from the intent, which onNewIntent() does not replace.
+	private var threadTitle: String? = null
 	private var roomMutedState: Boolean? = null
 	private var roomMuteReadPending = false
 	private var roomMuteWritePending = false
@@ -861,8 +864,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		saveFile.result.observe(this, ::onSaveFileResult)
 		sourceName = connector?.source?.displayName
 			?: getString(R.string.connector_conversation_label)
+		threadTitle = intent.getStringExtra(THREAD_TITLE)
 		val title = titleText(
-			intent.getStringExtra(THREAD_TITLE),
+			threadTitle,
 			getString(R.string.connector_conversation_title, sourceName),
 		)
 
@@ -1190,8 +1194,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			readMarker = connector as? ConnectorReadMarker
 			sourceName = connector?.source?.displayName
 				?: getString(R.string.connector_conversation_label)
+			threadTitle = newIntent.getStringExtra(THREAD_TITLE)
 			val title = titleText(
-				newIntent.getStringExtra(THREAD_TITLE),
+				threadTitle,
 				getString(R.string.connector_conversation_title, sourceName),
 			)
 			supportActionBar?.title = title
@@ -2416,7 +2421,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		) {
 			return
 		}
-		ConnectorLeaveRoomDialogFragment.newInstance(threadId)
+		val roomName = topicSubtitle(threadTitle) ?: threadId
+		ConnectorLeaveRoomDialogFragment.newInstance(threadId, roomName)
 			.showNow(supportFragmentManager, ConnectorLeaveRoomDialogFragment.TAG)
 	}
 
@@ -4664,9 +4670,13 @@ class ConnectorLeaveRoomDialogFragment : DialogFragment() {
 	companion object {
 		const val TAG = "ConnectorLeaveRoomDialogFragment"
 		private const val ARG_THREAD_ID = "threadId"
+		private const val ARG_ROOM_NAME = "roomName"
 
-		fun newInstance(threadId: String) = ConnectorLeaveRoomDialogFragment().apply {
-			arguments = Bundle().apply { putString(ARG_THREAD_ID, threadId) }
+		fun newInstance(threadId: String, roomName: String) = ConnectorLeaveRoomDialogFragment().apply {
+			arguments = Bundle().apply {
+				putString(ARG_THREAD_ID, threadId)
+				putString(ARG_ROOM_NAME, roomName)
+			}
 		}
 	}
 
@@ -4674,7 +4684,12 @@ class ConnectorLeaveRoomDialogFragment : DialogFragment() {
 		val activity = requireActivity() as ConnectorConversationActivity
 		val threadId = requireArguments().getString(ARG_THREAD_ID)!!
 		return AlertDialog.Builder(activity)
-			.setMessage(R.string.connector_leave_room_confirm)
+			.setMessage(
+				getString(
+					R.string.connector_leave_room_confirm_named,
+					requireArguments().getString(ARG_ROOM_NAME),
+				),
+			)
 			.setNegativeButton(R.string.cancel, null)
 			.setPositiveButton(R.string.connector_leave_room_action) { _, _ ->
 				activity.confirmLeaveRoom(threadId)

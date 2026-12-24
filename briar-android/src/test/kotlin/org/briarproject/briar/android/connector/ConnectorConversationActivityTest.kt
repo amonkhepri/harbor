@@ -49,6 +49,7 @@ import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorReplySender
+import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
@@ -136,6 +137,100 @@ class ConnectorConversationActivityTest {
 		fragments.dispatchStart()
 		fragments.dispatchResume()
 		return activity
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun leaveDialogNamesRoomAcrossRecreationAndKeepsButtonBehaviour() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val connector = mock(
+			ReadOnlyConnector::class.java,
+			withSettings().extraInterfaces(ConnectorRoomLeaver::class.java),
+		)
+		`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		`when`(connector.isEnabled()).thenReturn(true)
+		`when`(connector.isAuthorized()).thenReturn(true)
+		var leaves = 0
+		`when`((connector as ConnectorRoomLeaver).prepareLeave("!room:example.org"))
+			.thenReturn(object : ConnectorRoomLeaver.PreparedLeave {
+				override fun isCurrent() = true
+				override fun leave(): Boolean {
+					leaves++
+					return true
+				}
+			})
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+
+		for ((title, expected) in listOf(
+			" Synthetic\n\u202Eroom " to "Synthetic room",
+			null to "!room:example.org",
+			"   " to "!room:example.org",
+			"\u200B\u2066\u0000" to "!room:example.org",
+		)) {
+			val intent = Intent(app, ConnectorConversationActivity::class.java)
+				.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+				.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+				.putExtra(ConnectorConversationActivity.THREAD_TITLE, title)
+			val controller =
+				Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+			controller.get().setTheme(R.style.BriarTheme)
+			controller.setup()
+			fun dialog(): AlertDialog {
+				ShadowLooper.idleMainLooper()
+				val fragment = controller.get().supportFragmentManager
+					.findFragmentByTag(ConnectorLeaveRoomDialogFragment.TAG)
+				return (fragment as ConnectorLeaveRoomDialogFragment).requireDialog() as AlertDialog
+			}
+			fun assertNamed(dialog: AlertDialog) = assertEquals(
+				"Leave $expected? You may not be able to rejoin without an invite.",
+				dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+			)
+			fun open() = controller.get()
+				.onOptionsItemSelected(RoboMenuItem(R.id.action_leave_connector_room))
+			val before = leaves
+
+			open()
+			assertNamed(dialog())
+			controller.recreate()
+			assertNamed(dialog())
+			dialog().getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+			ShadowLooper.idleMainLooper()
+			assertEquals(before, leaves)
+			assertFalse(controller.get().isFinishing)
+
+			open()
+			dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+			ShadowLooper.idleMainLooper()
+			assertEquals(before + 1, leaves)
+			assertTrue(controller.get().isFinishing)
+			controller.pause().stop().destroy()
+		}
+
+		// A room delivered to the open screen is named instead of the launch room.
+		val launch = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!other:example.org")
+			.putExtra(ConnectorConversationActivity.THREAD_TITLE, "Other room")
+		val controller =
+			Robolectric.buildActivity(ConnectorConversationActivity::class.java, launch)
+		controller.get().setTheme(R.style.BriarTheme)
+		controller.setup().newIntent(
+			Intent(launch)
+				.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+				.putExtra(ConnectorConversationActivity.THREAD_TITLE, "Next room"),
+		)
+		controller.get().onOptionsItemSelected(RoboMenuItem(R.id.action_leave_connector_room))
+		ShadowLooper.idleMainLooper()
+		val fragment = controller.get().supportFragmentManager
+			.findFragmentByTag(ConnectorLeaveRoomDialogFragment.TAG)
+		val dialog = (fragment as ConnectorLeaveRoomDialogFragment).requireDialog()
+		assertEquals(
+			"Leave Next room? You may not be able to rejoin without an invite.",
+			dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
 	}
 
 	@Test
