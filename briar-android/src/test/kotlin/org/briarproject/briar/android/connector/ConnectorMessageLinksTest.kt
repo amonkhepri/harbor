@@ -411,6 +411,38 @@ class ConnectorMessageLinksTest {
 	}
 
 	@Test
+	fun testMatrixToLinksInMessageTextAreNotCutIntoAnotherTarget() {
+		fun clickedUrls(message: String): List<String> {
+			val textView = TextView(RuntimeEnvironment.getApplication())
+			textView.text = message
+			val clicked = mutableListOf<String>()
+			ConnectorMessageLinks.linkify(textView) { clicked.add(it) }
+			val text = textView.text as Spannable
+			text.getSpans(0, text.length, URLSpan::class.java).forEach { it.onClick(textView) }
+			return clicked
+		}
+
+		val notOffered = listOf(
+			"https://matrix.to/#/!abc:example.org/\$ev123?via=a.org",
+			"https://matrix.to/#/#room:example.org/\$ev123",
+			"https://matrix.to/#/#room:ex\u00e4mple.org",
+			"https://matrix.to/#/#room:ex\uD83D\uDE00.org",
+			"https://matrix.to/#/#room:ex\u200Bample.org",
+			"https://matrix.to/#/#room:example.org^x",
+			"https://matrix.to/#/#room:example.org?via=a.org&x=$1",
+		)
+		for (url in notOffered) {
+			val clicked = clickedUrls("see $url now")
+			assertEquals(listOf(url), clicked)
+			assertNull(url, ConnectorMessageLinks.matrixToIdentifier(clicked.single()))
+		}
+		val room = "https://matrix.to/#/#room:example.org"
+		for (message in listOf("see $room.", "($room)", "<$room>", "\"$room\"", "**$room**")) {
+			assertEquals(message, listOf(room), clickedUrls(message))
+		}
+	}
+
+	@Test
 	fun testLinkDialogOpensMatrixLinkInHarborOnlyWhenOffered() {
 		val activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
 		activity.setTheme(R.style.BriarTheme)

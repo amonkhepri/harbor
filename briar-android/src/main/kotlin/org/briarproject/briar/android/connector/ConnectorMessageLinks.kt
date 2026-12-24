@@ -40,8 +40,15 @@ internal object ConnectorMessageLinks {
 		}
 	}
 
+	// matrix.to links are matched whole: cutting one at '$' or a non-ASCII letter would turn
+	// an event link or a longer server name into a different, valid-looking target.
+	private const val MATRIX_TO_URL =
+		"https://matrix\\.to/#/(?:[^\\s\\p{Z}<>\"]*" +
+			"(?:[a-zA-Z0-9+&@#/%=~_|$]|[^\\x00-\\x7F\\p{Z}\\p{P}]))?"
+
 	private val WEB_URL_PATTERN: Pattern = Pattern.compile(
-		"https?://(?:[a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))*" +
+		"$MATRIX_TO_URL|" +
+			"https?://(?:[a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))*" +
 			"(?:[a-zA-Z0-9+&@#/%=~_|]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))",
 		Pattern.CASE_INSENSITIVE,
 	)
