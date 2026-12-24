@@ -10,6 +10,7 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.api.connector.ConnectorMessage
+import org.briarproject.briar.api.connector.ConnectorMessageReadResult.LoadFailed
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.Success
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
@@ -348,6 +349,66 @@ class MatrixActiveNotificationsTest {
 		// onNewIntent replaces the intent before the activity resumes again.
 		resume(ConnectorSources.MATRIX_ID, "room-b")
 		assertEquals(setOf(null, "matrix:room-earlier"), tags())
+	}
+
+	@Test fun refreshCancelsAPostedAlertOnlyForAKnownZeroUnreadCount() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = app.getSystemService(NotificationManager::class.java)
+		manager.createNotificationChannel(
+			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
+		)
+		val alert = Notification.Builder(app, "contacts")
+			.setSmallIcon(R.drawable.notification_private_message)
+			.build()
+		MatrixPostedNotifications.post(app, "room", alert)
+		// A room this process never alerted for is left alone.
+		manager.notify("matrix:silent", 0, alert)
+		val notifier = MatrixActiveNotifications(app) { it() }
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		val read = Success(listOf(message("seen")))
+		Mockito.`when`(connector.getRecentMessageReadResult("room", 50)).thenReturn(read)
+		Mockito.`when`(connector.getRecentMessageReadResult("silent", 50)).thenReturn(read)
+		val session = Any()
+		fun refresh(unread: Int?, isCurrent: () -> Boolean = { true }) {
+			val threads = listOf("room", "silent").map {
+				ConnectorThread(
+					ConnectorSources.MATRIX,
+					it,
+					"Room",
+					0,
+					"",
+					false,
+					ConnectorMessageType.TEXT,
+					unreadCount = unread,
+				)
+			}
+			notifier.update(connector, session, threads, isCurrent)
+		}
+		fun tags() = manager.activeNotifications.map { it.tag }.toSet()
+		val both = setOf("matrix:room", "matrix:silent")
+
+		try {
+			refresh(2)
+			refresh(null)
+			assertEquals(both, tags())
+			Mockito.`when`(connector.getRecentMessageReadResult("room", 50)).thenReturn(LoadFailed)
+			refresh(0)
+			assertEquals(both, tags())
+			// The session is replaced while the messages are being read.
+			var current = true
+			Mockito.`when`(connector.getRecentMessageReadResult("room", 50)).thenAnswer {
+				current = false
+				read
+			}
+			refresh(0) { current }
+			assertEquals(both, tags())
+			Mockito.`when`(connector.getRecentMessageReadResult("room", 50)).thenReturn(read)
+			refresh(0)
+			assertEquals(setOf("matrix:silent"), tags())
+		} finally {
+			notifier.close()
+		}
 	}
 
 	@Test fun sourceQualifiedNotificationIntentStructureAndNoContentExposure() {
