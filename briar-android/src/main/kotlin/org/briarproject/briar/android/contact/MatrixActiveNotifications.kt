@@ -95,7 +95,11 @@ internal class MatrixActiveNotifications(
 				if (closed || !isCurrent()) return
 				baseline.update(room.threadId, fence, result.messages)
 			}
-			if (incoming.isEmpty()) return@forEach
+			if (incoming.isEmpty()) {
+				// Read elsewhere. A null count is unknown, so the alert stays.
+				if (room.unreadCount == 0) MatrixPostedNotifications.cancel(room.threadId)
+				return@forEach
+			}
 			val preferences = (connector as? ConnectorRoomNotifications)
 				?.prepareRoomNotifications(room.threadId) ?: return@forEach
 			if (preferences.readMuted() != false) return@forEach
@@ -185,7 +189,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	}
 
 	@Synchronized
-	private fun cancel(room: String) {
+	fun cancel(room: String) {
 		val application = app ?: return
 		if (rooms.remove(room)) NotificationManagerCompat.from(application).cancel(tag(room), 0)
 	}
