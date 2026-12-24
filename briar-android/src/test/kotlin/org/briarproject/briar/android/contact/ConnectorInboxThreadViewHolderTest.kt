@@ -2,6 +2,9 @@ package org.briarproject.briar.android.contact
 
 import android.app.Application
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Looper.getMainLooper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -12,15 +15,19 @@ import android.view.LayoutInflater
 import android.widget.TextView
 import android.widget.ImageView
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowToast
 import org.briarproject.briar.api.connector.ConnectorMediaKind
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import com.vanniktech.emoji.EmojiManager
 import com.vanniktech.emoji.google.GoogleEmojiProvider
 import org.briarproject.briar.R
+import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -335,6 +342,59 @@ class ConnectorInboxThreadViewHolderTest {
 			assertPreview(null, "File")
 			assertPreview(ConnectorMediaKind.VIDEO, "Video")
 		}
+	}
+
+	@Test
+	fun longPressCopiesRoomIdOfJoinedMatrixRowsOnlyAcrossRecycling() {
+		val controller = Robolectric.buildActivity(Activity::class.java)
+		val activity = controller.get()
+		activity.setTheme(R.style.BriarTheme)
+		EmojiManager.install(GoogleEmojiProvider())
+		controller.setup()
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_thread, null)
+		activity.setContentView(view)
+		shadowOf(getMainLooper()).idle()
+		val holder = ConnectorInboxThreadViewHolder(view)
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "untouched"))
+		var clicks = 0
+		fun bind(item: ConnectorInboxThreadItem) = holder.bind(item) { _, _ -> clicks++ }
+		fun clip() = clipboard.primaryClip!!.getItemAt(0).text.toString()
+		val room = matrixItem(null).copy(connectorThreadId = "!first:example.org")
+		val others = listOf(
+			room.copy(isInvited = true),
+			room.copy(connectorSource = ConnectorSources.TELEGRAM),
+			room.copy(connectorSource = ConnectorSource("messenger", "Messenger")),
+		)
+
+		for (other in others) {
+			bind(room)
+			bind(other)
+			assertFalse(view.isLongClickable)
+			assertFalse(view.performLongClick())
+			assertNull(holder.copyMenu)
+		}
+
+		bind(room)
+		view.performClick()
+		assertEquals(1, clicks)
+		assertNull(holder.copyMenu)
+		assertTrue(view.performLongClick())
+		assertEquals(1, clicks)
+		assertEquals("untouched", clip())
+		val menu = holder.copyMenu!!.menu
+		assertEquals(1, menu.size())
+		assertEquals("Copy room ID", menu.getItem(0).title.toString())
+		assertTrue(menu.performIdentifierAction(menu.getItem(0).itemId, 0))
+		assertEquals("!first:example.org", clip())
+		assertEquals("Room ID copied", ShadowToast.getTextOfLatestToast())
+
+		bind(room.copy(connectorThreadId = "!second:example.org"))
+		assertTrue(view.performLongClick())
+		val second = holder.copyMenu!!.menu
+		second.performIdentifierAction(second.getItem(0).itemId, 0)
+		assertEquals("!second:example.org", clip())
 	}
 
 	@After
