@@ -1,17 +1,22 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Application
+import android.content.Intent
 import android.os.Parcel
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.TextView
+import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.FragmentFactory
 import androidx.recyclerview.widget.LinearLayoutManager
+import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.connector.ConnectorConversationActivityTest.LifecycleApplication
 import org.briarproject.briar.android.view.BriarRecyclerView
+import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorMessageDeleter
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSources
@@ -31,7 +36,9 @@ import org.mockito.Mockito.withSettings
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.util.ReflectionHelpers.getField
 import org.robolectric.util.ReflectionHelpers.setField
@@ -42,6 +49,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class ConnectorDeleteConfirmationTest {
+	private companion object {
+		const val QUESTION = "Are you sure that you want to delete this message?"
+	}
+
 	@Test
 	fun rejectedDeletePreservesStateAndAllowsRetry() {
 		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
@@ -118,6 +129,104 @@ class ConnectorDeleteConfirmationTest {
 		failThenTapRetry { activity.finish() }
 
 		verify(deleter, times(3)).deleteMessage("room", "a")
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun confirmationShowsBoundedPreviewOfTargetWithoutLoggingIt() {
+		val long = "first line\n\n" + "secret ".repeat(40)
+		val file = ConnectorAttachmentMetadata("report.pdf", "application/pdf", 1L)
+		val cases = listOf(
+			messageForConfirmation("text").copy(text = long) to
+				ConnectorReplyTarget.boundedPreview(long),
+			messageForConfirmation("photo").copy(type = ConnectorMessageType.PHOTO) to "Photo",
+			messageForConfirmation("file")
+				.copy(type = ConnectorMessageType.FILE, attachment = file) to "report.pdf",
+		)
+		val activity = launchActivity().get()
+		setField(
+			activity,
+			"messageState",
+			ConnectorConversationMessageListState(messages = cases.map { it.first }),
+		)
+		ShadowLog.clear()
+
+		for ((item, preview) in cases) {
+			activity.showDeleteConfirmation("room", item.connectorMessageId)
+			ShadowLooper.idleMainLooper()
+			assertEquals("$QUESTION\n\n“$preview”", activity.dismissDeleteDialog())
+		}
+		assertTrue(cases[0].second.length <= ConnectorReplyTarget.MAX_PREVIEW_CODE_POINTS + 1)
+		assertFalse(cases[0].second.contains('\n'))
+		assertTrue(
+			ShadowLog.getLogs().none { log ->
+				cases.any { log.msg.orEmpty().contains(it.second) }
+			},
+		)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun vanishedOrDeletedTargetGetsThePlainQuestion() {
+		val activity = launchActivity().get()
+		val deleted = messageForConfirmation("gone").copy(type = ConnectorMessageType.DELETED)
+		setField(
+			activity,
+			"messageState",
+			ConnectorConversationMessageListState(messages = listOf(deleted)),
+		)
+
+		for (id in listOf("gone", "missing")) {
+			activity.showDeleteConfirmation("room", id)
+			ShadowLooper.idleMainLooper()
+			assertEquals(QUESTION, activity.dismissDeleteDialog())
+		}
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun previewSurvivesRecreationBeforeMessagesReload() {
+		val controller = launchActivity()
+		val activity = controller.get()
+		setField(
+			activity,
+			"messageState",
+			ConnectorConversationMessageListState(messages = listOf(messageForConfirmation("a"))),
+		)
+		activity.showDeleteConfirmation("room", "a")
+		ShadowLooper.idleMainLooper()
+
+		controller.recreate()
+		ShadowLooper.idleMainLooper()
+
+		assertEquals("$QUESTION\n\n“typo”", controller.get().dismissDeleteDialog())
+	}
+
+	private fun launchActivity(): ActivityController<ConnectorConversationActivity> {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		Localizer.initialize(app.getSharedPreferences("test", 0))
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		val connector = mock(ReadOnlyConnector::class.java)
+		`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		// Loads never run, so each test owns the message state.
+		`when`(app.component.ioExecutor()).thenReturn(Executor {})
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "room")
+		return Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+			.also { it.get().setTheme(R.style.BriarTheme) }
+			.setup()
+	}
+
+	private fun ConnectorConversationActivity.dismissDeleteDialog(): String {
+		val tag = ConnectorDeleteMessageDialogFragment.TAG
+		val fragment = supportFragmentManager.findFragmentByTag(tag) as DialogFragment
+		val message = fragment.requireDialog()
+			.findViewById<TextView>(android.R.id.message).text.toString()
+		fragment.dismissNow()
+		return message
 	}
 
 	private fun ConnectorConversationActivity.retryAction(): Button {

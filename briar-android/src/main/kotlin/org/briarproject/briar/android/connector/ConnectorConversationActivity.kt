@@ -4227,7 +4227,15 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun canDeleteMessages() = connector is ConnectorMessageDeleter
 
 	internal fun showDeleteConfirmation(targetThreadId: String, connectorMessageId: String) {
-		ConnectorDeleteMessageDialogFragment.newInstance(targetThreadId, connectorMessageId)
+		// Captured now, so rotation and reloads cannot change what the dialog is asking about.
+		val preview = messageState.messages.firstOrNull {
+			it.connectorThreadId == targetThreadId &&
+				it.connectorMessageId == connectorMessageId &&
+				it.localEchoStatus == null &&
+				it.type != ConnectorMessageType.DELETED
+		}?.let { ConnectorReplyTarget.from(it, resources).preview }
+		ConnectorDeleteMessageDialogFragment
+			.newInstance(targetThreadId, connectorMessageId, preview)
 			.show(supportFragmentManager, ConnectorDeleteMessageDialogFragment.TAG)
 	}
 
@@ -5059,12 +5067,18 @@ class ConnectorDeleteMessageDialogFragment : DialogFragment() {
 		const val TAG = "ConnectorDeleteMessageDialogFragment"
 		private const val ARG_THREAD_ID = "threadId"
 		private const val ARG_MESSAGE_ID = "messageId"
+		private const val ARG_PREVIEW = "preview"
 
-		fun newInstance(threadId: String, messageId: String): ConnectorDeleteMessageDialogFragment {
+		fun newInstance(
+			threadId: String,
+			messageId: String,
+			preview: String? = null,
+		): ConnectorDeleteMessageDialogFragment {
 			val fragment = ConnectorDeleteMessageDialogFragment()
 			fragment.arguments = Bundle().apply {
 				putString(ARG_THREAD_ID, threadId)
 				putString(ARG_MESSAGE_ID, messageId)
+				putString(ARG_PREVIEW, preview)
 			}
 			return fragment
 		}
@@ -5076,12 +5090,18 @@ class ConnectorDeleteMessageDialogFragment : DialogFragment() {
 		val messageId = requireArguments().getString(ARG_MESSAGE_ID)!!
 		return AlertDialog.Builder(activity, R.style.BriarDialogTheme)
 			.setTitle(R.string.delete)
-			.setMessage(R.string.dialog_message_delete)
+			.setMessage(deleteQuestion(requireArguments().getString(ARG_PREVIEW)))
 			.setPositiveButton(R.string.delete) { _, _ ->
 				activity.confirmDeleteMessage(threadId, messageId)
 			}
 			.setNegativeButton(R.string.cancel, null)
 			.create()
+	}
+
+	private fun deleteQuestion(preview: String?): String {
+		val question = getString(R.string.dialog_message_delete)
+		if (preview.isNullOrBlank()) return question
+		return getString(R.string.connector_delete_preview_message, question, preview)
 	}
 }
 
