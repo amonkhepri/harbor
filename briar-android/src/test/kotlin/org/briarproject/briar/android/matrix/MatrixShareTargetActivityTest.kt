@@ -1033,6 +1033,38 @@ class MatrixShareTargetActivityTest {
 		assertEquals("https://example.org", confirmText(rotated).text.toString())
 	}
 
+	@Test fun rowsMarkKnownRoomKindsWithoutChangingFilteringOrSelection() {
+		connector.threads = listOf(
+			room("!a:example.org", "General", direct = true),
+			room("!b:example.org", "General", direct = false),
+			room("!c:example.org", "Unsorted"),
+		)
+		val activity = show()
+		val filter = activity.findViewById<EditText>(R.id.matrixShareFilter)
+		val direct = "General (!a:example.org) · Direct"
+		val group = "General (!b:example.org) · Group"
+		assertEquals(listOf(direct, group, "Unsorted"), labels(activity))
+
+		for (suffix in listOf("Direct", "Group", "·")) {
+			filter.setText(suffix)
+			assertEquals(suffix, 0, rooms(activity).count)
+		}
+		filter.setText("general (!b:example.org)")
+		assertEquals(listOf(group), labels(activity))
+		filter.setText("!a:")
+		assertEquals(listOf(direct), labels(activity))
+		filter.setText("!b:")
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertEquals(
+			activity.getString(R.string.matrix_share_confirm_message, "General (!b:example.org)"),
+			confirmMessage(activity),
+		)
+		confirmSelectedRoom(activity)
+		val started = shadowOf(application).nextStartedActivity
+		assertEquals("!b:example.org", started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
+		assertEquals("General", started.getStringExtra(ConnectorConversationActivity.THREAD_TITLE))
+	}
+
 	private val filterRooms
 		get() = listOf(
 			room("!a:alpha.example", "Ada", direct = true),
@@ -1080,7 +1112,7 @@ class MatrixShareTargetActivityTest {
 		val recreated = controller.get()
 		assertEquals("beta.example", serverFilter(recreated).selectedItem)
 		assertEquals(1, kindFilter(recreated).selectedItemPosition)
-		assertEquals(listOf("Bob"), labels(recreated))
+		assertEquals(listOf("Bob · Direct"), labels(recreated))
 		assertTrue(recreated.findViewById<Button>(R.id.matrixShareClear).isEnabled)
 	}
 
@@ -1096,7 +1128,7 @@ class MatrixShareTargetActivityTest {
 		for (activity in listOf(failed, show(savedInstanceState = savedAgain))) {
 			assertEquals(2, serverFilter(activity).selectedItemPosition)
 			assertEquals(1, kindFilter(activity).selectedItemPosition)
-			assertEquals(listOf("Bob"), labels(activity))
+			assertEquals(listOf("Bob · Direct"), labels(activity))
 		}
 	}
 
@@ -1124,7 +1156,7 @@ class MatrixShareTargetActivityTest {
 		connector.threads = filterRooms.filter { it.isDirect == true }
 		val activity = show(savedInstanceState = saved)
 		assertEquals(View.GONE, kindFilter(activity).visibility)
-		assertEquals(listOf("Bob"), labels(activity))
+		assertEquals(listOf("Bob · Direct"), labels(activity))
 		assertFalse(
 			saveSelection(activity).containsKey(MatrixShareTargetActivity.STATE_SELECTED_DIRECT),
 		)
@@ -1140,7 +1172,7 @@ class MatrixShareTargetActivityTest {
 		val activity = show(savedInstanceState = saved)
 		assertEquals(0, serverFilter(activity).selectedItemPosition)
 		assertEquals(0, kindFilter(activity).selectedItemPosition)
-		assertEquals(listOf("Ada", "Bob", "Club"), labels(activity))
+		assertEquals(listOf("Ada · Direct", "Bob · Direct", "Club · Group"), labels(activity))
 	}
 
 	@Test fun roomCountUpdatesLiveAcrossTextAndServerFiltersAndClear() {
@@ -1279,16 +1311,16 @@ class MatrixShareTargetActivityTest {
 		assertEquals(View.VISIBLE, spinner.visibility)
 		assertEquals(View.VISIBLE, label.visibility)
 		assertEquals(R.id.matrixShareKindFilter, label.labelFor)
-		assertEquals(listOf("Ada", "Bob", "Club", "Unsorted"), labels())
+		assertEquals(listOf("Ada · Direct", "Bob · Direct", "Club · Group", "Unsorted"), labels())
 		assertFalse(clear.isEnabled)
 
 		selectKind(activity, R.string.matrix_share_group_rooms)
-		assertEquals(listOf("Club"), labels())
+		assertEquals(listOf("Club · Group"), labels())
 		assertTrue(clear.isEnabled)
 		selectKind(activity, R.string.matrix_share_direct_chats)
-		assertEquals(listOf("Ada", "Bob"), labels())
+		assertEquals(listOf("Ada · Direct", "Bob · Direct"), labels())
 		selectServer(activity, "alpha.example")
-		assertEquals(listOf("Ada"), labels())
+		assertEquals(listOf("Ada · Direct"), labels())
 		filter.setText("bob")
 		assertEquals(0, list.count)
 		assertEquals(activity.getString(R.string.matrix_share_no_matches), status(activity))
@@ -1298,7 +1330,7 @@ class MatrixShareTargetActivityTest {
 		assertEquals(0, spinner.selectedItemPosition)
 		assertEquals(0, serverFilter(activity).selectedItemPosition)
 		assertEquals("", filter.text.toString())
-		assertEquals(listOf("Ada", "Bob", "Club", "Unsorted"), labels())
+		assertEquals(listOf("Ada · Direct", "Bob · Direct", "Club · Group", "Unsorted"), labels())
 		assertFalse(clear.isEnabled)
 
 		selectKind(activity, R.string.matrix_share_direct_chats)

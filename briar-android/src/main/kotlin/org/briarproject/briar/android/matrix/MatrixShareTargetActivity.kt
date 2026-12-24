@@ -230,6 +230,14 @@ class MatrixShareTargetActivity : BriarActivity() {
 			val name = names[index]
 			if (name in duplicates) "$name (${thread.threadId})" else name
 		}
+		// Rows show the room kind; the text filter keeps matching the unmarked label.
+		val rowLabels = threads.mapIndexed { index, thread ->
+			when (thread.isDirect) {
+				true -> getString(R.string.matrix_share_row_direct, labels[index])
+				false -> getString(R.string.matrix_share_row_group, labels[index])
+				null -> labels[index]
+			}
+		}
 		val adapter = ArrayAdapter<String>(this, android.R.layout.simple_list_item_activated_1)
 		rooms.adapter = adapter
 		rooms.clearChoices()
@@ -302,7 +310,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 			rooms.clearChoices()
 			adapter.setNotifyOnChange(false)
 			adapter.clear()
-			adapter.addAll(matches.map { labels[it] })
+			adapter.addAll(matches.map { rowLabels[it] })
 			adapter.notifyDataSetChanged()
 		}
 		rooms.setOnItemClickListener { _, _, position, _ ->
