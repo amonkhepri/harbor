@@ -702,8 +702,16 @@ class ConnectorConversationActivity : BriarActivity() {
 	// Tracked apart from the intent, which onNewIntent() does not replace.
 	private var threadTitle: String? = null
 	private var roomMutedState: Boolean? = null
+		set(value) {
+			if (field != value) {
+				field = value
+				renderSubtitle()
+			}
+		}
+	private var headerDetails: CharSequence? = null
 	private var roomMuteReadPending = false
 	private var roomMuteWritePending = false
+	private var roomMuteSequence = 0
 
 	@Volatile private var unreadPending = false
 	private lateinit var fileButton: ImageButton
@@ -1175,6 +1183,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			olderRows = emptyList()
 			threadId = newThreadId
 			roomAlias = null
+			headerDetails = null
 			supportActionBar?.subtitle = null
 			bindRoomDetails(null, null, roomId = "")
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
@@ -1990,17 +1999,18 @@ class ConnectorConversationActivity : BriarActivity() {
 			.setNegativeButton(android.R.string.cancel, null)
 			.create()
 		var confirmed: Boolean? = null
-		fun current() = dialog.isShowing &&
-			!isFinishing &&
+		fun current() = !isFinishing &&
 			!isDestroyed &&
 			connector === owner &&
 			threadId == room &&
 			prepared.isCurrent()
-		fun finish(result: Boolean?) {
+		fun finish(result: Boolean?, sequence: Int, written: Boolean) {
 			if (!current()) return
 			if (result != null) {
 				confirmed = result
-				if (!roomMuteWritePending && canQuickMuteRoom()) {
+				// The write may outlive the dialog, but must not replace a newer operation.
+				if (sequence == roomMuteSequence && !roomMuteWritePending && canQuickMuteRoom()) {
+					if (written) roomMuteSequence++
 					roomMuteOwner.begin()
 					roomMuteReadPending = false
 					val changed = roomMutedState != result
@@ -2008,6 +2018,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					if (changed) invalidateOptionsMenu()
 				}
 			}
+			if (!dialog.isShowing) return
 			dialog.setMessage(
 				getString(
 					when (confirmed) {
@@ -2036,6 +2047,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		fun load(update: Boolean?) {
 			dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = false
+			val sequence = if (update == null) roomMuteSequence else ++roomMuteSequence
 			try {
 				ioExecutor.execute {
 					val result = try {
@@ -2049,10 +2061,10 @@ class ConnectorConversationActivity : BriarActivity() {
 					} catch (_: RuntimeException) {
 						null
 					}
-					runOnUiThread { finish(result) }
+					runOnUiThread { finish(result, sequence, update != null) }
 				}
 			} catch (_: RuntimeException) {
-				finish(null)
+				finish(null, sequence, false)
 			}
 		}
 		dialog.show()
@@ -2060,6 +2072,16 @@ class ConnectorConversationActivity : BriarActivity() {
 			load(confirmed?.not())
 		}
 		load(null)
+	}
+
+	private fun renderSubtitle() {
+		val muted = if (roomMutedState == true && canQuickMuteRoom()) {
+			getString(R.string.connector_room_muted_header)
+		} else {
+			null
+		}
+		supportActionBar?.subtitle =
+			listOfNotNull(muted, headerDetails).joinToString(" · ").ifEmpty { null }
 	}
 
 	private fun resetRoomMuteState() {
@@ -2155,6 +2177,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		roomMuteReadPending = false
 		roomMuteWritePending = true
+		roomMuteSequence++
 		invalidateOptionsMenu()
 		runRoomMuteOp(prepared, owner, room, { prepared.setMuted(targetMuted) }) { result, current ->
 			roomMuteWritePending = false
@@ -2682,6 +2705,8 @@ class ConnectorConversationActivity : BriarActivity() {
 					},
 					canonicalAlias,
 				)
+				headerDetails = supportActionBar?.subtitle
+				renderSubtitle()
 				automaticRefreshRunning = false
 				val next = if (availabilityState == EMPTY) {
 					for (item in state.messages) {
