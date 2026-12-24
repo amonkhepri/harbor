@@ -267,6 +267,29 @@ internal fun shouldShowJumpToLatest(lastVisibleItemPosition: Int, itemCount: Int
 	return lastVisibleItemPosition < itemCount - 1
 }
 
+/**
+ * Ids of incoming messages that [next] appends after the newest message already in [previous].
+ * Older pages sit before that message and edits keep their id, so neither is reported.
+ */
+internal fun newIncomingMessageIds(
+	previous: List<ConnectorConversationMessageItem>,
+	next: List<ConnectorConversationMessageItem>,
+): List<String> {
+	if (previous.isEmpty()) return emptyList()
+	val known = previous.mapTo(HashSet()) { it.stableId }
+	// Local echoes can sort after messages that arrive later, so they do not mark the end.
+	val lastKnown = next.indexOfLast { it.localEchoStatus == null && it.stableId in known }
+	val newest = previous.maxOf { it.dateMillis }
+	return next.filterIndexed { index, item ->
+		item.stableId !in known &&
+			!item.isOutgoing &&
+			item.localEchoStatus == null &&
+			item.type != ConnectorMessageType.DELETED &&
+			// Without any overlap the whole recent window moved on, so compare dates.
+			if (lastKnown >= 0) index > lastKnown else item.dateMillis > newest
+	}.map { it.stableId }
+}
+
 internal class ConnectorConversationLoadOwner {
 	private val generation = AtomicLong()
 
@@ -484,6 +507,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		internal const val TYPING_EXPIRY_MS = 5_000L
 		private const val STATE_LAYOUT_MANAGER = "layoutManager"
 		private const val DEFAULT_IMAGE_FILE_EXTENSION = "jpg"
+		private const val STATE_UNSEEN_MESSAGES = "unseenMessageIds"
+		private const val MAX_UNSEEN_COUNT = 99
 		private const val STATE_PENDING_IMAGE = "pendingImage"
 		private const val STATE_FIND_VISIBLE = "findVisible"
 		private const val STATE_FIND_DATE_RANGE = "findDateRange"
@@ -687,6 +712,9 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private lateinit var list: BriarRecyclerView
 	private lateinit var jumpToLatestButton: View
+	private lateinit var jumpToLatestCount: TextView
+	private val unseenMessageIds = LinkedHashSet<String>()
+	private var timelineDiffPending = false
 	private lateinit var layoutManager: LinearLayoutManager
 	private var layoutManagerState: Parcelable? = null
 	private var connector: ReadOnlyConnector? = null
@@ -919,11 +947,14 @@ class ConnectorConversationActivity : BriarActivity() {
 		list.setAdapter(adapter)
 		list.findViewById<View>(R.id.emptyAction)?.setOnClickListener { retryRefresh() }
 		jumpToLatestButton = findViewById(R.id.connectorConversationJumpToLatest)
+		jumpToLatestCount = findViewById(R.id.connectorConversationJumpToLatestCount)
+		state?.getStringArrayList(STATE_UNSEEN_MESSAGES)?.let(unseenMessageIds::addAll)
 		jumpToLatestButton.setOnClickListener {
 			val lastIndex = adapter.itemCount - 1
 			if (lastIndex >= 0) {
 				list.scrollToPosition(lastIndex)
 				jumpToLatestButton.visibility = View.GONE
+				jumpToLatestCount.visibility = View.GONE
 			}
 		}
 		registerTimelineScrollListener(list.recyclerView)
@@ -1253,6 +1284,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 			supportActionBar?.title = title
 			retryOwner.invalidate()
+			unseenMessageIds.clear()
 			submitMessageState(ConnectorConversationMessageListState())
 			loadMessages(isInitialOpen = true)
 			invalidateOptionsMenu()
@@ -1387,6 +1419,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			layoutManagerStateToSave(layoutManagerState, layoutManager.onSaveInstanceState())
 		outState.putParcelable(STATE_LAYOUT_MANAGER, stateToSave)
 		outState.putString(STATE_PENDING_IMAGE, imageUpload.pendingImage)
+		outState.putStringArrayList(STATE_UNSEEN_MESSAGES, ArrayList(unseenMessageIds))
 		val findVisible = findBar.visibility == View.VISIBLE
 		outState.putBoolean(STATE_FIND_VISIBLE, findVisible)
 		if (findVisible && findDateRange.isActive) {
@@ -3034,6 +3067,22 @@ class ConnectorConversationActivity : BriarActivity() {
 		val lastVisible = layoutManager.findLastVisibleItemPosition()
 		val show = shouldShowJumpToLatest(lastVisible, adapter.itemCount)
 		jumpToLatestButton.visibility = if (show) View.VISIBLE else View.GONE
+		// Until the diff lands, the layout still describes the rows before the arrivals.
+		if (!timelineDiffPending && !show && lastVisible >= 0) unseenMessageIds.clear()
+		updateJumpToLatestCount(show)
+	}
+
+	private fun updateJumpToLatestCount(buttonShown: Boolean) {
+		val count = unseenMessageIds.size
+		val text = if (count > MAX_UNSEEN_COUNT) "$MAX_UNSEEN_COUNT+" else count.toString()
+		jumpToLatestCount.text = text
+		jumpToLatestCount.visibility = if (buttonShown && count > 0) View.VISIBLE else View.GONE
+		jumpToLatestButton.contentDescription = when {
+			count == 0 -> getString(R.string.connector_conversation_jump_to_latest)
+			count > MAX_UNSEEN_COUNT ->
+				getString(R.string.connector_jump_to_latest_many, MAX_UNSEEN_COUNT)
+			else -> resources.getQuantityString(R.plurals.connector_jump_to_latest_new, count, count)
+		}
 	}
 
 	private fun submitMessageState(
@@ -3043,9 +3092,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		list.setEmptyText(state.emptyText)
 		val rows = state.messages.toTimelineRows(unreadAnchorId = unreadAnchorId)
 		val previousStatus = messageState.visibleStatusText
+		unseenMessageIds.addAll(newIncomingMessageIds(messageState.messages, state.messages))
 		messageState = state
+		timelineDiffPending = true
 		searchState = searchState.withMessages(state.messages)
 		adapter.submitList(rows) {
+			timelineDiffPending = false
 			if (!state.isLoading) list.showData()
 			val savedLayoutManagerState = layoutManagerState
 			if (savedLayoutManagerState != null) {

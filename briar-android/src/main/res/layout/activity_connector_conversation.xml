@@ -168,6 +168,24 @@
 			app:srcCompat="@drawable/chevron_down_white"
 			app:useCompatPadding="true" />
 
+		<TextView
+			android:id="@+id/connectorConversationJumpToLatestCount"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:layout_gravity="bottom|end"
+			android:layout_marginBottom="56dp"
+			android:layout_marginEnd="12dp"
+			android:background="@drawable/bg_connector_thread_badge"
+			android:elevation="12dp"
+			android:gravity="center"
+			android:importantForAccessibility="no"
+			android:minWidth="20dp"
+			android:paddingStart="6dp"
+			android:paddingEnd="6dp"
+			android:textColor="@color/briar_blue_600_new"
+			android:textSize="12sp"
+			android:visibility="gone" />
+
 	</FrameLayout>
 
 	<TextView

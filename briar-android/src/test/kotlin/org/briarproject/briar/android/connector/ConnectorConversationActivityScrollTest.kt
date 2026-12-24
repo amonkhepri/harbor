@@ -6,6 +6,7 @@ import android.content.Intent
 import android.view.MenuItem
 import android.view.View
 import android.view.inputmethod.InputMethodManager
+import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
@@ -95,25 +96,111 @@ class ConnectorConversationActivityScrollTest {
 		assertFalse(openWithUnread(source, unread = 40).second.isVisible)
 	}
 
+	@Test
+	fun countsOnlyIncomingMessagesAppendedAfterKnownOnes() {
+		val old = listOf(item(10), item(11))
+		val echo = item(20, outgoing = true).copy(localEchoStatus = ConnectorLocalEchoStatus.PENDING)
+		fun ids(vararg next: ConnectorConversationMessageItem) =
+			newIncomingMessageIds(old + echo, next.toList())
+
+		assertEquals(listOf(item(12).stableId), ids(item(10), item(11), item(12), echo))
+		assertEquals(emptyList<String>(), ids(item(10), item(11), item(12, outgoing = true)))
+		assertEquals(emptyList<String>(), ids(item(8), item(9), item(10), item(11)))
+		assertEquals(emptyList<String>(), ids(item(10), item(11).copy(text = "x", isEdited = true)))
+		assertEquals(listOf(item(30).stableId), ids(item(30)))
+		assertEquals(emptyList<String>(), newIncomingMessageIds(emptyList(), old))
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun jumpToLatestCountsArrivalsUntilLatestIsReachedOrRoomChanges() {
+		val messages = (1..60).map { message(it) }.toMutableList()
+		val (activity, _) = openWithUnread(ConnectorSources.MATRIX, unread = 0, messages)
+		val list = activity.findViewById<BriarRecyclerView>(R.id.connectorConversationList)
+		val button = activity.findViewById<View>(R.id.connectorConversationJumpToLatest)
+		val badge = activity.findViewById<TextView>(R.id.connectorConversationJumpToLatestCount)
+		fun scrollUp() {
+			list.recyclerView.scrollToPosition(0)
+			layOut(activity)
+		}
+		fun arrive(count: Int) {
+			repeat(count) { messages.add(message(messages.size + 1)) }
+			refresh(activity)
+		}
+		scrollUp()
+		assertEquals(View.VISIBLE, button.visibility)
+		assertEquals(View.GONE, badge.visibility)
+
+		arrive(1)
+		assertEquals("1", badge.text.toString())
+		assertEquals("Jump to latest, 1 new message", button.contentDescription)
+		arrive(100)
+		assertEquals("99+", badge.text.toString())
+		assertEquals("Jump to latest, more than 99 new messages", button.contentDescription)
+
+		button.performClick()
+		layOut(activity)
+		scrollUp()
+		assertEquals(View.GONE, badge.visibility)
+		assertEquals("Jump to latest", button.contentDescription)
+
+		arrive(2)
+		assertEquals(View.VISIBLE, badge.visibility)
+		val intent = Intent(activity.intent)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!other:example.org")
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod("onNewIntent", Intent::class.java)
+			.apply { isAccessible = true }
+			.invoke(activity, intent)
+		layOut(activity)
+		assertEquals(View.GONE, badge.visibility)
+	}
+
+	private fun refresh(activity: ConnectorConversationActivity) {
+		val adapter = activity.findViewById<BriarRecyclerView>(R.id.connectorConversationList)
+			.recyclerView.adapter as ConnectorConversationAdapter
+		val before = adapter.currentList
+		ConnectorConversationActivity::class.java
+			.getDeclaredMethod(
+				"loadMessages",
+				Boolean::class.javaPrimitiveType,
+				Boolean::class.javaPrimitiveType,
+			)
+			.apply { isAccessible = true }
+			.invoke(activity, false, false)
+		val deadline = System.currentTimeMillis() + 5_000L
+		while (adapter.currentList === before && System.currentTimeMillis() < deadline) {
+			shadowOf(activity.mainLooper).idle()
+			Thread.sleep(10)
+		}
+		layOut(activity)
+	}
+
+	private fun message(order: Int, roomSource: ConnectorSource = ConnectorSources.MATRIX) =
+		ConnectorMessage(
+			source = roomSource,
+			threadId = "!room:example.org",
+			messageId = "\$$order",
+			dateSeconds = 1_700_000_000 + order,
+			isOutgoing = false,
+			text = "synthetic $order",
+			sourceMessageOrder = order.toLong(),
+			type = ConnectorMessageType.TEXT,
+		)
+
+	private fun item(order: Int, outgoing: Boolean = false) =
+		ConnectorConversationMessageItem.fromMessages(listOf(message(order)))
+			.single()
+			.copy(isOutgoing = outgoing)
+
 	private fun openWithUnread(
 		roomSource: ConnectorSource,
 		unread: Int,
+		messages: List<ConnectorMessage> = (1..60).map { message(it, roomSource) },
 	): Pair<ConnectorConversationActivity, MenuItem> {
 		val app = RuntimeEnvironment.getApplication()
 			as ConnectorConversationActivityTest.LifecycleApplication
 		Localizer.initialize(app.getSharedPreferences("test", 0))
-		val messages = (1..60).map {
-			ConnectorMessage(
-				source = roomSource,
-				threadId = "!room:example.org",
-				messageId = "\$$it",
-				dateSeconds = 1_700_000_000 + it,
-				isOutgoing = false,
-				text = "synthetic $it",
-				sourceMessageOrder = it.toLong(),
-				type = ConnectorMessageType.TEXT,
-			)
-		}
 		val connector = object : ReadOnlyConnector {
 			override val source = roomSource
 			override fun isEnabled() = true
@@ -121,7 +208,7 @@ class ConnectorConversationActivityScrollTest {
 			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
 			override fun getThreadUnreadCount(threadId: String) = unread
 			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
-				ConnectorMessageReadResult.Success(messages)
+				ConnectorMessageReadResult.Success(messages.toList())
 		}
 		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
 		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
