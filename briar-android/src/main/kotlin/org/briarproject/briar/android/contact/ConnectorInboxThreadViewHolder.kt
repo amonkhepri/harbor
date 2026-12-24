@@ -1,14 +1,19 @@
 package org.briarproject.briar.android.contact
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Resources
 import android.graphics.Color
+import android.os.Build
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.annotation.UiThread
+import androidx.appcompat.widget.PopupMenu
 import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
 import org.briarproject.briar.R
@@ -41,6 +46,9 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 	private val badge: TextView = view.findViewById(R.id.connectorThreadBadge)
 	private val preview: TextView = view.findViewById(R.id.connectorThreadPreview)
 	internal val unreadBadge: TextView = view.findViewById(R.id.connectorThreadUnreadBadge)
+	internal var copyMenu: PopupMenu? = null
+		private set
+	private var copyMenuRoomId: String? = null
 
 	fun bind(
 		item: ConnectorInboxThreadItem,
@@ -137,6 +145,47 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			else -> preview.resources.getString(R.string.connector_thread_preview_empty)
 		}
 		itemView.setOnClickListener { view -> listener.onItemClick(view, item) }
+		bindCopyRoomId(item)
+	}
+
+	private fun bindCopyRoomId(item: ConnectorInboxThreadItem) {
+		val roomId = item.connectorThreadId.takeIf {
+			!item.isInvited && item.connectorSource.id == ConnectorSources.MATRIX_ID
+		}
+		// An open menu must not stay anchored to a row that now shows something else
+		if (roomId != copyMenuRoomId) copyMenu?.dismiss()
+		if (roomId == null) {
+			itemView.setOnLongClickListener(null)
+			// Setting a listener, even null, makes the view long-clickable
+			itemView.isLongClickable = false
+		} else {
+			itemView.setOnLongClickListener {
+				showCopyMenu(roomId)
+				true
+			}
+		}
+	}
+
+	private fun showCopyMenu(roomId: String) {
+		val popup = PopupMenu(itemView.context, itemView)
+		popup.menu.add(R.string.matrix_inbox_copy_room_id).setOnMenuItemClickListener {
+			copyRoomId(roomId)
+			true
+		}
+		copyMenu = popup
+		copyMenuRoomId = roomId
+		popup.show()
+	}
+
+	private fun copyRoomId(roomId: String) {
+		val context = itemView.context
+		val clipboard =
+			context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+		val label = context.getString(R.string.matrix_inbox_copy_room_id)
+		clipboard.setPrimaryClip(ClipData.newPlainText(label, roomId))
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+			Toast.makeText(context, R.string.connector_room_id_copied, Toast.LENGTH_SHORT).show()
+		}
 	}
 
 	private companion object {
