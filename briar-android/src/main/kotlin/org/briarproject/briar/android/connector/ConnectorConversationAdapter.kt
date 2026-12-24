@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
@@ -9,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Build
+import android.os.PersistableBundle
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextUtils
@@ -964,9 +966,33 @@ internal class ConnectorConversationAdapter(
 			}
 			AlertDialog.Builder(itemView.context, R.style.BriarDialogTheme)
 				.setTitle(reaction.key)
-				.setItems(entries.toTypedArray(), null)
+				.setItems(entries.toTypedArray()) { _, index ->
+					// The overflow count row follows the senders and has no ID to copy.
+					senders.getOrNull(index)?.let { copySenderId(it) }
+				}
 				.setPositiveButton(android.R.string.ok, null)
 				.show()
+		}
+
+		private fun copySenderId(senderId: String) {
+			val context = itemView.context
+			val clipboard =
+				context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+			val label = context.getString(R.string.connector_room_member_copy_id)
+			val clip = ClipData.newPlainText(label, senderId)
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+				clip.description.extras = PersistableBundle().apply {
+					putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+				}
+			}
+			clipboard.setPrimaryClip(clip)
+			if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+				Toast.makeText(
+					context,
+					R.string.connector_room_member_id_copied,
+					Toast.LENGTH_SHORT,
+				).show()
+			}
 		}
 
 		internal fun showMessageActions(

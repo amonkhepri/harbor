@@ -1,15 +1,26 @@
 package org.briarproject.briar.android.connector
 
+import android.app.Activity
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.view.LayoutInflater
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
+import androidx.appcompat.app.AlertDialog
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.view.BriarRecyclerView
+import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
+import org.briarproject.briar.api.connector.ConnectorReactionSummary
+import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,7 +36,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers.setField
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -177,6 +190,48 @@ class ConnectorReactionTest {
 		failThenTapRetry { activity.finish() }
 
 		verify(sender, times(3)).sendReaction("room", "a", "👍")
+	}
+
+	@Test
+	fun tappingAReactionSenderCopiesThatIdAndTheOverflowRowCopiesNothing() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		activity.setTheme(R.style.BriarTheme)
+		val view = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view)
+		val senders = listOf("@alice:example.org", "@bob:example.org")
+		holder.bind(
+			ConnectorConversationMessageItem(
+				ConnectorSources.MATRIX,
+				"!room:example.org",
+				"\$event",
+				1_000L,
+				false,
+				"body",
+				ConnectorMessageType.TEXT,
+				reactions = listOf(ConnectorReactionSummary("👍", 4, senderIds = senders)),
+			),
+		)
+		val chip = view.findViewById<ViewGroup>(R.id.connectorReactionChips).getChildAt(0)
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		fun tapRow(index: Int) {
+			chip.performLongClick()
+			val list = (ShadowDialog.getLatestDialog() as AlertDialog).listView
+			ShadowLooper.idleMainLooper()
+			list.performItemClick(list, index, index.toLong())
+			ShadowLooper.idleMainLooper()
+		}
+
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "untouched"))
+		tapRow(senders.size)
+		assertEquals("untouched", clipboard.primaryClip!!.getItemAt(0).text.toString())
+		assertNull(ShadowToast.getLatestToast())
+
+		tapRow(1)
+		assertEquals("@bob:example.org", clipboard.primaryClip!!.getItemAt(0).text.toString())
+		assertEquals(
+			activity.getString(R.string.connector_room_member_id_copied),
+			ShadowToast.getTextOfLatestToast(),
+		)
 	}
 
 	private fun assertSnackbarRetry(isRemove: Boolean) {
