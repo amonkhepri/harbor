@@ -858,6 +858,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyFileNameClicked else null
 		adapter.onShareTextClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareTextClicked else null
+		adapter.onShareFileClicked =
+			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareFileClicked else null
 		adapter.onRemoveFailedClicked = ::onRemoveFailedClicked
 		imageSender = connector as? ConnectorImageSender
 		fileSender = connector as? ConnectorFileSender
@@ -1200,6 +1202,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyFileNameClicked else null
 			adapter.onShareTextClicked =
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareTextClicked else null
+			adapter.onShareFileClicked =
+				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareFileClicked else null
 			imageSender = connector as? ConnectorImageSender
 			fileSender = connector as? ConnectorFileSender
 			readMarker = connector as? ConnectorReadMarker
@@ -4520,7 +4524,32 @@ class ConnectorConversationActivity : BriarActivity() {
 		startActivity(ConnectorImageViewerActivity.intent(this, file))
 	}
 
-	internal fun openDownloadedFile(file: File, mimeType: String?, messageId: String? = null) {
+	/** Hands the cached copy to the system chooser, under the same refusals as Open. */
+	internal fun onShareFileClicked(clickedItem: ConnectorConversationMessageItem) {
+		if (isFinishing || isDestroyed) return
+		val item = messageState.messages.firstOrNull {
+			it.stableId == clickedItem.stableId && it.type == clickedItem.type
+		} ?: return
+		val media = item.type == ConnectorMessageType.FILE || item.type == ConnectorMessageType.PHOTO
+		if (item.connectorSource != ConnectorSources.MATRIX ||
+			!media ||
+			item.downloadState != ConnectorDownloadState.DOWNLOADED
+		) {
+			return
+		}
+		val file = item.downloadedFile?.takeIf { it.isFile } ?: run {
+			clearMissingCachedDownload(item.stableId)
+			return showSaveFileFeedback(R.string.connector_downloaded_file_unavailable)
+		}
+		openDownloadedFile(file, item.attachment?.mimeType, item.stableId, share = true)
+	}
+
+	internal fun openDownloadedFile(
+		file: File,
+		mimeType: String?,
+		messageId: String? = null,
+		share: Boolean = false,
+	) {
 		if (!file.exists()) return
 		val authority = "${applicationContext.packageName}.connector.fileprovider"
 		val rawMime = ConnectorFileMetadataFormatter.sanitizeMimeType(mimeType)
@@ -4548,7 +4577,11 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (messageId != null &&
 					messageState.messages.none {
 						it.stableId == messageId &&
-							it.type == ConnectorMessageType.FILE &&
+							(
+								it.type == ConnectorMessageType.FILE ||
+									share &&
+									it.type == ConnectorMessageType.PHOTO
+								) &&
 							it.downloadedFile == file &&
 							it.downloadState == ConnectorDownloadState.DOWNLOADED
 					}
@@ -4564,11 +4597,19 @@ class ConnectorConversationActivity : BriarActivity() {
 
 				try {
 					val uri = FileProvider.getUriForFile(this, authority, file)
-					val intent = Intent(Intent.ACTION_VIEW).apply {
-						setDataAndType(uri, type)
+					val intent = Intent(if (share) Intent.ACTION_SEND else Intent.ACTION_VIEW).apply {
+						if (share) {
+							setType(type)
+							putExtra(Intent.EXTRA_STREAM, uri)
+							clipData = ClipData.newRawUri(null, uri)
+						} else {
+							setDataAndType(uri, type)
+						}
 						addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 					}
-					if (intent.resolveActivity(packageManager) == null &&
+					// The chooser reports an empty share target list itself.
+					if (!share &&
+						intent.resolveActivity(packageManager) == null &&
 						packageManager.queryIntentActivities(intent, 0).isEmpty()
 					) {
 						BriarSnackbarBuilder()

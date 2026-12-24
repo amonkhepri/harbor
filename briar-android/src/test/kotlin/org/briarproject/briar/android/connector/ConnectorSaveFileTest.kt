@@ -8,6 +8,8 @@ import android.widget.TextView
 import androidx.activity.result.ActivityResult
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import org.briarproject.briar.R
+import org.briarproject.briar.android.connector.ConnectorConversationAdapter.MessageViewHolder.Companion.ACTION_SHARE_FILE
+import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.junit.Assert
 import org.junit.Before
 import org.junit.Rule
@@ -106,6 +108,78 @@ class ConnectorSaveFileTest {
 		Assert.assertArrayEquals("hello".toByteArray(), out.toByteArray())
 		assertSnackbar(a3, R.string.connector_file_saved)
 		Assert.assertFalse(file.parentFile!!.exists())
+	}
+
+	@Test fun shareSendsProviderUriWithReadGrant() {
+		val a = buildActivity(ConnectorSaveFileState())
+		val (file, item) = seed(a, "report.pdf")
+		for (type in listOf(ConnectorMessageType.FILE, ConnectorMessageType.PHOTO)) {
+			val row = item.copy(type = type)
+			field("messageState").set(a, ConnectorConversationMessageListState(listOf(row)))
+			val holder = bind(a, row)
+			holder.itemView.performLongClick()
+			val menu = holder.latestPopupMenu!!.menu
+			Assert.assertEquals(
+				a.getString(R.string.connector_conversation_share_file),
+				menu.findItem(ACTION_SHARE_FILE).title,
+			)
+			menu.performIdentifierAction(ACTION_SHARE_FILE, 0)
+			while (work.isNotEmpty()) work.removeAt(0).run()
+
+			val chooser = shadowOf(a).nextStartedActivity
+			Assert.assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+			val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+			Assert.assertEquals(Intent.ACTION_SEND, send.action)
+			Assert.assertEquals("application/pdf", send.type)
+			val stream = send.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)!!
+			Assert.assertEquals("content", stream.scheme)
+			Assert.assertEquals("${a.packageName}.connector.fileprovider", stream.authority)
+			Assert.assertEquals(stream, send.clipData!!.getItemAt(0).uri)
+			val grant = Intent.FLAG_GRANT_READ_URI_PERMISSION
+			Assert.assertEquals(grant, send.flags and grant)
+			Assert.assertEquals(grant, chooser.flags and grant)
+		}
+		Assert.assertTrue(file.exists())
+		a.clearOwnedDownloads()
+	}
+
+	@Test fun shareRefusesExecutableAndMissingFiles() {
+		val a = buildActivity(ConnectorSaveFileState())
+		val (file, item) = seed(a, "report.pdf")
+		fun share(row: ConnectorConversationMessageItem) {
+			field("messageState").set(a, ConnectorConversationMessageListState(listOf(row)))
+			a.onShareFileClicked(row)
+			while (work.isNotEmpty()) work.removeAt(0).run()
+			Assert.assertNull(shadowOf(a).nextStartedActivity)
+		}
+
+		val apk = "application/vnd.android.package-archive"
+		share(item.copy(attachment = item.attachment!!.copy(mimeType = apk)))
+		// Disguised content is caught by the same byte sniffing that Open uses.
+		file.writeBytes(byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+		share(item)
+		Assert.assertTrue(file.delete())
+		share(item)
+		assertSnackbar(a, R.string.connector_downloaded_file_unavailable)
+		val state = field("messageState").get(a) as ConnectorConversationMessageListState
+		Assert.assertEquals(ConnectorDownloadState.IDLE, state.messages.single().downloadState)
+		a.clearOwnedDownloads()
+	}
+
+	private fun bind(
+		a: ConnectorConversationActivity,
+		item: ConnectorConversationMessageItem,
+	): ConnectorConversationAdapter.MessageViewHolder {
+		val adapter = ConnectorConversationAdapter(onCopyClicked = {})
+		adapter.onShareFileClicked = a::onShareFileClicked
+		val parent = android.widget.FrameLayout(a)
+		val holder = adapter.onCreateViewHolder(parent, 0)
+			as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holder.itemView)
+		holder.onShareFileClicked = a::onShareFileClicked
+		holder.onSaveCopyClicked = a::onSaveCopyClicked
+		holder.bind(item)
+		return holder
 	}
 
 	private fun buildActivity(state: ConnectorSaveFileState): ConnectorConversationActivity {
