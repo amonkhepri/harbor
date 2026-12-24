@@ -80,7 +80,7 @@ internal class ConnectorConversationAdapter(
 
 	private val expandedEventKeys = LinkedHashSet<Pair<String, String>>()
 
-	/** Session-only: Matrix rows show their localized time of day instead of a relative date. */
+	/** Matrix rows show their localized time of day instead of a relative date. */
 	var showExactTimes: Boolean = false
 		set(value) {
 			if (field == value) return

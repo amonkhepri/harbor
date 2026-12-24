@@ -484,7 +484,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_REPLY_TO_ID = "replyToId"
 		private const val STATE_REPLY_PREVIEW = "replyPreview"
 		private const val STATE_LAST_MENTION_ID = "lastMentionId"
-		private const val STATE_EXACT_TIMES = "exactTimes"
+		private const val PREF_EXACT_TIMES = "exactTimes"
 		private const val STATE_MEMBERS_ROOM = "membersRoom"
 		private const val STATE_MEMBERS_FILTER = "membersFilter"
 		private const val STATE_FORWARD_MESSAGE_ID = "forwardMessageId"
@@ -840,10 +840,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		unreadCaptured = state?.getBoolean(STATE_UNREAD_CAPTURED) == true
 		unreadAnchorId = state?.getString(STATE_UNREAD_ANCHOR)
 		lastMentionId = state?.getString(STATE_LAST_MENTION_ID)
-		adapter.showExactTimes = state?.getBoolean(STATE_EXACT_TIMES) == true
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
 		imageUpload.restore(state?.getString(STATE_PENDING_IMAGE))
 		connector = connectorRegistry.connectors.firstOrNull { it.source.id == sourceId }
+		applyExactTimesChoice()
 		configureDecryptionRetry()
 		textSender = connector as? ConnectorTextSender
 		replySender = (connector as? ConnectorReplySender)?.takeIf { textSender != null }
@@ -1188,6 +1188,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			bindRoomDetails(null, null, roomId = "")
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
 			restoreDraft(null)
+			applyExactTimesChoice()
 			configureDecryptionRetry()
 			textSender = connector as? ConnectorTextSender
 			replySender = (connector as? ConnectorReplySender)?.takeIf { textSender != null }
@@ -1236,6 +1237,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private fun applyExactTimesChoice() {
+		adapter.showExactTimes = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			getPreferences(MODE_PRIVATE).getBoolean(PREF_EXACT_TIMES, false)
+	}
+
 	private var jumpToDayItem: MenuItem? = null
 	private var jumpToUnreadItem: MenuItem? = null
 	private var jumpToMentionItem: MenuItem? = null
@@ -1274,6 +1280,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			.setOnMenuItemClickListener {
 				adapter.showExactTimes = !adapter.showExactTimes
 				it.isChecked = adapter.showExactTimes
+				getPreferences(MODE_PRIVATE).edit()
+					.putBoolean(PREF_EXACT_TIMES, adapter.showExactTimes)
+					.apply()
 				true
 			}
 		quickMuteItem = menu.add(R.string.connector_room_mute)
@@ -1359,7 +1368,6 @@ class ConnectorConversationActivity : BriarActivity() {
 		outState.putBoolean(STATE_UNREAD_CAPTURED, unreadCaptured)
 		outState.putString(STATE_UNREAD_ANCHOR, unreadAnchorId)
 		outState.putString(STATE_LAST_MENTION_ID, lastMentionId)
-		outState.putBoolean(STATE_EXACT_TIMES, adapter.showExactTimes)
 		activeMembersDialog?.takeIf { it.isShowing && membersSessionValid?.invoke() == true }?.let {
 			outState.putString(STATE_MEMBERS_ROOM, threadId)
 			val filter = MemberListView.findIn(it)?.filter?.text?.toString()

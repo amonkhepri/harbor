@@ -2483,6 +2483,63 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	@Config(application = LifecycleApplication::class)
+	fun exactTimesChoiceSurvivesReopenAndRoomSwitchUntilToggledOff() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val connector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+		}
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		fun intent(room: String) = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, room)
+		fun open(room: String) = Robolectric
+			.buildActivity(ConnectorConversationActivity::class.java, intent(room))
+			.also {
+				it.get().setTheme(R.style.BriarTheme)
+				it.create().start().resume().visible()
+			}
+		fun shown(activity: ConnectorConversationActivity) =
+			getField<ConnectorConversationAdapter>(activity, "adapter").showExactTimes
+		fun toggle(activity: ConnectorConversationActivity) {
+			val menu = MenuBuilder(activity)
+			activity.onCreateOptionsMenu(menu)
+			val title = activity.getString(R.string.connector_show_exact_times)
+			val item = (0 until menu.size()).map { menu.getItem(it) }.single { it.title == title }
+			assertTrue((item as MenuItemImpl).invoke())
+		}
+
+		val first = open("!first:example.org")
+		assertFalse(shown(first.get()))
+		toggle(first.get())
+		val stored = first.get().getPreferences(Context.MODE_PRIVATE)
+		assertEquals(mapOf("exactTimes" to true), stored.all)
+		first.pause().stop().destroy()
+
+		val reopened = open("!first:example.org")
+		assertTrue(shown(reopened.get()))
+		reopened.newIntent(intent("!second:example.org"))
+		assertTrue(shown(reopened.get()))
+		reopened.pause().stop().destroy()
+
+		val other = open("!second:example.org")
+		assertTrue(shown(other.get()))
+		toggle(other.get())
+		assertEquals(mapOf("exactTimes" to false), stored.all)
+		other.pause().stop().destroy()
+
+		assertFalse(shown(open("!first:example.org").get()))
+	}
+
+	@Test
 	fun jumpToMentionSkipsOrdinaryMessagesAndWrapsAcrossTwoMentionsAfterRefresh() {
 		val currentMessages = mutableListOf(
 			matrixMessage("\$ord1", 1_700_000_010, "ordinary 1"),
