@@ -211,7 +211,10 @@ class ConnectorForwardTargetPickerTest {
 			createThread("!c:example.org", "Unsorted"),
 		)
 		var selected: ConnectorThread? = null
-		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(activity, targets, { selected = it })
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(activity, targets, {
+			selected =
+				it
+		})
 		val search = picker.findViewById<EditText>(android.R.id.input)!!
 		val list = picker.findViewById<ListView>(android.R.id.list)!!
 		fun shown() = (0 until list.adapter.count).map { list.adapter.getItem(it) }
@@ -294,6 +297,77 @@ class ConnectorForwardTargetPickerTest {
 		)
 		assertNull(picker.findViewById<Spinner>(R.id.connectorForwardServerFilter))
 		assertEquals(3, picker.findViewById<ListView>(android.R.id.list)!!.adapter.count)
+	}
+
+	@Test
+	fun kindFilterCombinesWithServerAndTextFilters() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		var selected: ConnectorThread? = null
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+			activity,
+			listOf(
+				createThread("!a:alpha.example", "Team", isDirect = true),
+				createThread("!b:alpha.example", "Club", isDirect = false),
+				createThread("!c:beta.example", "Team", isDirect = false),
+				createThread("!d:alpha.example", "Unsorted"),
+			),
+			{ selected = it },
+		)
+		val kind = picker.findViewById<Spinner>(R.id.connectorForwardKindFilter)!!
+		val server = picker.findViewById<Spinner>(R.id.connectorForwardServerFilter)!!
+		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		assertEquals(
+			listOf("All rooms", "Direct chats", "Group rooms"),
+			(0 until kind.adapter.count).map { kind.adapter.getItem(it) },
+		)
+		fun choose(spinner: Spinner, position: Int) {
+			spinner.setSelection(position)
+			ShadowLooper.idleMainLooper()
+		}
+
+		fun shown() = (0 until list.adapter.count).map { list.adapter.getItem(it) }
+		val direct = "Team (!a:alpha.example) · Direct"
+		val alphaGroup = "Club · Group"
+		val betaGroup = "Team (!c:beta.example) · Group"
+
+		assertEquals(listOf(direct, alphaGroup, betaGroup, "Unsorted"), shown())
+		choose(kind, 1)
+		assertEquals(listOf(direct), shown())
+		choose(kind, 2)
+		assertEquals(listOf(alphaGroup, betaGroup), shown())
+		search.setText("team")
+		assertEquals(listOf(betaGroup), shown())
+		choose(server, 1)
+		assertFalse(list.adapter.isEnabled(0))
+		choose(kind, 1)
+		assertEquals(listOf(direct), shown())
+		search.setText("")
+		choose(kind, 0)
+		assertEquals(listOf(direct, alphaGroup, "Unsorted"), shown())
+		choose(kind, 2)
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
+		assertEquals("!b:alpha.example", selected?.threadId)
+	}
+
+	@Test
+	fun singleKnownKindHasNoKindFilter() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		for (isDirect in listOf(true, false, null)) {
+			val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+				activity,
+				listOf(
+					createThread("!a:example.org", "Known", isDirect = isDirect),
+					createThread("!b:example.org", "Unknown"),
+				),
+				{},
+			)
+			assertNull(picker.findViewById<Spinner>(R.id.connectorForwardKindFilter))
+			assertEquals(2, picker.findViewById<ListView>(android.R.id.list)!!.adapter.count)
+			picker.dismiss()
+		}
 	}
 
 	@Test
