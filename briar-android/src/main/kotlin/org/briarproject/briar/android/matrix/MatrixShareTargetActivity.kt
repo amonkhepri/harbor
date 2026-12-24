@@ -2,6 +2,7 @@ package org.briarproject.briar.android.matrix
 
 import android.content.ContentResolver
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Parcelable
@@ -15,16 +16,21 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import dagger.Component
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.BuildConfig
@@ -37,6 +43,8 @@ import org.briarproject.briar.android.activity.ActivityScope
 import org.briarproject.briar.android.activity.BriarActivity
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
+import org.briarproject.briar.android.connector.ConnectorImageViewerActivity
+import org.briarproject.briar.android.connector.ConnectorThumbnailManager
 import org.briarproject.briar.android.connector.sendConnectorImage
 import org.briarproject.briar.api.connector.ConnectorImageSender
 import org.briarproject.briar.api.connector.ConnectorRegistry
@@ -48,6 +56,7 @@ import org.briarproject.briar.api.connector.ConnectorThread
  * picks a Matrix room, may edit a copy while confirming, and that copy becomes the room's draft;
  * text is never sent from here. An image (MX-267) is sent once, only after the user confirms the
  * room, which opens only if the send succeeds; after a failure each Retry tap sends it once more.
+ * The confirmation previews the image (MX-306) when it can be decoded.
  * The share intent is never modified.
  */
 class MatrixShareTargetActivity : BriarActivity() {
@@ -466,6 +475,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 		} else {
 			R.string.matrix_share_confirm_action
 		}
+		val preview = if (content is SharedContent.Image) imagePreview() else null
+		val dismissed = AtomicBoolean()
 		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 			.setTitle(R.string.matrix_share_confirm_title)
 			.setMessage(question)
@@ -495,12 +506,50 @@ class MatrixShareTargetActivity : BriarActivity() {
 				}
 			}
 			.setOnDismissListener {
+				dismissed.set(true)
 				if (activeConfirmDialog === it) activeConfirmDialog = null
 			}
-		editor?.let { builder.setView(padded(it)) }
+		(editor ?: preview)?.let { builder.setView(padded(it)) }
 		val dialog = builder.show()
 		activeConfirmDialog = dialog
 		editor?.let { rejectBlank(it, dialog.getButton(AlertDialog.BUTTON_POSITIVE)) }
+		if (content is SharedContent.Image && preview != null) {
+			loadPreview(content.uri, preview, dialog, dismissed)
+		}
+	}
+
+	/** Takes no room in the dialog until a thumbnail has been decoded. */
+	private fun imagePreview() = ImageView(this).apply {
+		id = R.id.matrixShareImagePreview
+		adjustViewBounds = true
+		maxHeight = (PREVIEW_MAX_HEIGHT_DP * resources.displayMetrics.density).toInt()
+		contentDescription = getString(R.string.matrix_share_image_preview)
+		visibility = View.GONE
+	}
+
+	/** Decodes off the UI thread; a [dialog] that is gone or replaced gets no picture. */
+	private fun loadPreview(
+		uri: Uri,
+		preview: ImageView,
+		dialog: AlertDialog,
+		dismissed: AtomicBoolean,
+	) {
+		val resolver = applicationContext.contentResolver
+		// Without a preview the text-only confirmation still works, so failures are dropped.
+		runCatching {
+			ioExecutor.execute {
+				if (dismissed.get()) return@execute
+				val bitmap = runCatching {
+					resolver.openInputStream(uri)?.use(::decodePreview)
+				}.getOrNull() ?: return@execute
+				runOnUiThread {
+					if (!isFinishing && !isDestroyed && activeConfirmDialog === dialog) {
+						preview.setImageBitmap(bitmap)
+						preview.visibility = View.VISIBLE
+					}
+				}
+			}
+		}
 	}
 
 	private fun sendImage(thread: ConnectorThread, image: SharedContent.Image) {
@@ -627,6 +676,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 		internal const val STATE_SELECTED_DIRECT = "matrixShareSelectedDirect"
 		internal const val ROOM_LIMIT = 100
 		private const val EDITOR_MAX_LINES = 6
+		internal const val PREVIEW_MAX_DIMENSION = 480
+		private const val PREVIEW_MAX_HEIGHT_DP = 200
 		private val SERVER_NAME_PATTERN =
 			Regex("(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?")
 
@@ -639,6 +690,30 @@ class MatrixShareTargetActivity : BriarActivity() {
 				return null
 			}
 			return domain.lowercase(Locale.ROOT)
+		}
+
+		/** An upright, downsampled thumbnail, or null for unusable or too large to send input. */
+		private fun decodePreview(input: InputStream): Bitmap? {
+			val output = ByteArrayOutputStream()
+			val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+			while (output.size() <= ConnectorImageSender.MAX_IMAGE_BYTES) {
+				val read = input.read(buffer)
+				if (read < 0) break
+				output.write(buffer, 0, read)
+			}
+			val bytes = output.toByteArray()
+			val bitmap = ConnectorThumbnailManager.decodeBoundedBitmap(
+				bytes,
+				PREVIEW_MAX_DIMENSION,
+				PREVIEW_MAX_DIMENSION,
+			) ?: return null
+			val orientation = runCatching {
+				ExifInterface(bytes.inputStream()).getAttributeInt(
+					ExifInterface.TAG_ORIENTATION,
+					ExifInterface.ORIENTATION_NORMAL,
+				)
+			}.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+			return ConnectorImageViewerActivity.orient(bitmap, orientation)
 		}
 
 		private fun confirmDestination(thread: ConnectorThread): String {

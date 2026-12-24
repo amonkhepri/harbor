@@ -5,11 +5,14 @@ import android.content.ComponentName
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.Spinner
 import android.widget.TextView
@@ -50,6 +53,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -1616,8 +1620,9 @@ class MatrixShareTargetActivityTest {
 			imageUri(),
 			Executor { if (queue) tasks.add(it) else it.run() },
 		)
+		shadowOf(rooms(controller.get())).performItemClick(0)
 		queue = true
-		chooseRoomAndSend(controller.get())
+		confirmSelectedRoom(controller.get())
 		queue = false
 		controller.recreate()
 		val recreated = controller.get()
@@ -1630,6 +1635,98 @@ class MatrixShareTargetActivityTest {
 		shadowOf(recreated.mainLooper).idle()
 		assertEquals(1, connector.sentImages.size)
 		assertTrue(recreated.isFinishing)
+	}
+
+	private fun png(width: Int, height: Int): ByteArray {
+		val output = ByteArrayOutputStream()
+		Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+			.compress(Bitmap.CompressFormat.PNG, 100, output)
+		return output.toByteArray()
+	}
+
+	private fun preview(activity: MatrixShareTargetActivity) = activity.getActiveConfirmDialog()!!
+		.findViewById<ImageView>(R.id.matrixShareImagePreview)!!
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun confirmationShowsADownsampledPreviewDecodedOffTheUiThread() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		val bytes = png(2000, 1000)
+		val activity = launchImage(
+			imageUri { bytes.inputStream() },
+			Executor { if (queue) tasks.add(it) else it.run() },
+		).get()
+		queue = true
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertEquals(View.GONE, preview(activity).visibility)
+
+		tasks.single().run()
+		shadowOf(activity.mainLooper).idle()
+
+		assertEquals(View.VISIBLE, preview(activity).visibility)
+		val bitmap = (preview(activity).drawable as BitmapDrawable).bitmap
+		val limit = MatrixShareTargetActivity.PREVIEW_MAX_DIMENSION
+		assertTrue(bitmap.width in 1..limit && bitmap.height in 1..limit)
+		assertTrue(connector.sentImages.isEmpty())
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun undecodableImageKeepsTheTextOnlyConfirmation() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val sources = listOf<() -> InputStream>(
+			{ byteArrayOf(1, 2, 3, 4).inputStream() },
+			{ throw SecurityException("revoked") },
+		)
+		for (source in sources) {
+			val activity = launchImage(imageUri(source)).get()
+			shadowOf(rooms(activity)).performItemClick(0)
+			shadowOf(activity.mainLooper).idle()
+			assertEquals(View.GONE, preview(activity).visibility)
+			assertNull(preview(activity).drawable)
+			val send = activity.getActiveConfirmDialog()!!
+				.getButton(DialogInterface.BUTTON_POSITIVE)
+			assertTrue(send.isEnabled)
+		}
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun cancelledConfirmationNeitherReadsTheImageNorShowsALatePreview() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		var opened = 0
+		val bytes = png(20, 10)
+		var cancelDuringRead = {}
+		val activity = launchImage(
+			imageUri {
+				opened++
+				cancelDuringRead()
+				bytes.inputStream()
+			},
+			Executor { if (queue) tasks.add(it) else it.run() },
+		).get()
+		queue = true
+		fun cancel() {
+			activity.getActiveConfirmDialog()!!
+				.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+			shadowOf(activity.mainLooper).idle()
+		}
+		shadowOf(rooms(activity)).performItemClick(0)
+		cancel()
+		tasks.removeAt(0).run()
+		assertEquals(0, opened)
+
+		shadowOf(rooms(activity)).performItemClick(0)
+		val stale = preview(activity)
+		cancelDuringRead = ::cancel
+		tasks.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(1, opened)
+		assertNull(stale.drawable)
 	}
 
 	@Test fun imageShareRejectsNonContentAndOwnProviderUris() {
