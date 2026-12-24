@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
 import android.os.PersistableBundle
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.SpannableStringBuilder
 import android.text.TextWatcher
@@ -44,6 +45,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.ActionBar
 import androidx.core.content.FileProvider
+import androidx.core.text.BidiFormatter
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
@@ -4940,8 +4942,9 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 		} else {
 			R.string.connector_attach_confirm_file
 		}
-		return AlertDialog.Builder(activity, R.style.BriarDialogTheme)
-			.setMessage(getString(message, args.getString(ARG_ROOM_NAME)))
+		val roomName = args.getString(ARG_ROOM_NAME)
+		val dialog = AlertDialog.Builder(activity, R.style.BriarDialogTheme)
+			.setMessage(getString(message, roomName))
 			.setPositiveButton(R.string.connector_attach_confirm_send) { _, _ ->
 				activity.onAttachmentConfirmed(
 					args.getString(ARG_THREAD_ID)!!,
@@ -4951,7 +4954,56 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 			}
 			.setNegativeButton(R.string.cancel) { dialog, _ -> dialog.cancel() }
 			.create()
+		showAttachmentDetails(activity, dialog, Uri.parse(args.getString(ARG_URI)), roomName)
+		return dialog
 	}
+
+	/** Names the pick once the provider answers; the generic wording stays if it cannot. */
+	private fun showAttachmentDetails(
+		activity: ConnectorConversationActivity,
+		dialog: AlertDialog,
+		uri: Uri,
+		roomName: String?,
+	) {
+		if (uri.scheme != ContentResolver.SCHEME_CONTENT) return
+		val resolver = activity.contentResolver
+		val message = if (isImage) {
+			R.string.connector_attach_confirm_image_details
+		} else {
+			R.string.connector_attach_confirm_file_details
+		}
+		try {
+			activity.ioExecutor.execute {
+				val (name, size) = queryAttachmentDetails(resolver, uri) ?: return@execute
+				activity.runOnUiThread {
+					val formattedSize = ConnectorFileMetadataFormatter.formatFileSize(activity, size)
+						?: return@runOnUiThread
+					val wrappedName = BidiFormatter.getInstance().unicodeWrap(name)
+					dialog.setMessage(activity.getString(message, wrappedName, formattedSize, roomName))
+				}
+			}
+		} catch (_: RuntimeException) {
+			// The generic wording is already showing.
+		}
+	}
+
+	private fun queryAttachmentDetails(resolver: ContentResolver, uri: Uri): Pair<String, Long>? =
+		try {
+			val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+			resolver.query(uri, columns, null, null, null)?.use { cursor ->
+				if (!cursor.moveToFirst()) return@use null
+				val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+				val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
+				if (nameColumn < 0 || sizeColumn < 0 || cursor.isNull(sizeColumn)) return@use null
+				val name = ConnectorFileMetadataFormatter.sanitizeFileName(
+					cursor.getString(nameColumn),
+					"",
+				)
+				if (name.isEmpty()) null else name to cursor.getLong(sizeColumn)
+			}
+		} catch (_: RuntimeException) {
+			null
+		}
 
 	override fun onCancel(dialog: DialogInterface) {
 		super.onCancel(dialog)
