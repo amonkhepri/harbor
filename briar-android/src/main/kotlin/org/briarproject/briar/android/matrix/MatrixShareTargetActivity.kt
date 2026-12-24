@@ -453,10 +453,10 @@ class MatrixShareTargetActivity : BriarActivity() {
 		var handled = false
 		val editor = (content as? SharedContent.Text)?.let { shareEditor(editedText ?: it.text) }
 		val question = getString(
-			if (editor == null) {
-				R.string.matrix_share_image_confirm_message
-			} else {
-				R.string.matrix_share_confirm_message
+			when {
+				editor == null -> R.string.matrix_share_image_confirm_message
+				unsentDraft(thread) == null -> R.string.matrix_share_confirm_message
+				else -> R.string.matrix_share_existing_draft_confirm_message
 			},
 			confirmDestination(thread),
 		)
@@ -590,11 +590,15 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	private fun addDraft(thread: ConnectorThread, text: String) {
 		// Keep whatever the user had already typed in that room and add the shared text after it.
-		val existing = ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, thread.threadId)
-		val draft = if (existing.isNullOrEmpty()) text else "$existing\n$text"
+		val existing = unsentDraft(thread)
+		val draft = if (existing == null) text else "$existing\n$text"
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, thread.threadId, draft)
 		openRoom(thread)
 	}
+
+	private fun unsentDraft(thread: ConnectorThread): String? =
+		ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, thread.threadId)
+			?.takeIf { it.isNotEmpty() }
 
 	private fun openRoom(thread: ConnectorThread) {
 		startActivity(

@@ -633,6 +633,30 @@ class MatrixShareTargetActivityTest {
 		)
 	}
 
+	@Test fun confirmationWarnsOnlyForTheRoomWithAnUnsentDraftAlsoAfterRotation() {
+		connector.threads = listOf(
+			room("!a:example.org", "Room A"),
+			room("!b:example.org", "Room B"),
+		)
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
+		val activity = show()
+		val warning = activity.getString(
+			R.string.matrix_share_existing_draft_confirm_message,
+			"Room A (!a:example.org)",
+		)
+		shadowOf(rooms(activity)).performItemClick(1)
+		assertEquals(
+			activity.getString(R.string.matrix_share_confirm_message, "Room B (!b:example.org)"),
+			confirmMessage(activity),
+		)
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertEquals(warning, confirmMessage(activity))
+
+		val rotated = show(savedInstanceState = saveSelection(activity))
+		assertEquals(warning, confirmMessage(rotated))
+		assertEquals("https://example.org", confirmText(rotated).text.toString())
+	}
+
 	@Test fun cancelAndReselectDuplicateLabelConfirmsFullIdAndUnchangedBodyOnce() {
 		connector.threads = listOf(
 			room("!first:example.org", "General"),
@@ -647,7 +671,10 @@ class MatrixShareTargetActivityTest {
 		shadowOf(list).performItemClick(0)
 		val firstDialog = activity.getActiveConfirmDialog()!!
 		assertEquals(
-			activity.getString(R.string.matrix_share_confirm_message, "General (!first:example.org)"),
+			activity.getString(
+				R.string.matrix_share_existing_draft_confirm_message,
+				"General (!first:example.org)",
+			),
 			confirmMessage(activity),
 		)
 		assertEquals(body, confirmText(activity).text.toString())
@@ -674,7 +701,10 @@ class MatrixShareTargetActivityTest {
 		shadowOf(list).performItemClick(1)
 		val secondDialog = activity.getActiveConfirmDialog()!!
 		assertEquals(
-			activity.getString(R.string.matrix_share_confirm_message, "General (!second:example.org)"),
+			activity.getString(
+				R.string.matrix_share_existing_draft_confirm_message,
+				"General (!second:example.org)",
+			),
 			confirmMessage(activity),
 		)
 		assertEquals(body, confirmText(activity).text.toString())
@@ -724,7 +754,10 @@ class MatrixShareTargetActivityTest {
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!invisible:example.org", "Existing")
 		shadowOf(list).performItemClick(0)
 		assertEquals(
-			activity.getString(R.string.matrix_share_confirm_message, "!invisible:example.org"),
+			activity.getString(
+				R.string.matrix_share_existing_draft_confirm_message,
+				"!invisible:example.org",
+			),
 			confirmMessage(activity),
 		)
 		assertEquals("https://example.org", confirmText(activity).text.toString())
@@ -1439,6 +1472,7 @@ class MatrixShareTargetActivityTest {
 	@Config(application = LifecycleApplication::class)
 	fun imageIsSentOnceOnlyAfterConfirmationThenTheRoomOpens() {
 		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
 		val activity = launchImage(imageUri()).get()
 		shadowOf(rooms(activity)).performItemClick(0)
 		assertEquals(
@@ -1467,7 +1501,10 @@ class MatrixShareTargetActivityTest {
 			shadowOf(app).nextStartedActivity
 				.getStringExtra(ConnectorConversationActivity.THREAD_ID),
 		)
-		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"))
+		assertEquals(
+			"See this:",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"),
+		)
 		assertTrue(activity.isFinishing)
 	}
 
