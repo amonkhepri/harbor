@@ -1237,6 +1237,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private var jumpToDayItem: MenuItem? = null
+	private var jumpToUnreadItem: MenuItem? = null
 	private var jumpToMentionItem: MenuItem? = null
 	private var downloadedFilesItem: MenuItem? = null
 	private var exactTimesItem: MenuItem? = null
@@ -1252,6 +1253,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		jumpToDayItem = menu.add(R.string.connector_jump_to_day).setOnMenuItemClickListener {
 			dayPicker = loadedDayPicker(this, { adapter.currentList }) { list.scrollToPosition(it) }
 			dayPicker?.show()
+			true
+		}
+		jumpToUnreadItem = menu.add(R.string.connector_jump_to_first_unread).setOnMenuItemClickListener {
+			val divider = adapter.currentList.indexOf(ConnectorConversationRow.NewMessages)
+			if (divider >= 0) layoutManager.scrollToPositionWithOffset(divider, 0)
 			true
 		}
 		jumpToMentionItem = menu.add(R.string.connector_jump_to_mention).setOnMenuItemClickListener {
@@ -1521,6 +1527,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			shouldShowFindAction(connector?.source?.id)
 		jumpToDayItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
 			messageState.messages.any { it.dateMillis > 0 }
+		jumpToUnreadItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			messageState.messages.any { it.stableId == unreadAnchorId }
 		jumpToMentionItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
 			messageState.messages.any(::isLoadedMention)
 		downloadedFilesItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
