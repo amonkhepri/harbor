@@ -3720,6 +3720,42 @@ class ConnectorConversationActivityTest {
 		assertHeader(muted)
 		dialog.dismiss()
 
+		// A dialog write that finishes after dismissal still updates the header.
+		val pending = ArrayDeque<Runnable>()
+		val queued = Executor { pending.addLast(it) }
+		fun runNext() {
+			pending.removeFirst().run()
+			ShadowLooper.idleMainLooper()
+		}
+		fun writeFromDialogThenDismiss() {
+			activity.ioExecutor = Executor { it.run() }
+			assertTrue(activity.onOptionsItemSelected(item))
+			ShadowLooper.idleMainLooper()
+			val latest = ShadowDialog.getLatestDialog() as AlertDialog
+			activity.ioExecutor = queued
+			latest.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+			latest.dismiss()
+		}
+		writeFromDialogThenDismiss()
+		runNext()
+		assertHeader(null)
+		writeFromDialogThenDismiss()
+		runNext()
+		assertHeader(muted)
+
+		// A late dialog result must not replace a newer quick-menu operation.
+		writeFromDialogThenDismiss()
+		val late = pending.removeFirst()
+		activity.toggleQuickRoomMute()
+		runNext()
+		assertHeader(null)
+		activity.toggleQuickRoomMute()
+		runNext()
+		assertHeader(muted)
+		late.run()
+		assertHeader(muted)
+		activity.ioExecutor = Executor { it.run() }
+
 		// A room switch drops the previous label; unknown and failed reads show nothing.
 		connector.muted = null
 		controller.newIntent(intent("!unknown:example.org"))
