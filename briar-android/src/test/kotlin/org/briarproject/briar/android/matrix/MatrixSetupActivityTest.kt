@@ -25,6 +25,7 @@ import androidx.savedstate.SavedStateRegistryController
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
+import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.contact.MatrixPostedNotifications
 import org.briarproject.briar.api.android.LockManager
 import org.briarproject.briar.api.connector.ConnectorSources
@@ -185,6 +186,34 @@ class MatrixSetupActivityTest {
 			setOf(null, "unrelated"),
 			manager.activeNotifications.map { it.tag }.toSet(),
 		)
+	}
+
+	@Test fun signOutWarnsAboutDraftsThatOnlyConfirmingDiscards() {
+		val (activity, _) = attachReadySetupActivity(FakeJoinSession())
+		val room = "!room:example.org"
+		fun choose(button: Int, expectedMessage: Int) {
+			activity.findViewById<Button>(R.id.matrixSignOut).performClick()
+			activity.supportFragmentManager.executePendingTransactions()
+			val fragment = activity.supportFragmentManager
+				.findFragmentByTag(MatrixSignOutDialogFragment.TAG) as MatrixSignOutDialogFragment
+			val dialog = fragment.dialog as AlertDialog
+			assertEquals(
+				activity.getString(expectedMessage),
+				dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+			)
+			dialog.getButton(button).performClick()
+			shadowOf(Looper.getMainLooper()).idle()
+		}
+		try {
+			choose(AlertDialog.BUTTON_NEGATIVE, R.string.matrix_sign_out_confirmation)
+			ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, room, "Synthetic draft")
+			choose(AlertDialog.BUTTON_NEGATIVE, R.string.matrix_sign_out_confirmation_drafts)
+			assertTrue(ConnectorDraftStore.hasDrafts(ConnectorSources.MATRIX_ID))
+			choose(AlertDialog.BUTTON_POSITIVE, R.string.matrix_sign_out_confirmation_drafts)
+			assertFalse(ConnectorDraftStore.hasDrafts(ConnectorSources.MATRIX_ID))
+		} finally {
+			ConnectorDraftStore.clearAll()
+		}
 	}
 
 	@Test fun signInHomeserverShowsDiscoveredHostBesideCredentialsAndClearsOnBackNavigation() {

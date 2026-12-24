@@ -3,7 +3,9 @@ package org.briarproject.briar.android.connector
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -84,6 +86,16 @@ class ConnectorDraftStoreTest {
 			"Telegram draft",
 			ConnectorDraftStore.getDraft(ConnectorSources.TELEGRAM_ID, "chat1"),
 		)
+	}
+
+	@Test
+	fun hasDraftsReportsOnlyTheRequestedSource() {
+		ConnectorDraftStore.setDraft(ConnectorSources.TELEGRAM_ID, "chat1", "Telegram draft")
+		assertFalse(ConnectorDraftStore.hasDrafts(ConnectorSources.MATRIX_ID))
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!room1:matrix.org", "Draft")
+		assertTrue(ConnectorDraftStore.hasDrafts(ConnectorSources.MATRIX_ID))
+		ConnectorDraftStore.clearDraft(ConnectorSources.MATRIX_ID, "!room1:matrix.org")
+		assertFalse(ConnectorDraftStore.hasDrafts(ConnectorSources.MATRIX_ID))
 	}
 
 	@Test

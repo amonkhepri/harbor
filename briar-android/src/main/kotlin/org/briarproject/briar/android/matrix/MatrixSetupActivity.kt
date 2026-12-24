@@ -30,6 +30,7 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
+import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -480,7 +481,13 @@ class MatrixSignOutDialogFragment : DialogFragment() {
 		val activity = requireActivity() as MatrixSetupActivity
 		return AlertDialog.Builder(activity)
 			.setTitle(R.string.matrix_sign_out)
-			.setMessage(R.string.matrix_sign_out_confirmation)
+			.setMessage(
+				if (ConnectorDraftStore.hasDrafts(ConnectorSources.MATRIX_ID)) {
+					R.string.matrix_sign_out_confirmation_drafts
+				} else {
+					R.string.matrix_sign_out_confirmation
+				},
+			)
 			.setNegativeButton(R.string.cancel) { _, _ -> activity.confirmSignOut(false) }
 			.setPositiveButton(R.string.matrix_sign_out) { _, _ -> activity.confirmSignOut(true) }
 			.create()

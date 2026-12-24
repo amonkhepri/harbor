@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_sign_out_confirmation_drafts">Sign out of Matrix and remove its saved session and local cache from this device? Unsent Matrix drafts will be discarded. Your Briar account will remain unchanged.</string>
+</resources>

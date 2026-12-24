@@ -34,6 +34,8 @@ internal object ConnectorDraftStore {
 		return drafts[Key(sourceId, threadId)]
 	}
 
+	fun hasDrafts(sourceId: String): Boolean = drafts.keys.any { it.sourceId == sourceId }
+
 	fun setDraft(sourceId: String?, threadId: String?, draft: String?) {
 		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty()) return
 		val key = Key(sourceId, threadId)
