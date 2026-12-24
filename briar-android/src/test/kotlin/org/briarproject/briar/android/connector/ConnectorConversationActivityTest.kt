@@ -40,6 +40,7 @@ import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.util.UiUtils.formatDate
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorDecryptionRetry
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
@@ -2310,6 +2311,51 @@ class ConnectorConversationActivityTest {
 		assertEquals(ConnectorDownloadState.IDLE, state())
 		assertFalse(stagingDirs.last().exists())
 		assertTrue(activity.ownedDownloadDirs.isEmpty())
+	}
+
+	@Test
+	fun thrownDecryptionRetryReportsUnavailableOnceAndStaysQuietAfterLeavingRoom() {
+		var calls = 0
+		val delegate = fakeMatrixDownloader(mutableListOf())
+		val retry = object : ReadOnlyConnector by delegate, ConnectorDecryptionRetry {
+			override fun retryDecryption(threadId: String, sessionId: String): Boolean {
+				calls++
+				throw IllegalStateException("synthetic")
+			}
+		}
+		val activity = attachActivityForDownloads(retry, emptyList())
+		activity.javaClass.getDeclaredMethod("configureDecryptionRetry").apply {
+			isAccessible = true
+		}.invoke(activity)
+		val click = checkNotNull(
+			getField<ConnectorConversationAdapter>(activity, "adapter").onDecryptClicked,
+		)
+		val item = matrixFileItem(
+			"\$locked",
+			null,
+			null,
+			type = ConnectorMessageType.UNDECRYPTABLE,
+		).copy(decryptionSessionId = "session")
+		val queued = mutableListOf<Runnable>()
+		activity.ioExecutor = Executor { queued.add(it) }
+		ShadowToast.reset()
+
+		click(item)
+		queued.removeAt(0).run()
+		ShadowLooper.idleMainLooper()
+		assertEquals(1, ShadowToast.shownToastCount())
+		assertEquals(
+			activity.getString(R.string.connector_decrypt_unavailable),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		ShadowToast.reset()
+		click(item)
+		setField(activity, "threadId", "!other:example.org")
+		queued.removeAt(0).run()
+		ShadowLooper.idleMainLooper()
+		assertEquals(2, calls)
+		assertEquals(0, ShadowToast.shownToastCount())
 	}
 
 	@Test

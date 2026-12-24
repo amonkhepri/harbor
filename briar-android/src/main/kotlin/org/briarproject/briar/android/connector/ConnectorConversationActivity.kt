@@ -1128,7 +1128,11 @@ class ConnectorConversationActivity : BriarActivity() {
 
 					try {
 						ioExecutor.execute {
-							val accepted = retry.retryDecryption(requestedThread, sessionId)
+							val accepted = try {
+								retry.retryDecryption(requestedThread, sessionId)
+							} catch (_: RuntimeException) {
+								false
+							}
 							runOnUiThread { showResult(accepted) }
 						}
 					} catch (_: RuntimeException) {
