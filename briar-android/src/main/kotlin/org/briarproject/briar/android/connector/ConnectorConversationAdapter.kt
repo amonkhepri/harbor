@@ -42,6 +42,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorSources
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -73,6 +74,9 @@ internal class ConnectorConversationAdapter(
 
 	/** Tapping an own reaction chip withdraws it; null without that capability. */
 	var onReactionRemoveClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
+
+	/** Read at each day separator bind to decide Today and Yesterday; replaced in tests. */
+	var clock: () -> Long = System::currentTimeMillis
 
 	private val expandedEventKeys = LinkedHashSet<Pair<String, String>>()
 
@@ -196,7 +200,7 @@ internal class ConnectorConversationAdapter(
 				)
 			}
 			is ConnectorConversationRow.DaySeparator ->
-				(holder as DaySeparatorViewHolder).bind(row.dayStartMillis)
+				(holder as DaySeparatorViewHolder).bind(row.dayStartMillis, clock())
 			ConnectorConversationRow.NewMessages ->
 				(holder as DaySeparatorViewHolder).bindNewMessages()
 		}
@@ -221,8 +225,27 @@ internal class ConnectorConversationAdapter(
 			label.setText(R.string.connector_new_messages)
 		}
 
-		fun bind(dayStartMillis: Long) {
-			label.text = formatDateFull(label.context, dayStartMillis)
+		fun bind(dayStartMillis: Long, nowMillis: Long) {
+			// Noon keeps the step back one day clear of daylight-saving transitions.
+			val day = Calendar.getInstance().apply {
+				timeInMillis = nowMillis
+				set(Calendar.HOUR_OF_DAY, 12)
+			}
+			val isToday = day.isSameDate(dayStartMillis)
+			day.add(Calendar.DAY_OF_MONTH, -1)
+			label.text = when {
+				isToday -> label.context.getString(R.string.connector_day_today)
+				day.isSameDate(dayStartMillis) ->
+					label.context.getString(R.string.connector_day_yesterday)
+				else -> formatDateFull(label.context, dayStartMillis)
+			}
+		}
+
+		private fun Calendar.isSameDate(millis: Long): Boolean {
+			val other = (clone() as Calendar).apply { timeInMillis = millis }
+			return get(Calendar.ERA) == other.get(Calendar.ERA) &&
+				get(Calendar.YEAR) == other.get(Calendar.YEAR) &&
+				get(Calendar.DAY_OF_YEAR) == other.get(Calendar.DAY_OF_YEAR)
 		}
 	}
 

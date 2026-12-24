@@ -30,6 +30,7 @@ import java.text.SimpleDateFormat
 import java.time.Duration
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.FAILED
@@ -674,6 +675,66 @@ class ConnectorConversationAdapterTest {
 				adapter.getItemViewType(1),
 			) is ConnectorConversationAdapter.MessageViewHolder,
 		)
+	}
+
+	@Test
+	fun daySeparatorLabelsTodayAndYesterdayByLocalCalendarDayAtBindTime() {
+		val context = RuntimeEnvironment.getApplication()
+		val previousZone = TimeZone.getDefault()
+		TimeZone.setDefault(TimeZone.getTimeZone("Europe/Warsaw"))
+		try {
+			val holder = ConnectorConversationAdapter.DaySeparatorViewHolder(
+				LayoutInflater.from(context)
+					.inflate(R.layout.list_item_connector_day_separator, null),
+			)
+			val label = holder.itemView.findViewById<TextView>(R.id.connectorDaySeparatorText)
+			val today = context.getString(R.string.connector_day_today)
+			val yesterday = context.getString(R.string.connector_day_yesterday)
+			fun at(text: String): Long = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).parse(text)!!.time
+			fun assertLabel(expected: String?, message: String, now: String) {
+				val row = listOf(
+					ConnectorConversationMessageItem(
+						ConnectorSources.MATRIX,
+						"!room:example.org",
+						"\$event",
+						at(message),
+						false,
+						"synthetic",
+						ConnectorMessageType.TEXT,
+					),
+				).toTimelineRows().first() as ConnectorConversationRow.DaySeparator
+				// A fresh adapter applies its first list synchronously.
+				val adapter = ConnectorConversationAdapter()
+				adapter.clock = { at(now) }
+				adapter.submitList(listOf(row))
+				adapter.onBindViewHolder(holder, 0)
+				assertEquals(
+					"$message at $now",
+					expected ?: UiUtils.formatDateFull(context, row.dayStartMillis),
+					label.text.toString(),
+				)
+			}
+
+			// Midnight: the same message ages as the clock advances.
+			assertLabel(today, "2026-06-10 23:59", "2026-06-10 23:59")
+			assertLabel(yesterday, "2026-06-10 23:59", "2026-06-11 00:00")
+			assertLabel(null, "2026-06-10 23:59", "2026-06-12 00:00")
+			// Month and year boundaries.
+			assertLabel(yesterday, "2026-02-28 12:00", "2026-03-01 08:00")
+			assertLabel(yesterday, "2026-12-31 12:00", "2027-01-01 08:00")
+			assertLabel(null, "2026-01-01 12:00", "2027-01-01 08:00")
+			// Days of 23 and 25 hours.
+			assertLabel(yesterday, "2026-03-29 00:00", "2026-03-30 23:59")
+			assertLabel(null, "2026-03-28 23:59", "2026-03-30 00:00")
+			assertLabel(yesterday, "2026-10-25 00:00", "2026-10-26 23:59")
+			assertLabel(null, "2026-10-24 23:59", "2026-10-26 00:00")
+			// Future timestamps: later today is still today, later days show the date.
+			assertLabel(today, "2026-06-10 18:00", "2026-06-10 09:00")
+			assertLabel(null, "2026-06-11 00:00", "2026-06-10 23:59")
+			assertLabel(null, "2027-06-10 12:00", "2026-06-10 12:00")
+		} finally {
+			TimeZone.setDefault(previousZone)
+		}
 	}
 
 	@Test
