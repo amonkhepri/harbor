@@ -64,6 +64,9 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private lateinit var roomLimitNote: TextView
 	private var activeConfirmDialog: AlertDialog? = null
 	private var selectedRoomId: String? = null
+
+	// The confirmation's working text, only once edited; lives and dies with the selected room.
+	private var editedText: String? = null
 	private var selectedServer: String? = null
 
 	// Null shows every room; rooms of unknown kind are only listed then.
@@ -80,6 +83,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	internal fun saveShareSelection(outState: Bundle) {
 		selectedRoomId?.let { outState.putString(STATE_SELECTED_ROOM_ID, it) }
+		editedText?.let { outState.putString(STATE_EDITED_TEXT, it) }
 		selectedServer?.let { outState.putString(STATE_SELECTED_SERVER, it) }
 		selectedDirect?.let { outState.putBoolean(STATE_SELECTED_DIRECT, it) }
 	}
@@ -120,12 +124,14 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val content = sharedContent()
 		if (!enabled || content == null) {
 			selectedRoomId = null
+			editedText = null
 			finish()
 			return
 		}
 		selectedRoomId = savedInstanceState
 			?.getString(STATE_SELECTED_ROOM_ID)
 			?.takeIf { it.isNotBlank() }
+		editedText = selectedRoomId?.let { savedInstanceState?.getString(STATE_EDITED_TEXT) }
 		selectedServer = savedInstanceState?.getString(STATE_SELECTED_SERVER)
 		selectedDirect = savedInstanceState
 			?.takeIf { it.containsKey(STATE_SELECTED_DIRECT) }
@@ -257,6 +263,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 			// A failed load keeps the choices for the retry.
 			if (!result.isFailure) {
 				selectedRoomId = null
+				editedText = null
 				selectedServer = null
 				selectedDirect = null
 			}
@@ -431,6 +438,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	private fun clearSelection() {
 		selectedRoomId = null
+		editedText = null
 		if (::rooms.isInitialized) {
 			rooms.clearChoices()
 			(rooms.adapter as? ArrayAdapter<*>)?.notifyDataSetChanged()
@@ -443,7 +451,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		activeConfirmDialog = null
 		selectedRoomId = thread.threadId
 		var handled = false
-		val editor = (content as? SharedContent.Text)?.let { shareEditor(it.text) }
+		val editor = (content as? SharedContent.Text)?.let { shareEditor(editedText ?: it.text) }
 		val question = getString(
 			if (editor == null) {
 				R.string.matrix_share_image_confirm_message
@@ -546,7 +554,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	internal fun getImageDialog(): AlertDialog? = imageDialog
 
-	/** A plain-text working copy that lives only as long as the confirmation dialog. */
+	/** A plain-text working copy; edits are kept until the confirmation is answered. */
 	private fun shareEditor(text: String) = EditText(this).apply {
 		id = R.id.matrixShareText
 		inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -563,13 +571,19 @@ class MatrixShareTargetActivity : BriarActivity() {
 	}
 
 	private fun rejectBlank(editor: EditText, confirm: Button) {
+		fun check(text: CharSequence?) {
+			val blank = text.isNullOrBlank()
+			confirm.isEnabled = !blank
+			editor.error = if (blank) getString(R.string.matrix_share_text_blank) else null
+		}
+		// A restored edit may already be blank.
+		check(editor.text)
 		editor.addTextChangedListener(object : TextWatcher {
 			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
 			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
 			override fun afterTextChanged(s: Editable?) {
-				val blank = s.isNullOrBlank()
-				confirm.isEnabled = !blank
-				editor.error = if (blank) getString(R.string.matrix_share_text_blank) else null
+				editedText = s?.toString()
+				check(s)
 			}
 		})
 	}
@@ -594,6 +608,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	internal companion object {
 		internal const val STATE_SELECTED_ROOM_ID = "matrixShareSelectedRoomId"
+		internal const val STATE_EDITED_TEXT = "matrixShareEditedText"
 		internal const val STATE_SELECTED_SERVER = "matrixShareSelectedServer"
 		internal const val STATE_SELECTED_DIRECT = "matrixShareSelectedDirect"
 		internal const val ROOM_LIMIT = 100

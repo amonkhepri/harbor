@@ -584,6 +584,43 @@ class MatrixShareTargetActivityTest {
 		assertEquals("https://example.org", confirmText(activity).text.toString())
 	}
 
+	@Test fun editedTextSurvivesRepeatedRecreationAndBecomesTheDraft() {
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		val initial = show()
+		shadowOf(rooms(initial)).performItemClick(0)
+		confirmText(initial).setText("edited")
+
+		connector.failing = true
+		val failed = show(savedInstanceState = saveSelection(initial))
+		connector.failing = false
+		val rotated = show(savedInstanceState = saveSelection(failed))
+		assertEquals("edited", confirmText(rotated).text.toString())
+		confirmSelectedRoom(rotated)
+
+		assertEquals(
+			"edited",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"),
+		)
+		assertTrue(saveSelection(rotated).isEmpty)
+	}
+
+	@Test fun cancelAfterRecreationDropsTheEditAndRestoredBlankTextStaysRejected() {
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		val initial = show()
+		shadowOf(rooms(initial)).performItemClick(0)
+		confirmText(initial).setText(" ")
+
+		val rotated = show(savedInstanceState = saveSelection(initial))
+		val dialog = rotated.getActiveConfirmDialog()!!
+		assertEquals(" ", confirmText(rotated).text.toString())
+		assertFalse(dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled)
+		dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		shadowOf(rotated.mainLooper).idle()
+		assertTrue(saveSelection(rotated).isEmpty)
+		shadowOf(rooms(rotated)).performItemClick(0)
+		assertEquals("https://example.org", confirmText(rotated).text.toString())
+	}
+
 	@Test fun sharedTextIsAppendedToAnExistingDraft() {
 		connector.threads = listOf(room("!a:example.org", "Room A"))
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
