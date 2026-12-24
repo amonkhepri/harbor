@@ -4482,13 +4482,19 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeProcessDownloadDirs.add(downloadSubdir)
 
 		val download = Runnable {
-			val result = activeDownloader.downloadFile(
-				threadId = item.connectorThreadId,
-				messageId = item.connectorMessageId,
-				attachment = attachment,
-				destinationDir = downloadSubdir,
-				isCancelled = { cancelFlag.get() },
-			)
+			val result = try {
+				activeDownloader.downloadFile(
+					threadId = item.connectorThreadId,
+					messageId = item.connectorMessageId,
+					attachment = attachment,
+					destinationDir = downloadSubdir,
+					isCancelled = { cancelFlag.get() },
+				)
+			} catch (_: RuntimeException) {
+				ConnectorFileDownloader.DownloadResult.Failure(
+					ConnectorFileDownloader.FailureCause.NETWORK_ERROR,
+				)
+			}
 			if (cancelFlag.get() || activeDownloads[echoId] !== cancelFlag) {
 				if (result is ConnectorFileDownloader.DownloadResult.Success) {
 					result.file.delete()

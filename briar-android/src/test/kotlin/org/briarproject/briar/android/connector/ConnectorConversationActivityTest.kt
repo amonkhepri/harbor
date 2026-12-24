@@ -2254,6 +2254,65 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun thrownMatrixDownloadFailsCleansUpAndRetriesWhileCancelledStaysIdle() {
+		val fetched = mutableListOf<String>()
+		val delegate = fakeMatrixDownloader(fetched)
+		val stagingDirs = mutableListOf<File>()
+		var throwing = true
+		val downloader = object :
+			ReadOnlyConnector by delegate,
+			ConnectorFileDownloader {
+			override fun downloadFile(
+				threadId: String,
+				messageId: String,
+				attachment: ConnectorAttachmentMetadata,
+				destinationDir: File,
+				isCancelled: () -> Boolean,
+			): ConnectorFileDownloader.DownloadResult {
+				stagingDirs.add(destinationDir)
+				destinationDir.mkdirs()
+				File(destinationDir, "partial.bin").writeText("part")
+				if (throwing) throw IllegalStateException("synthetic")
+				return (delegate as ConnectorFileDownloader).downloadFile(
+					threadId,
+					messageId,
+					attachment,
+					destinationDir,
+					isCancelled,
+				)
+			}
+		}
+		val item = matrixFileItem("\$thrown", "notes.txt", 512L)
+		val activity = attachActivityForDownloads(downloader, listOf(item))
+		fun state() = getField<ConnectorConversationMessageListState>(activity, "messageState")
+			.messages.single().downloadState
+
+		activity.onFileClicked(item)
+		ShadowLooper.idleMainLooper()
+		assertEquals(ConnectorDownloadState.FAILED, state())
+		assertFalse(stagingDirs.single().exists())
+		assertTrue(activity.ownedDownloadDirs.isEmpty())
+
+		throwing = false
+		activity.onFileClicked(item)
+		ShadowLooper.idleMainLooper()
+		assertEquals(ConnectorDownloadState.DOWNLOADED, state())
+		activity.clearOwnedDownloads()
+
+		throwing = true
+		val queued = mutableListOf<Runnable>()
+		activity.ioExecutor = Executor { queued.add(it) }
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = listOf(item)))
+		activity.onFileClicked(item)
+		activity.onFileClicked(item)
+		queued.single().run()
+		ShadowLooper.idleMainLooper()
+		assertEquals(ConnectorDownloadState.IDLE, state())
+		assertFalse(stagingDirs.last().exists())
+		assertTrue(activity.ownedDownloadDirs.isEmpty())
+	}
+
+	@Test
 	fun unknownAndNonPositiveSizeMatrixFilesShowNoticeWithoutDownloadOrFetch() {
 		val fetched = mutableListOf<String>()
 		val unknown = matrixFileItem("\$unknown", "../secret/\u202ereport\n.pdf", null)
