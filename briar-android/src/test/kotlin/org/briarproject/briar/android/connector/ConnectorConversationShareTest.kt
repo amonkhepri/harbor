@@ -1,6 +1,8 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.widget.FrameLayout
 import androidx.appcompat.view.menu.MenuBuilder
@@ -11,6 +13,7 @@ import org.briarproject.briar.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.briarproject.briar.android.connector.ConnectorConversationAdapter.MessageViewHolder.Companion.ACTION_COPY_MESSAGE_LINK
 import org.briarproject.briar.android.connector.ConnectorConversationAdapter.MessageViewHolder.Companion.ACTION_SHARE_TEXT
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSource
@@ -121,6 +124,7 @@ class ConnectorConversationShareTest {
 		val adapter = ConnectorConversationAdapter(
 			onCopyClicked = {},
 			onShareTextClicked = activity::onShareTextClicked,
+			onCopyMessageLinkClicked = { activity.onCopyMessageLinkClicked(it) },
 		)
 		val parent = FrameLayout(activity)
 		val holder = adapter.onCreateViewHolder(parent, 0)
@@ -135,10 +139,11 @@ class ConnectorConversationShareTest {
 		type: ConnectorMessageType = ConnectorMessageType.TEXT,
 		isOutgoing: Boolean = false,
 		status: ConnectorLocalEchoStatus? = null,
+		eventId: String = "\$event",
 	) = ConnectorConversationMessageItem(
 		source,
 		"!room:example.org",
-		"\$event",
+		eventId,
 		1L,
 		isOutgoing,
 		"first line\nsecond line",
@@ -162,6 +167,56 @@ class ConnectorConversationShareTest {
 			emptyList<org.briarproject.briar.api.connector.ConnectorThread>()
 		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
 			ConnectorMessageReadResult.Success(emptyList())
+	}
+
+	@Test
+	@Config(sdk = [24])
+	fun messageLinkTargetsAliasOrRoomIdAndIsMarkedSensitive() {
+		val activity = themedActivity()
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		for ((alias, target) in listOf(
+			"#friends:example.org" to "%23friends%3Aexample.org",
+			null to "!room%3Aexample.org",
+			"#room::server" to "!room%3Aexample.org",
+		)) {
+			setField(activity, "roomAlias", alias)
+			val holder = bind(activity, message(eventId = "\$a/b+c:example.org"))
+			holder.itemView.performLongClick()
+			val popup = holder.latestPopupMenu!!
+			assertEquals(
+				activity.getString(R.string.connector_conversation_copy_message_link),
+				popup.menu.findItem(ACTION_COPY_MESSAGE_LINK).title,
+			)
+			popup.menu.performIdentifierAction(ACTION_COPY_MESSAGE_LINK, 0)
+
+			val clip = clipboard.primaryClip!!
+			assertEquals(
+				"https://matrix.to/#/$target/%24a%2Fb%2Bc%3Aexample.org",
+				clip.getItemAt(0).text.toString(),
+			)
+			assertTrue(clip.description.extras.getBoolean("android.content.extra.IS_SENSITIVE"))
+		}
+	}
+
+	@Test
+	fun echoDeletedAndNonMatrixRowsDoNotOfferMessageLink() {
+		val activity = themedActivity()
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		val rows = listOf(
+			message(type = ConnectorMessageType.DELETED),
+			message(status = ConnectorLocalEchoStatus.PENDING),
+			message(status = ConnectorLocalEchoStatus.SENT),
+			message(status = ConnectorLocalEchoStatus.FAILED),
+			message(source = ConnectorSources.TELEGRAM),
+			message(eventId = "local-echo"),
+		)
+		for (row in rows) {
+			val holder = bind(activity, row)
+			holder.itemView.performLongClick()
+			assertNull(holder.latestPopupMenu?.menu?.findItem(ACTION_COPY_MESSAGE_LINK))
+			activity.onCopyMessageLinkClicked(row)
+			assertFalse(clipboard.hasPrimaryClip())
+		}
 	}
 
 	@Test

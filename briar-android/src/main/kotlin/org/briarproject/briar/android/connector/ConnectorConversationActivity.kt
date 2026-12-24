@@ -535,7 +535,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			imageSender: ConnectorImageSender?,
 		): Boolean = imageSender != null && connectorEnabled && authorized && hasValidThreadId(threadId)
 
-		internal fun roomShareIntent(roomId: String, alias: String?): Intent {
+		internal fun roomShareIntent(roomId: String, alias: String?): Intent =
+			Intent(Intent.ACTION_SEND).setType("text/plain")
+				.putExtra(Intent.EXTRA_TEXT, roomLink(roomId, alias))
+
+		private fun roomLink(roomId: String, alias: String?): String {
 			val target = alias?.takeIf {
 				it.startsWith("#") &&
 					it.indexOf(':') > 1 &&
@@ -548,8 +552,7 @@ class ConnectorConversationActivity : BriarActivity() {
 							Character.getType(c) == Character.FORMAT.toInt()
 					}
 			} ?: roomId
-			return Intent(Intent.ACTION_SEND).setType("text/plain")
-				.putExtra(Intent.EXTRA_TEXT, "https://matrix.to/#/${Uri.encode(target)}")
+			return "https://matrix.to/#/${Uri.encode(target)}"
 		}
 
 		internal fun bindFindInputs(
@@ -868,6 +871,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareTextClicked else null
 		adapter.onShareFileClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareFileClicked else null
+		adapter.onCopyMessageLinkClicked =
+			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
 		adapter.onRemoveFailedClicked = ::onRemoveFailedClicked
 		imageSender = connector as? ConnectorImageSender
 		fileSender = connector as? ConnectorFileSender
@@ -1214,6 +1219,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareTextClicked else null
 			adapter.onShareFileClicked =
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareFileClicked else null
+			adapter.onCopyMessageLinkClicked =
+				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
 			imageSender = connector as? ConnectorImageSender
 			fileSender = connector as? ConnectorFileSender
 			readMarker = connector as? ConnectorReadMarker
@@ -3804,6 +3811,35 @@ class ConnectorConversationActivity : BriarActivity() {
 				R.string.connector_quote_copied_toast,
 				Toast.LENGTH_SHORT,
 			).show()
+		}
+	}
+
+	internal fun onCopyMessageLinkClicked(
+		item: ConnectorConversationMessageItem,
+		sdkInt: Int = Build.VERSION.SDK_INT,
+	) {
+		if (isFinishing || isDestroyed) return
+		if (threadId.isNotEmpty() && item.connectorThreadId != threadId) return
+		// The row may have been deleted while its menu was open.
+		val current = messageState.messages.firstOrNull {
+			it.localEchoStatus == null &&
+				it.connectorSource == item.connectorSource &&
+				it.connectorThreadId == item.connectorThreadId &&
+				it.connectorMessageId == item.connectorMessageId
+		} ?: item
+		if (!ConnectorConversationAdapter.canCopyMessageLink(current)) return
+		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+		val link = roomLink(current.connectorThreadId, roomAlias) +
+			"/" + Uri.encode(current.connectorMessageId)
+		val clip = ClipData.newPlainText(null, link)
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+			clip.description.extras = PersistableBundle().apply {
+				putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+			}
+		}
+		clipboard.setPrimaryClip(clip)
+		if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+			Toast.makeText(this, R.string.connector_link_copied_toast, Toast.LENGTH_SHORT).show()
 		}
 	}
 
