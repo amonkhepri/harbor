@@ -13,6 +13,7 @@ import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import android.text.format.Formatter
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -154,7 +155,8 @@ class ConnectorImageViewerActivityTest {
 			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
 			val dialog = ShadowDialog.getLatestDialog() as AlertDialog
 			val message = dialog.findViewById<android.widget.TextView>(android.R.id.message)
-			val expected = "3200 × 128 px\n${format.name}"
+			val size = Formatter.formatFileSize(toolbar.context, file.length())
+			val expected = "3200 × 128 px\n${format.name}\nSize: $size"
 			assertEquals(expected, message!!.text.toString())
 			ShadowToast.reset()
 			val copied = copyFrom(dialog)
@@ -526,8 +528,9 @@ class ConnectorImageViewerActivityTest {
 			toolbar.menu.addImageDetails(toolbar.context, restored)
 			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
 			val rotation = if (turns == 0) "" else "\nRotation: ${turns * 90}°"
+			val size = Formatter.formatFileSize(toolbar.context, file.length())
 			assertEquals(
-				"4 × 2 px\nPNG$rotation",
+				"4 × 2 px\nPNG$rotation\nSize: $size",
 				copyFrom(ShadowDialog.getLatestDialog() as AlertDialog),
 			)
 		}

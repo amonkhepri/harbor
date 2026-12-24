@@ -144,6 +144,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 					bounds.outWidth,
 					bounds.outHeight,
 					bounds.outMimeType,
+					fileSize = file.length().takeIf { it > 0 },
 				)
 			} catch (e: IOException) {
 				null
@@ -351,6 +352,9 @@ internal fun Menu.addImageDetails(
 			val degrees = image.quarterTurns * 90
 			info += "\n" + context.getString(R.string.matrix_image_info_rotation, degrees)
 		}
+		ConnectorFileMetadataFormatter.formatFileSize(context, image.fileSize)?.let {
+			info += "\n" + context.getString(R.string.matrix_image_info_size, it)
+		}
 		AlertDialog.Builder(context)
 			.setTitle(R.string.matrix_image_details)
 			.setMessage(info)
@@ -379,6 +383,7 @@ internal sealed class ImageState {
 		val height: Int,
 		val mimeType: String?,
 		val quarterTurns: Int = 0,
+		val fileSize: Long? = null,
 	) : ImageState()
 }
 
