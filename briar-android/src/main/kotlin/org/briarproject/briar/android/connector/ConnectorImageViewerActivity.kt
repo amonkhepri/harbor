@@ -207,6 +207,10 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		setContentView(R.layout.activity_connector_image_viewer)
 		// The overlay theme has no window action bar, so supply the toolbar for title and up.
 		setUpCustomToolbar(false)
+		title = ConnectorFileMetadataFormatter.sanitizeFileName(
+			stagedSource()?.let(::attachmentName),
+			getString(R.string.connector_message_photo),
+		)
 		findViewById<View>(R.id.connectorImageRoot).showBackdrop(lightBackdrop)
 		val photoView: PhotoView = findViewById(R.id.connectorImageView)
 		val progress: ProgressBar = findViewById(R.id.connectorImageProgress)
@@ -226,13 +230,14 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	private fun stagedSource() = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
 
+	private fun attachmentName(staged: File) = staged.name.replaceFirst(STAGING_PREFIX, "")
+
 	internal fun saveCopy(image: ImageState.Loaded) {
 		val source = stagedSource()?.takeIf { it.isFile }
 			?: return onSaveResult(ConnectorCachedFileCopy.Result.MISSING_SOURCE)
 		if (!saveFile.beginPick("", source, null)) return
 		val mime = ConnectorCachedFileCopy.mimeType(image.mimeType, source.name)
-		val attachmentName = source.name.replaceFirst(STAGING_PREFIX, "")
-		val name = ConnectorCachedFileCopy.suggestedName(attachmentName, mime)
+		val name = ConnectorCachedFileCopy.suggestedName(attachmentName(source), mime)
 		val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
 			.setType(mime).putExtra(Intent.EXTRA_TITLE, name)
 		runCatching { saveLauncher.launch(intent) }.onFailure {

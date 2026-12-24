@@ -639,6 +639,28 @@ class ConnectorImageViewerActivityTest {
 		assertFeedback(activity, R.string.connector_file_save_missing)
 	}
 
+	@Test
+	fun toolbarShowsSanitizedAttachmentNameAcrossRecreation() {
+		val generic = RuntimeEnvironment.getApplication().getString(R.string.connector_message_photo)
+		val prefix = "${UUID.randomUUID()}_"
+		val cases = mapOf(
+			"holiday.png" to "holiday.png",
+			"${prefix}holiday.png" to "holiday.png",
+			"${prefix}holi\u0001day\n\u202E.png" to "holiday.png",
+			prefix to generic,
+			"$prefix   " to generic,
+			"$prefix\u0001\u202E\u200B" to generic,
+		)
+		for ((staged, expected) in cases) {
+			val file = File(cacheDir, "matrix_attachments/title/$staged")
+			val (first, _) = openViewer(file, null)
+			assertEquals(expected, first.findViewById<Toolbar>(R.id.toolbar).title.toString())
+			val saved = Bundle().also { first.saveViewer(it) }
+			val (recreated, _) = openViewer(file, saved)
+			assertEquals(expected, recreated.findViewById<Toolbar>(R.id.toolbar).title.toString())
+		}
+	}
+
 	private fun openViewer(
 		file: File,
 		state: Bundle?,
