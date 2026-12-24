@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
@@ -43,6 +44,15 @@ import java.util.concurrent.Executor
 import javax.inject.Inject
 
 class MatrixSetupActivity : BriarActivity() {
+	companion object {
+		internal const val EXTRA_DIRECT_CHAT_USER_ID = "directChatUserId"
+
+		/** Opens setup with [userId] typed in; joining still takes a tap and a confirmation. */
+		internal fun directChatIntent(context: Context, userId: String): Intent =
+			Intent(context, MatrixSetupActivity::class.java)
+				.putExtra(EXTRA_DIRECT_CHAT_USER_ID, userId)
+	}
+
 	@Inject lateinit var matrixAuthSession: MatrixAuthSession
 
 	@Inject @IoExecutor
@@ -129,6 +139,9 @@ class MatrixSetupActivity : BriarActivity() {
 				roomIdentifier.error = null
 			}
 		})
+		intent?.getStringExtra(EXTRA_DIRECT_CHAT_USER_ID)
+			?.takeIf(::isDirectChatUserId)
+			?.let(roomIdentifier::setText)
 		joinRoom = findViewById(R.id.matrixJoinRoom)
 		joinRoom.setOnClickListener { handleJoinRoomClick() }
 		deviceTrust = findViewById(R.id.matrixDeviceTrust)
