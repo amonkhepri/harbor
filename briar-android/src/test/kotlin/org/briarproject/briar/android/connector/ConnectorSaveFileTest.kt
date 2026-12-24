@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
+import android.view.KeyEvent
 import android.widget.TextView
 import androidx.activity.result.ActivityResult
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
@@ -221,6 +222,52 @@ class ConnectorSaveFileTest {
 		)
 		val state = field("messageState").get(a) as ConnectorConversationMessageListState
 		Assert.assertEquals(ConnectorDownloadState.IDLE, state.messages.single().downloadState)
+		a.clearOwnedDownloads()
+	}
+
+	@Test fun downloadedFilesRowTargetsAreReachableWithDpad() {
+		val a = buildActivity(ConnectorSaveFileState())
+		seed(a, "report.pdf")
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		Mockito.`when`(connector.isEnabled()).thenReturn(true)
+		field("connector").set(a, connector)
+		val looper = shadowOf(android.os.Looper.getMainLooper())
+		fun press(vararg keys: Int) {
+			val dialog = a.activeDownloadedFilesDialog!!
+			for (key in keys) {
+				dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+				dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+				looper.idle()
+			}
+		}
+		fun showWithLabelFocused(): android.view.ViewGroup {
+			a.showDownloadedFiles()
+			looper.idle()
+			val list = a.activeDownloadedFilesDialog!!.listView!!
+			val row = list.getChildAt(0) as android.view.ViewGroup
+			androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+				.setInTouchMode(false)
+			Assert.assertTrue(row.getChildAt(0).requestFocus())
+			return row
+		}
+
+		val row = showWithLabelFocused()
+		press(KeyEvent.KEYCODE_DPAD_RIGHT)
+		Assert.assertTrue(row.getChildAt(1).isFocused)
+		press(KeyEvent.KEYCODE_DPAD_CENTER)
+		Assert.assertEquals(
+			Intent.ACTION_CREATE_DOCUMENT,
+			shadowOf(a).nextStartedActivityForResult!!.intent.action,
+		)
+		a.onSaveDocumentResult(cancel)
+
+		shadowOf(a).clearNextStartedActivities()
+		showWithLabelFocused()
+		press(KeyEvent.KEYCODE_DPAD_CENTER)
+		Assert.assertNull(a.activeDownloadedFilesDialog)
+		Assert.assertNull(shadowOf(a).nextStartedActivityForResult)
+		Assert.assertEquals("opening was queued", 1, work.size)
 		a.clearOwnedDownloads()
 	}
 

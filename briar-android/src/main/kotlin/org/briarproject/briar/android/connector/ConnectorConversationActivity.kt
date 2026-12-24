@@ -20,6 +20,7 @@ import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.SpannableStringBuilder
 import android.text.TextWatcher
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.Menu
@@ -4648,16 +4649,17 @@ class ConnectorConversationActivity : BriarActivity() {
 			items.getOrNull(which)?.let(action)
 		}
 		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
-		val rows = downloadedFilesAdapter(builder.context, labels) { which ->
+		fun open(which: Int) = choose(which) { openLoadedDownloadedFile(it, room, owner) }
+		val rows = downloadedFilesAdapter(builder.context, labels, ::open) { which ->
 			choose(which) { saveLoadedDownloadedFile(it, room, owner) }
 		}
 		dialog = builder
 			.setTitle(R.string.connector_downloaded_files)
-			.setAdapter(rows) { _, which ->
-				choose(which) { openLoadedDownloadedFile(it, room, owner) }
-			}
+			.setAdapter(rows) { _, which -> open(which) }
 			.setNegativeButton(R.string.cancel, null)
 			.create()
+		// Lets keyboard and D-pad focus move between a row's two targets.
+		dialog.listView.itemsCanFocus = true
 		dialog.setOnDismissListener {
 			if (activeDownloadedFilesDialog === dialog) {
 				activeDownloadedFilesDialog = null
@@ -4667,20 +4669,29 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog.show()
 	}
 
-	/** Rows open on tap; each also carries its own Save copy button. */
+	/** Each row has two focusable targets: the label opens, the button saves a copy. */
 	private fun downloadedFilesAdapter(
 		context: Context,
 		labels: Array<String>,
+		onOpen: (Int) -> Unit,
 		onSave: (Int) -> Unit,
 	) = object : ArrayAdapter<String>(context, android.R.layout.select_dialog_item, labels) {
 		override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-			val label = super.getView(position, null, parent)
+			val label = super.getView(position, null, parent).apply {
+				val background = TypedValue()
+				context.theme.resolveAttribute(
+					android.R.attr.selectableItemBackground,
+					background,
+					true,
+				)
+				setBackgroundResource(background.resourceId)
+				isFocusable = true
+				setOnClickListener { onOpen(position) }
+			}
 			val save = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
 				setText(R.string.connector_file_save_copy)
 				contentDescription =
 					getString(R.string.connector_downloaded_save_description, labels[position])
-				// A focusable child would stop the list from reporting row taps.
-				isFocusable = false
 				setOnClickListener { onSave(position) }
 			}
 			return LinearLayout(context).apply {
