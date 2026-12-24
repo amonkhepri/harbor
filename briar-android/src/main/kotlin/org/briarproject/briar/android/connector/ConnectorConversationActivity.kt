@@ -1031,6 +1031,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		sendButton = findViewById(R.id.connectorConversationSendButton)
 		sendButton.setOnClickListener { onSendClicked() }
+		bindSendShortcut()
 		replyBar = findViewById(R.id.connectorConversationReplyBar)
 		replyPreview = findViewById(R.id.connectorConversationReplyPreview)
 		replyPreview?.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -3361,6 +3362,18 @@ class ConnectorConversationActivity : BriarActivity() {
 			} else {
 				View.GONE
 			}
+	}
+
+	/** Ctrl+Enter sends once per press; every other key keeps its usual editing behaviour. */
+	internal fun bindSendShortcut() {
+		composeText.setOnKeyListener { _, keyCode, event ->
+			val isEnter = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+			val isShortcut = isEnter && event.isCtrlPressed
+			if (isShortcut && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+				onSendClicked()
+			}
+			isShortcut
+		}
 	}
 
 	private fun onSendClicked() {
