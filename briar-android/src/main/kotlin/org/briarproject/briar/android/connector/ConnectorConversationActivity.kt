@@ -28,6 +28,7 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
@@ -37,6 +38,7 @@ import android.widget.CheckBox
 import android.widget.CheckedTextView
 import android.widget.CompoundButton
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -4276,6 +4278,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	internal fun canSendReactions() = reactionSender != null
+
 	internal fun confirmReaction(
 		targetThreadId: String,
 		connectorMessageId: String,
@@ -5508,6 +5512,27 @@ class ConnectorReactionDialogFragment : DialogFragment() {
 		private const val ARG_THREAD_ID = "threadId"
 		private const val ARG_MESSAGE_ID = "messageId"
 		private const val ARG_OWN_REACTIONS = "ownReactions"
+		private const val ARG_CUSTOM = "custom"
+		private const val MAX_CUSTOM_LENGTH = 32
+
+		// One emoji: a flag, a keycap, or symbols with modifiers joined by zero-width joiners.
+		private const val FLAG = """[\x{1F1E6}-\x{1F1FF}]{2}"""
+		private const val KEYCAP = """[0-9#*]\x{FE0F}?\x{20E3}"""
+		private const val SYMBOL = """(?![\x{1F1E6}-\x{1F1FF}\x{1F3FB}-\x{1F3FF}])""" +
+			"""[\p{So}\x{203C}\x{2049}\x{2194}-\x{21AA}\x{2934}\x{2935}""" +
+			"""\x{3030}\x{303D}\x{1F000}-\x{1FAFF}]""" +
+			"""\x{FE0F}?[\x{1F3FB}-\x{1F3FF}]?[\x{E0020}-\x{E007F}]*"""
+		private val SINGLE_EMOJI = Regex("$FLAG|$KEYCAP|$SYMBOL(?:\\x{200D}$SYMBOL)*")
+
+		/** The key to send for typed [input], or null unless it is a single short emoji. */
+		fun customReactionKey(input: String): String? {
+			val emoji = input.trim()
+			if (emoji.length > MAX_CUSTOM_LENGTH || !SINGLE_EMOJI.matches(emoji)) return null
+			return DEFAULT_REACTIONS.firstOrNull { sameEmoji(it, emoji) } ?: emoji
+		}
+
+		private fun sameEmoji(first: String, second: String) =
+			first.replace("\uFE0F", "") == second.replace("\uFE0F", "")
 
 		val DEFAULT_REACTIONS = listOf(
 			"👍",
@@ -5536,6 +5561,9 @@ class ConnectorReactionDialogFragment : DialogFragment() {
 		val threadId = requireArguments().getString(ARG_THREAD_ID)!!
 		val messageId = requireArguments().getString(ARG_MESSAGE_ID)!!
 		val ownReactions = requireArguments().getStringArrayList(ARG_OWN_REACTIONS) ?: emptyList<String>()
+		if (requireArguments().getBoolean(ARG_CUSTOM)) {
+			return createCustomDialog(activity, threadId, messageId, ownReactions)
+		}
 
 		val defaultLabels = listOf(
 			getString(R.string.connector_reaction_thumbs_up),
@@ -5570,17 +5598,69 @@ class ConnectorReactionDialogFragment : DialogFragment() {
 			}
 		}
 
+		if (activity.canSendReactions()) choiceLabels.add(getString(R.string.connector_reaction_other))
+
 		var submitted = false
 		return AlertDialog.Builder(activity, R.style.BriarDialogTheme)
 			.setTitle(R.string.connector_conversation_react)
 			.setItems(choiceLabels.toTypedArray()) { dialog, which ->
 				if (submitted) return@setItems
 				submitted = true
-				activity.confirmReaction(threadId, messageId, choiceKeys[which], isRemoveList[which])
+				if (which == choiceKeys.size) {
+					newInstance(threadId, messageId, ArrayList(ownReactions)).also {
+						it.requireArguments().putBoolean(ARG_CUSTOM, true)
+					}.show(parentFragmentManager, TAG)
+				} else {
+					val key = choiceKeys[which]
+					activity.confirmReaction(threadId, messageId, key, isRemoveList[which])
+				}
 				dialog.dismiss()
 			}
 			.setNegativeButton(R.string.cancel, null)
 			.create()
+	}
+
+	internal fun createCustomDialog(
+		activity: ConnectorConversationActivity,
+		threadId: String,
+		messageId: String,
+		ownReactions: List<String>,
+	): Dialog {
+		val input = EditText(activity).apply {
+			id = android.R.id.input // An ID lets the typed text survive rotation.
+			setHint(R.string.connector_reaction_other_hint)
+			isSingleLine = true
+		}
+		val padding = activity.resources.getDimensionPixelSize(R.dimen.margin_large)
+		val content = FrameLayout(activity).apply {
+			setPadding(padding, 0, padding, 0)
+			addView(input)
+		}
+		val dialog = AlertDialog.Builder(activity, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_conversation_react)
+			.setView(content)
+			.setPositiveButton(android.R.string.ok, null)
+			.setNegativeButton(R.string.cancel, null)
+			.create()
+		dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+		var submitted = false
+		// Bound after show so that rejected input keeps the dialog open.
+		dialog.setOnShowListener {
+			input.requestFocus()
+			dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+				val key = customReactionKey(input.text.toString())
+				if (key == null) {
+					input.error = activity.getString(R.string.connector_reaction_other_invalid)
+				} else if (ownReactions.any { sameEmoji(it, key) }) {
+					input.error = activity.getString(R.string.connector_reaction_other_own)
+				} else if (!submitted) {
+					submitted = true
+					activity.confirmReaction(threadId, messageId, key)
+					dialog.dismiss()
+				}
+			}
+		}
+		return dialog
 	}
 }
 
