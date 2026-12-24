@@ -1,5 +1,6 @@
 package org.briarproject.briar.android.connector
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentResolver
@@ -20,6 +21,7 @@ import android.widget.Toast
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
@@ -185,6 +187,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
 			menu.addImageBackdrop(loaded, lightBackdrop, ::toggleBackdrop)
 			menu.addImageDetails(this, loaded)
+			menu.addImageShare(viewer.image.value as? ImageState.Loaded, ::shareImage)
 			menu.addImageSave(viewer.image.value, stagedSource(), ::saveCopy)
 		}
 		return true
@@ -231,6 +234,52 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	private fun stagedSource() = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
 
 	private fun attachmentName(staged: File) = staged.name.replaceFirst(STAGING_PREFIX, "")
+
+	/** Shares the staged file as downloaded, without the viewer's rotation. */
+	internal fun shareImage(mimeType: String?) {
+		val source = stagedSource()?.takeIf { it.isFile }
+			?: return showShareError(R.string.connector_downloaded_file_unavailable)
+		val type = ConnectorCachedFileCopy.mimeType(mimeType, source.name)
+		val extension = source.extension.lowercase(Locale.ROOT)
+		runCatching {
+			ioExecutor.execute {
+				// Refuse what the timeline's Share refuses; this reads the file.
+				val executable =
+					ConnectorConversationActivity.isExecutable(source, type, extension)
+				runOnUiThread {
+					if (isFinishing || isDestroyed) return@runOnUiThread
+					if (executable) {
+						showShareError(R.string.error_start_activity)
+					} else {
+						sendImage(source, type)
+					}
+				}
+			}
+		}.onFailure { showShareError(R.string.error_start_activity) }
+	}
+
+	private fun sendImage(source: File, type: String) {
+		if (!source.isFile) return showShareError(R.string.connector_downloaded_file_unavailable)
+		try {
+			val authority = "${applicationContext.packageName}.connector.fileprovider"
+			val uri = FileProvider.getUriForFile(this, authority, source)
+			val send = Intent(Intent.ACTION_SEND).setType(type)
+				.putExtra(Intent.EXTRA_STREAM, uri)
+				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			send.clipData = ClipData.newRawUri(null, uri)
+			val chooser = Intent.createChooser(send, null)
+				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			startActivity(chooser)
+		} catch (e: ActivityNotFoundException) {
+			showShareError(R.string.error_start_activity)
+		} catch (e: IllegalArgumentException) {
+			showShareError(R.string.error_start_activity)
+		} catch (e: SecurityException) {
+			showShareError(R.string.error_start_activity)
+		}
+	}
+
+	private fun showShareError(message: Int) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
 	internal fun saveCopy(mimeType: String?) {
 		val source = stagedSource()?.takeIf { it.isFile }
@@ -330,6 +379,14 @@ internal fun Menu.addImageBackdrop(
 			onToggle()
 			true
 		}
+	}
+}
+
+internal fun Menu.addImageShare(image: ImageState.Loaded?, onShare: (String?) -> Unit) {
+	if (image == null) return
+	add(R.string.share_button).setOnMenuItemClickListener {
+		onShare(image.mimeType)
+		true
 	}
 }
 
