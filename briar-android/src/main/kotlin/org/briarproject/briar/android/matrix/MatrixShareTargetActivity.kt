@@ -238,12 +238,18 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val threads = loadedRooms?.threads.orEmpty()
 		val signedOut = result.isSuccess && loadedRooms == null
 		setUp.visibility = if (signedOut) View.VISIBLE else View.GONE
+		// A stream is never drafted, so its picker must not promise that nothing is sent.
+		val choosePrompt = if (content is SharedContent.Stream) {
+			R.string.matrix_share_stream_choose_room
+		} else {
+			R.string.matrix_share_choose_room
+		}
 		status.setText(
 			when {
 				result.isFailure -> R.string.matrix_share_failed
 				loadedRooms == null -> R.string.matrix_share_signed_out
 				threads.isEmpty() -> R.string.matrix_share_no_rooms
-				else -> R.string.matrix_share_choose_room
+				else -> choosePrompt
 			},
 		)
 		val names = threads.map { it.title.takeUnless(::isBlankOrInvisible) ?: it.threadId }
@@ -320,7 +326,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 				if (matches.isEmpty()) {
 					R.string.matrix_share_no_matches
 				} else {
-					R.string.matrix_share_choose_room
+					choosePrompt
 				},
 			)
 			roomCount.text = resources.getQuantityString(

@@ -1864,4 +1864,22 @@ class MatrixShareTargetActivityTest {
 		assertEquals(1, connector.sentFiles.distinct().size)
 		assertTrue(activity.isFinishing)
 	}
+
+	@Test fun pickerPromptPromisesADraftOnlyForTextAlsoAfterFiltering() {
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		val cases = listOf(
+			share() to R.string.matrix_share_choose_room,
+			fileShare(imageUri()) to R.string.matrix_share_stream_choose_room,
+			imageShare(imageUri()) to R.string.matrix_share_stream_choose_room,
+		)
+		for ((intent, prompt) in cases) {
+			val activity = show(intent)
+			assertEquals(activity.getString(prompt), status(activity))
+			val filter = activity.findViewById<EditText>(R.id.matrixShareFilter)
+			filter.setText("no such room")
+			assertEquals(activity.getString(R.string.matrix_share_no_matches), status(activity))
+			filter.setText("")
+			assertEquals(activity.getString(prompt), status(activity))
+		}
+	}
 }
