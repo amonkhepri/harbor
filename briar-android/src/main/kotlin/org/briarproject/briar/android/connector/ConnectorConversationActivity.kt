@@ -3075,9 +3075,18 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun navigateFind(forward: Boolean) {
+		val wrapped = searchState.wraps(forward)
 		searchState = if (forward) searchState.next() else searchState.previous()
 		updateFindUi()
 		scrollToSelectedMatch()
+		if (wrapped) {
+			val notice = if (forward) {
+				R.string.connector_find_wrapped_to_first
+			} else {
+				R.string.connector_find_wrapped_to_last
+			}
+			Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()
+		}
 	}
 
 	private fun closeFind() {

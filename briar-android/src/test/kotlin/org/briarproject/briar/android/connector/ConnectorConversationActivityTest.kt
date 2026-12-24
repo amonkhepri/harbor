@@ -1242,6 +1242,33 @@ class ConnectorConversationActivityTest {
 			}
 		}
 
+		val next = activity.findViewById<ImageButton>(R.id.connectorConversationFindNext)
+		val previous = activity.findViewById<ImageButton>(R.id.connectorConversationFindPrevious)
+		fun notice(step: () -> Unit): String? {
+			ShadowToast.reset()
+			step()
+			return ShadowToast.getTextOfLatestToast()
+		}
+		val toFirst = activity.getString(R.string.connector_find_wrapped_to_first)
+		val toLast = activity.getString(R.string.connector_find_wrapped_to_last)
+		for (text in listOf("absent", "beta")) {
+			query.setText(text)
+			assertNull(notice { next.performClick() })
+			assertNull(notice { previous.performClick() })
+			assertNull(notice { query.onEditorAction(EditorInfo.IME_ACTION_SEARCH) })
+		}
+		assertNull(notice { query.setText("alpha") })
+		assertEquals(toLast, notice { previous.performClick() })
+		assertEquals(toFirst, notice { next.performClick() })
+		assertNull(notice { next.performClick() })
+		assertNull(notice { next.performClick() })
+		assertEquals(toFirst, notice { query.onEditorAction(EditorInfo.IME_ACTION_SEARCH) })
+		previous.performClick()
+		assertEquals(toFirst, notice { enter(KeyEvent.KEYCODE_ENTER) })
+		previous.performClick()
+		// Narrowing the results re-selects a match without counting as a wrap.
+		assertNull(notice { query.setText("alpha t") })
+
 		query.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
 		val before = selected()
 		compose.setText("draft")
