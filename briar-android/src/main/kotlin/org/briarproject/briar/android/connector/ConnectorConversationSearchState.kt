@@ -200,6 +200,10 @@ internal data class ConnectorConversationSearchState(
 	fun next(): ConnectorConversationSearchState = move(1)
 	fun previous(): ConnectorConversationSearchState = move(-1)
 
+	/** Whether this step passes the last or first match and starts over at the other end. */
+	fun wraps(forward: Boolean): Boolean =
+		matchCount > 1 && selectedIndex == if (forward) matchCount - 1 else 0
+
 	private fun move(delta: Int): ConnectorConversationSearchState {
 		if (matchIds.isEmpty()) return this
 		val current = matchIds.indexOf(selectedId)

@@ -483,6 +483,23 @@ class ConnectorConversationSearchStateTest {
 	}
 
 	@Test
+	fun wrapsOnlyWhenAStepPassesAnEndOfSeveralMatches() {
+		val messages = listOf(item("1", "a"), item("2", "a"), item("3", "a b"))
+		val first = ConnectorConversationSearchState().withQuery("a", messages)
+		assertFalse(first.wraps(forward = true))
+		assertTrue(first.wraps(forward = false))
+		assertFalse(first.next().wraps(forward = true))
+		assertFalse(first.next().wraps(forward = false))
+		assertTrue(first.next().next().wraps(forward = true))
+		assertFalse(first.next().next().wraps(forward = false))
+		for (query in listOf("b", "absent")) {
+			val state = ConnectorConversationSearchState().withQuery(query, messages)
+			assertFalse(state.wraps(forward = true))
+			assertFalse(state.wraps(forward = false))
+		}
+	}
+
+	@Test
 	fun refreshKeepsSelectionWhenStillMatchedAndFallsBackToFirstMatchOtherwise() {
 		val messages = listOf(item("1", "a"), telegramPhoto("2", "a"))
 		val selected = ConnectorConversationSearchState().withQuery("a", messages).next()
