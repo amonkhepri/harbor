@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Parcelable
 import android.os.PersistableBundle
 import android.text.Editable
+import android.text.SpannableStringBuilder
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
@@ -709,6 +710,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var sourceName: String
 	private var threadId = ""
 	private var roomDetailsDialog: AlertDialog? = null
+	private var roomLinkDialog: AlertDialog? = null
 	private var roomDetailsCopy: RoomDetailsCopy? = null
 	internal var activeDownloadNoticeDialog: AlertDialog? = null
 	private var roomAlias: String? = null
@@ -2165,6 +2167,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	override fun onDestroy() {
 		ConnectorDraftStore.removeRestoreListener(draftRestoreListener)
 		roomDetailsDialog?.dismiss()
+		roomLinkDialog?.dismiss()
 		olderGeneration++
 		stopRoomObserver()
 		stopTypingObserver()
@@ -2572,11 +2575,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (message.isEmpty()) {
 			roomDetailsDialog?.dismiss()
 			roomDetailsDialog = null
+			roomLinkDialog?.dismiss()
 			header.setOnClickListener(null)
 			header.isClickable = false
 			return
 		}
-		roomDetailsDialog?.setMessage(message)
+		roomDetailsDialog?.let { showRoomDetailsMessage(it, message, description) }
 		header.setOnClickListener {
 			if (isFinishing || isDestroyed) return@setOnClickListener
 			if (roomDetailsDialog?.isShowing == true) return@setOnClickListener
@@ -2590,11 +2594,46 @@ class ConnectorConversationActivity : BriarActivity() {
 					}
 				}
 				.show()
+			showRoomDetailsMessage(dialog, message, description)
 			roomDetailsDialog = dialog
 			dialog.setOnDismissListener {
 				if (roomDetailsDialog === dialog) roomDetailsDialog = null
 			}
 		}
+	}
+
+	/** Links only the topic, so that room identifiers stay plain text. */
+	private fun showRoomDetailsMessage(dialog: AlertDialog, message: String, topic: String?) {
+		val view = dialog.findViewById<TextView>(android.R.id.message) ?: return
+		if (topic == null || !ConnectorMessageLinks.hasWebLink(topic)) {
+			view.text = message
+			view.movementMethod = null
+			return
+		}
+		view.text = topic
+		ConnectorMessageLinks.linkify(view, null, ::showRoomLinkInspection)
+		view.text = SpannableStringBuilder(message.removeSuffix(topic)).append(view.text)
+	}
+
+	private fun showRoomLinkInspection(url: String) {
+		if (isFinishing || isDestroyed) return
+		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_link_inspect_title)
+			.setMessage(url)
+			.setPositiveButton(R.string.connector_link_inspect_copy) { _, _ ->
+				ConnectorConversationAdapter.copyLinkToClipboard(this, url)
+			}
+			.setNeutralButton(R.string.connector_link_inspect_open) { _, _ ->
+				roomDetailsDialog?.findViewById<TextView>(android.R.id.message)
+					?.let { ConnectorMessageLinks.showLinkDialog(it, url) }
+			}
+			.setNegativeButton(R.string.close, null)
+			.show()
+		dialog.findViewById<TextView>(android.R.id.message)?.apply {
+			typeface = Typeface.MONOSPACE
+			setTextIsSelectable(true)
+		}
+		roomLinkDialog = dialog
 	}
 
 	private fun showMessages(

@@ -14,6 +14,7 @@ import android.text.Editable
 import android.text.Spanned
 import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
+import android.text.style.URLSpan
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -64,6 +65,7 @@ import org.briarproject.bramble.BrambleAppComponent
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.android.AndroidComponent
 import org.briarproject.briar.android.BriarApplication
+import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.RETURNS_DEEP_STUBS
@@ -1753,6 +1755,60 @@ class ConnectorConversationActivityTest {
 		ShadowToast.reset()
 		activity.copyRoomIdentifier(sdkInt = 33)
 		assertNull(ShadowToast.getLatestToast())
+	}
+
+	@Test
+	@Config(sdk = [28])
+	fun matrixRoomTopicLinksAreInspectedAndCopyKeepsTheIdentifier() {
+		val activity = attachActivityForDialogs()
+		activity.supportActionBar
+		val header = activity.findViewById<View>(androidx.appcompat.R.id.action_bar)
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		fun clipText() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+		val connector = mock(ReadOnlyConnector::class.java)
+		`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		setField(activity, "connector", connector)
+		setField(activity, "threadId", "!room:example.org")
+		val url = "https://example.org/rules"
+		val alias = "#https://alias.example.org:example.org"
+
+		activity.bindRoomDetails("Read $url today", alias)
+		assertTrue(header.performClick())
+		val dialog = getField<AlertDialog>(activity, "roomDetailsDialog")
+		val view = dialog.findViewById<TextView>(android.R.id.message)!!
+		fun links() = (view.text as? Spanned)
+			?.getSpans(0, view.text.length, URLSpan::class.java).orEmpty()
+		val expected = "Canonical alias: $alias\nRoom ID: !room:example.org\n\nRead $url today"
+		assertEquals(expected, view.text.toString())
+		assertEquals(listOf(url), links().map { it.url })
+		assertEquals(expected.lastIndexOf(url), (view.text as Spanned).getSpanStart(links()[0]))
+
+		links()[0].onClick(view)
+		activity.supportFragmentManager.executePendingTransactions()
+		assertTrue(activity.supportFragmentManager.fragments.any { it is LinkDialogFragment })
+		assertNull(shadowOf(activity).nextStartedActivity)
+
+		assertTrue((links()[0] as ConnectorMessageLinks.WebUrlSpan).onLongClick(view))
+		val inspect = getField<AlertDialog>(activity, "roomLinkDialog")
+		assertEquals(url, inspect.findViewById<TextView>(android.R.id.message)!!.text.toString())
+		assertNull(shadowOf(activity).nextStartedActivity)
+		inspect.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(url, clipText())
+
+		dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(alias, clipText())
+
+		assertTrue(header.performClick())
+		val rebound = getField<AlertDialog>(activity, "roomDetailsDialog")
+		val plain = rebound.findViewById<TextView>(android.R.id.message)!!
+		activity.bindRoomDetails("No links here", null)
+		assertEquals("Room ID: !room:example.org\n\nNo links here", plain.text.toString())
+		assertNull(plain.movementMethod)
+		rebound.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals("!room:example.org", clipText())
 	}
 
 	@Test
