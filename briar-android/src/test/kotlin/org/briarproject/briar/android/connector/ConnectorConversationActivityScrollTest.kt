@@ -156,6 +156,26 @@ class ConnectorConversationActivityScrollTest {
 		assertEquals(View.GONE, badge.visibility)
 	}
 
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun jumpToLatestKeepsCountWhenAFullWindowSlides() {
+		val messages = (1..50).map { message(it) }.toMutableList()
+		val (activity, _) = openWithUnread(ConnectorSources.MATRIX, unread = 0, messages)
+		val list = activity.findViewById<BriarRecyclerView>(R.id.connectorConversationList)
+		val badge = activity.findViewById<TextView>(R.id.connectorConversationJumpToLatestCount)
+		layOut(activity)
+		// Leave the latest row only partly visible.
+		list.recyclerView.scrollBy(0, -5)
+		assertTrue(list.recyclerView.canScrollVertically(1))
+
+		messages.removeAt(0)
+		messages.add(message(51))
+		refresh(activity)
+
+		assertEquals(View.VISIBLE, badge.visibility)
+		assertEquals("1", badge.text.toString())
+	}
+
 	private fun refresh(activity: ConnectorConversationActivity) {
 		val adapter = activity.findViewById<BriarRecyclerView>(R.id.connectorConversationList)
 			.recyclerView.adapter as ConnectorConversationAdapter

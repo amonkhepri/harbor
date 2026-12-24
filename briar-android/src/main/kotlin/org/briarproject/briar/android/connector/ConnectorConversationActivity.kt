@@ -3067,8 +3067,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		val lastVisible = layoutManager.findLastVisibleItemPosition()
 		val show = shouldShowJumpToLatest(lastVisible, adapter.itemCount)
 		jumpToLatestButton.visibility = if (show) View.VISIBLE else View.GONE
-		// Until the diff lands, the layout still describes the rows before the arrivals.
-		if (!timelineDiffPending && !show && lastVisible >= 0) unseenMessageIds.clear()
+		// Until the diff lands and is laid out, positions still describe the old rows.
+		val stale = timelineDiffPending || list.recyclerView.hasPendingAdapterUpdates()
+		if (!stale && !show && lastVisible >= 0) unseenMessageIds.clear()
 		updateJumpToLatestCount(show)
 	}
 
