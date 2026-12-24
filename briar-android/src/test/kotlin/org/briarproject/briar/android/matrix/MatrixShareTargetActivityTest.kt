@@ -1517,7 +1517,7 @@ class MatrixShareTargetActivityTest {
 		assertNull(shadowOf(application).nextStartedActivity)
 		assertFalse(activity.isFinishing)
 		assertEquals("Room A", rooms(activity).adapter.getItem(0))
-		dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+		dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
 		shadowOf(activity.mainLooper).idle()
 		assertNull(activity.getImageDialog())
 		shadowOf(rooms(activity)).performItemClick(0)
@@ -1556,6 +1556,54 @@ class MatrixShareTargetActivityTest {
 		shadowOf(controller.get().mainLooper).idle()
 		assertEquals(1, connector.sentImages.size)
 		assertFailureKeepsPicker(controller.get())
+		controller.recreate()
+		shadowOf(controller.get().mainLooper).idle()
+		assertNull(controller.get().getImageDialog())
+		assertEquals(1, connector.sentImages.size)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun retrySendsTheSameImageToTheSameRoomOncePerTap() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		connector.sendResult = false
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		val controller = launchImage(
+			imageUri(),
+			Executor { if (queue) tasks.add(it) else it.run() },
+		)
+		chooseRoomAndSend(controller.get())
+		controller.recreate()
+		val activity = controller.get()
+		shadowOf(activity.mainLooper).idle()
+
+		queue = true
+		val stale = activity.getImageDialog()!!.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertEquals(activity.getString(R.string.matrix_share_image_retry), stale.text.toString())
+		stale.performClick()
+		stale.performClick()
+		shadowOf(activity.mainLooper).idle()
+		tasks.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertTrue(tasks.isEmpty())
+		assertEquals(2, connector.sentImages.size)
+		assertFalse(activity.isFinishing)
+
+		connector.sendResult = true
+		activity.getImageDialog()!!.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+		shadowOf(activity.mainLooper).idle()
+		tasks.single().run()
+		shadowOf(activity.mainLooper).idle()
+
+		assertEquals(3, connector.sentImages.size)
+		assertEquals(1, connector.sentImages.distinct().size)
+		assertEquals(
+			"!a:example.org",
+			shadowOf(application).nextStartedActivity
+				.getStringExtra(ConnectorConversationActivity.THREAD_ID),
+		)
+		assertTrue(activity.isFinishing)
 	}
 
 	@Test

@@ -47,7 +47,8 @@ import org.briarproject.briar.api.connector.ConnectorThread
  * Share target for plain text and single images. For text (MX-089, MX-205, MX-214, MX-232) the user
  * picks a Matrix room, may edit a copy while confirming, and that copy becomes the room's draft;
  * text is never sent from here. An image (MX-267) is sent once, only after the user confirms the
- * room, which opens only if the send succeeds. The share intent is never modified.
+ * room, which opens only if the send succeeds; after a failure each Retry tap sends it once more.
+ * The share intent is never modified.
  */
 class MatrixShareTargetActivity : BriarActivity() {
 	@Inject lateinit var connectorRegistry: ConnectorRegistry
@@ -543,13 +544,22 @@ class MatrixShareTargetActivity : BriarActivity() {
 			true -> return openRoom(send.thread)
 			null -> builder.setMessage(R.string.matrix_share_image_sending).setCancelable(false)
 			false -> builder.setMessage(R.string.matrix_share_image_failed)
-				.setPositiveButton(R.string.ok, null)
+				.setPositiveButton(R.string.matrix_share_image_retry) { _, _ -> retryImage(send) }
+				.setNegativeButton(R.string.ok, null)
 				.setOnDismissListener {
 					// Not when replaced or destroyed: the failure must survive recreation.
 					if (imageDialog === it) imageState.send.value = null
 				}
 		}
 		imageDialog = builder.show()
+	}
+
+	/** Ignores a tap on a dialog whose [failed] send was already retried or acknowledged. */
+	private fun retryImage(failed: ImageSend) {
+		val image = sharedImage() ?: return
+		if (isFinishing || isDestroyed || imageState.send.value !== failed) return
+		imageState.send.value = null
+		sendImage(failed.thread, image)
 	}
 
 	internal fun getImageDialog(): AlertDialog? = imageDialog
