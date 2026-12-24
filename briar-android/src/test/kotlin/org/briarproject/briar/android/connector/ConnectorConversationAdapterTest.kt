@@ -1127,6 +1127,59 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
+	fun selectTextShowsExactBodySelectableAndOnlyForTextRows() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false)
+		parent.addView(view)
+		var copied: ConnectorConversationMessageItem? = null
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view, { })
+		holder.onCopyClicked = { copied = it }
+		val action = ConnectorConversationAdapter.MessageViewHolder.ACTION_SELECT_TEXT
+		val body = "  code 1234\nhttps://example.org/a  "
+		val item = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "!room:example.org",
+			connectorMessageId = "\$1",
+			dateMillis = 1_000L,
+			isOutgoing = true,
+			text = body,
+			type = ConnectorMessageType.TEXT,
+			isEdited = true,
+		)
+
+		holder.bind(item)
+		assertTrue(view.performLongClick())
+		val menu = holder.latestPopupMenu!!.menu
+		assertEquals(
+			activity.getString(R.string.connector_conversation_select_text),
+			menu.findItem(action).title,
+		)
+		menu.performIdentifierAction(action, 0)
+		shadowOf(Looper.getMainLooper()).idle()
+		val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+		val message = dialog.findViewById<TextView>(android.R.id.message)!!
+		assertEquals(body, message.text.toString())
+		assertTrue(message.isTextSelectable)
+		assertNull(copied)
+		dialog.dismiss()
+
+		val others = listOf(
+			item.copy(type = ConnectorMessageType.DELETED),
+			item.copy(type = ConnectorMessageType.PHOTO),
+			item.copy(type = ConnectorMessageType.FILE),
+			item.copy(type = ConnectorMessageType.UNDECRYPTABLE),
+		)
+		for (other in others) {
+			holder.recycle()
+			holder.bind(other)
+			view.performLongClick()
+			assertNull(holder.latestPopupMenu?.menu?.findItem(action))
+		}
+	}
+
+	@Test
 	fun testForwardAffordancePresentForTextAndAbsentForDeletedPhotoAndFile() {
 		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
 		val parent = FrameLayout(activity)

@@ -768,6 +768,8 @@ internal class ConnectorConversationAdapter(
 							canCopyFileName,
 							canShare,
 							canShareFile,
+							// Listed only when the menu opens anyway, so a lone copy stays one press.
+							canSelectText = canCopy,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
@@ -828,6 +830,15 @@ internal class ConnectorConversationAdapter(
 				typeface = Typeface.MONOSPACE
 				setTextIsSelectable(true)
 			}
+		}
+
+		private fun showSelectTextDialog(body: String) {
+			val dialog = AlertDialog.Builder(itemView.context, R.style.BriarDialogTheme)
+				.setTitle(R.string.connector_conversation_select_text)
+				.setMessage(body)
+				.setNegativeButton(R.string.close, null)
+				.show()
+			dialog.findViewById<TextView>(android.R.id.message)?.setTextIsSelectable(true)
 		}
 
 		private fun acceptsReactions(item: ConnectorConversationMessageItem): Boolean =
@@ -971,6 +982,7 @@ internal class ConnectorConversationAdapter(
 			canCopyFileName: Boolean = false,
 			canShare: Boolean = false,
 			canShareFile: Boolean = false,
+			canSelectText: Boolean = false,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -982,6 +994,14 @@ internal class ConnectorConversationAdapter(
 			}
 			if (canCopy) {
 				popup.menu.add(Menu.NONE, ACTION_COPY, 2, R.string.connector_conversation_copy_text)
+			}
+			if (canSelectText) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_SELECT_TEXT,
+					2,
+					R.string.connector_conversation_select_text,
+				)
 			}
 			if (canCopyFileName) {
 				popup.menu.add(
@@ -1047,6 +1067,7 @@ internal class ConnectorConversationAdapter(
 					ACTION_REACT -> onReactClicked?.invoke(item)
 					ACTION_REPLY -> onReplyClicked?.invoke(item)
 					ACTION_COPY -> onCopyClicked?.invoke(item)
+					ACTION_SELECT_TEXT -> showSelectTextDialog(item.text)
 					ACTION_COPY_QUOTE -> onCopyQuoteClicked?.invoke(item)
 					ACTION_COPY_FILE_NAME -> onCopyFileNameClicked?.invoke(item)
 					ACTION_SHARE_TEXT -> onShareTextClicked?.invoke(item)
@@ -1074,6 +1095,7 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_COPY_FILE_NAME = 9
 			const val ACTION_SHARE_TEXT = 10
 			const val ACTION_SHARE_FILE = 11
+			const val ACTION_SELECT_TEXT = 12
 		}
 	}
 
