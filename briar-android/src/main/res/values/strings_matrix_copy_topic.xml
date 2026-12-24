@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_room_copy_topic">Copy topic</string>
+	<string name="connector_room_topic_copied">Room topic copied</string>
+</resources>

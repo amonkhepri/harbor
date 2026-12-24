@@ -740,6 +740,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var roomDetailsDialog: AlertDialog? = null
 	private var roomLinkDialog: AlertDialog? = null
 	private var roomDetailsCopy: RoomDetailsCopy? = null
+	private var roomTopic: String? = null
 	internal var activeDownloadNoticeDialog: AlertDialog? = null
 	private var roomAlias: String? = null
 	private lateinit var composeBar: View
@@ -2691,12 +2692,24 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	internal fun copyRoomTopic(sdkInt: Int = Build.VERSION.SDK_INT) {
+		if (isFinishing || isDestroyed) return
+		val topic = roomTopic ?: return
+		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+		val label = getString(R.string.connector_room_details)
+		clipboard.setPrimaryClip(ClipData.newPlainText(label, topic))
+		if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+			Toast.makeText(this, R.string.connector_room_topic_copied, Toast.LENGTH_SHORT).show()
+		}
+	}
+
 	internal fun bindRoomDetails(topic: String?, canonicalAlias: String?, roomId: String = threadId) {
 		val header = findViewById<View>(androidx.appcompat.R.id.action_bar) ?: return
 		val alias = normalizeHeaderText(canonicalAlias)
 		val description = topic?.replace("\r\n", "\n")?.replace('\r', '\n')
 			?.replace(Regex("[\\p{Cc}\\p{Cf}\\p{Cs}&&[^\\n\\t]]"), "")
 			?.trim()?.takeIf { it.isNotEmpty() }
+		roomTopic = description
 		val matrixRoomId = roomId.takeIf {
 			connector?.source?.id == ConnectorSources.MATRIX_ID && hasValidThreadId(it)
 		}
@@ -2728,6 +2741,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				.setTitle(R.string.connector_room_details)
 				.setMessage(message)
 				.setPositiveButton(android.R.string.ok, null)
+				.setNegativeButton(R.string.connector_room_copy_topic) { _, _ -> copyRoomTopic() }
 				.apply {
 					if (roomDetailsCopy != null) {
 						setNeutralButton(R.string.connector_room_copy) { _, _ -> copyRoomIdentifier() }
@@ -2744,6 +2758,8 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	/** Links only the topic, so that room identifiers stay plain text. */
 	private fun showRoomDetailsMessage(dialog: AlertDialog, message: String, topic: String?) {
+		dialog.getButton(DialogInterface.BUTTON_NEGATIVE)?.visibility =
+			if (topic == null) View.GONE else View.VISIBLE
 		val view = dialog.findViewById<TextView>(android.R.id.message) ?: return
 		if (topic == null || !ConnectorMessageLinks.hasWebLink(topic)) {
 			view.text = message
