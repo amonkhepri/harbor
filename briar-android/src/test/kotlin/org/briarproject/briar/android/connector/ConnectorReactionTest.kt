@@ -8,6 +8,7 @@ import android.content.Context
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import androidx.appcompat.app.AlertDialog
 import org.briarproject.briar.R
@@ -22,6 +23,7 @@ import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -149,6 +151,57 @@ class ConnectorReactionTest {
 		val remover = connector as ConnectorReactionRemover
 		verify(remover).removeReaction("room", "a", "👍")
 		verifyNoMoreInteractions(remover)
+	}
+
+	@Test
+	fun customReactionKeyAcceptsOnlyOneShortEmoji() {
+		val accepted = listOf("🚀", "👍🏽", "👩‍👩‍👧‍👦", "🏳️‍🌈", "🇵🇱", "1️⃣", "⭐")
+		accepted.forEach {
+			assertEquals(it, ConnectorReactionDialogFragment.customReactionKey(" $it "))
+		}
+		assertEquals("❤️", ConnectorReactionDialogFragment.customReactionKey("❤"))
+		val tooLong = List(12) { "👩" }.joinToString("\u200D")
+		listOf("", "  ", "ok", "1", ":)", "🚀a", "🚀🚀", "🇵", "\u200D", tooLong).forEach {
+			assertNull(it, ConnectorReactionDialogFragment.customReactionKey(it))
+		}
+	}
+
+	@Test
+	fun otherEntryRejectsBadOrOwnInputThenSendsAndRetries() {
+		val (activity, connector, pending) = attachReactingActivity()
+		val sender = connector as ConnectorReactionSender
+		`when`(sender.sendReaction("room", "a", "🚀")).thenReturn(false, true)
+		val dialog = ConnectorReactionDialogFragment()
+			.createCustomDialog(activity, "room", "a", listOf("🦊")) as AlertDialog
+		dialog.show()
+		ShadowLooper.idleMainLooper()
+		val input = dialog.findViewById<EditText>(android.R.id.input)!!
+		fun submit(text: String) {
+			input.setText(text)
+			dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+			ShadowLooper.idleMainLooper()
+		}
+
+		submit("hello")
+		assertEquals(
+			activity.getString(R.string.connector_reaction_other_invalid),
+			input.error.toString(),
+		)
+		submit("🦊")
+		assertEquals(
+			activity.getString(R.string.connector_reaction_other_own),
+			input.error.toString(),
+		)
+		assertTrue(dialog.isShowing)
+		assertTrue(pending.isEmpty())
+
+		submit("🚀")
+		assertFalse(dialog.isShowing)
+		pending.removeAt(0).run()
+		ShadowLooper.idleMainLooper()
+		activity.retryAction().performClick()
+		pending.removeAt(0).run()
+		verify(sender, times(2)).sendReaction("room", "a", "🚀")
 	}
 
 	@Test

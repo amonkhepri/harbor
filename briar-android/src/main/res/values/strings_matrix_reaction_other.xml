@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_reaction_other">Other…</string>
+	<string name="connector_reaction_other_hint">Emoji</string>
+	<string name="connector_reaction_other_invalid">Enter a single emoji</string>
+	<string name="connector_reaction_other_own">You already reacted with this emoji</string>
+</resources>
