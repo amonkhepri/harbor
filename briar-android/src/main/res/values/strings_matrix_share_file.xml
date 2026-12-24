@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_share_file_confirm_message">Send shared file to %1$s?</string>
+	<string name="matrix_share_file_sending">Sending file…</string>
+	<string name="matrix_share_file_failed">Could not send the file</string>
+</resources>
