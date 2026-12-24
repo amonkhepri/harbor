@@ -467,6 +467,24 @@ class MatrixSetupActivityTest {
 		assertNull(shownDirectChatDialog(activity))
 	}
 
+	@Test fun matrixLinkExtraPrefillsRoomOrUserAndJoinsOnlyAfterConfirmation() {
+		for (identifier in listOf("#room:example.org", "!abc:example.org", "@bob:example.org")) {
+			val session = FakeJoinSession()
+			val (activity, _) = attachReadySetupActivity(session, linkIdentifier = identifier)
+			val input = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+			assertEquals(identifier, input.text.toString())
+			assertNull(shownJoinDialog(activity))
+			assertNull(shownDirectChatDialog(activity))
+			activity.findViewById<Button>(R.id.matrixJoinRoom).performClick()
+			assertNotNull(shownJoinDialog(activity) ?: shownDirectChatDialog(activity))
+			assertTrue(session.preparedJoins.isEmpty())
+			assertTrue(session.preparedDirectChats.isEmpty())
+		}
+		val (activity, _) =
+			attachReadySetupActivity(FakeJoinSession(), linkIdentifier = "\$event:example.org")
+		assertEquals("", activity.findViewById<EditText>(R.id.matrixRoomIdentifier).text.toString())
+	}
+
 	private fun credentialSession() = FakeJoinSession().apply {
 		current = Snapshot(
 			MatrixAuthState.CREDENTIAL_ENTRY,
@@ -531,6 +549,7 @@ class MatrixSetupActivityTest {
 		session: FakeJoinSession,
 		executor: Executor = Executor { it.run() },
 		userId: String? = null,
+		linkIdentifier: String? = null,
 	): Pair<MatrixSetupActivity, MatrixSetupViewModel> {
 		val app = RuntimeEnvironment.getApplication()
 		Localizer.initialize(app.getSharedPreferences("test", 0))
@@ -538,6 +557,9 @@ class MatrixSetupActivityTest {
 		activity.setTheme(R.style.BriarTheme)
 		if (userId != null) {
 			activity.intent = MatrixSetupActivity.directChatIntent(app, userId)
+		}
+		if (linkIdentifier != null) {
+			activity.intent = MatrixSetupActivity.identifierIntent(app, linkIdentifier)
 		}
 		getField<SavedStateRegistryController>(activity, "mSavedStateRegistryController")
 			.performRestore(null)

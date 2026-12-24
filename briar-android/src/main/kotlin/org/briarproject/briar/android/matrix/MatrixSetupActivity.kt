@@ -47,6 +47,13 @@ class MatrixSetupActivity : BriarActivity() {
 	companion object {
 		internal const val EXTRA_DIRECT_CHAT_USER_ID = "directChatUserId"
 
+		private const val EXTRA_ROOM_IDENTIFIER = "roomIdentifier"
+
+		/** Opens setup with a room or user [identifier] typed in, without acting on it. */
+		internal fun identifierIntent(context: Context, identifier: String): Intent =
+			Intent(context, MatrixSetupActivity::class.java)
+				.putExtra(EXTRA_ROOM_IDENTIFIER, identifier)
+
 		/** Opens setup with [userId] typed in; joining still takes a tap and a confirmation. */
 		internal fun directChatIntent(context: Context, userId: String): Intent =
 			Intent(context, MatrixSetupActivity::class.java)
@@ -141,6 +148,9 @@ class MatrixSetupActivity : BriarActivity() {
 		})
 		intent?.getStringExtra(EXTRA_DIRECT_CHAT_USER_ID)
 			?.takeIf(::isDirectChatUserId)
+			?.let(roomIdentifier::setText)
+		intent?.getStringExtra(EXTRA_ROOM_IDENTIFIER)
+			?.takeIf { isRoomJoinDestination(it) || isDirectChatUserId(it) }
 			?.let(roomIdentifier::setText)
 		joinRoom = findViewById(R.id.matrixJoinRoom)
 		joinRoom.setOnClickListener { handleJoinRoomClick() }

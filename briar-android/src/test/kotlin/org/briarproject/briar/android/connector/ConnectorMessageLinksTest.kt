@@ -8,9 +8,13 @@ import android.text.style.URLSpan
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.fragment.app.FragmentActivity
+import org.briarproject.briar.BuildConfig
+import org.briarproject.briar.R
+import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -360,5 +364,72 @@ class ConnectorMessageLinksTest {
 
 		assertNull("Link should not be clicked after detachment", clickedUrl)
 		assertFalse("Parent long click should not fire when view was detached", parentLongClicked)
+	}
+
+	@Test
+	fun testMatrixToRoomAndUserLinksYieldTheirIdentifier() {
+		val accepted = mapOf(
+			"https://matrix.to/#/#room:example.org" to "#room:example.org",
+			"https://matrix.to/#/%23room%3Aexample.org" to "#room:example.org",
+			"https://MATRIX.TO/#/!abc:example.org?via=a.org&via=b.org" to "!abc:example.org",
+			"https://matrix.to/#/@bob:example.org:8448/" to "@bob:example.org:8448",
+			"https://matrix.to/#/%40bob%3Aexample.org" to "@bob:example.org",
+		)
+		for ((url, expected) in accepted) {
+			assertEquals(url, expected, ConnectorMessageLinks.matrixToIdentifier(url))
+		}
+	}
+
+	@Test
+	fun testEventLookAlikeAndMalformedLinksAreNotOffered() {
+		val rejected = listOf(
+			"http://matrix.to/#/#room:example.org",
+			"https://matrix.to.evil.org/#/#room:example.org",
+			"https://evilmatrix.to/#/#room:example.org",
+			"https://matrix.to@evil.org/#/#room:example.org",
+			"https://evil.org/https://matrix.to/#/#room:example.org",
+			"https://matrix.to:444/#/#room:example.org",
+			"https://matrix.to/?x=1#/#room:example.org",
+			"https://matrix.to/#/",
+			"https://matrix.to/#/room:example.org",
+			"https://matrix.to/#/#room",
+			"https://matrix.to/#/!abc:example.org/\$event",
+			"https://matrix.to/#/!abc:example.org%2F\$event",
+			"https://matrix.to/#/#room:example.org?action=join",
+			"https://matrix.to/#/#room:example.org?via=a.org&x=1",
+			"https://matrix.to/#/%23room%3Aexample.org%3Fx",
+			"https://matrix.to/#/%2523room:example.org",
+			"https://matrix.to/#/#ro%20om:example.org",
+			"https://matrix.to/#/#ro%E2%80%AEom:example.org",
+			"https://matrix.to/#/#room%:example.org",
+			"https://matrix.to/#/#room%FF:example.org",
+			"https://matrix.to/#/#" + "a".repeat(255) + ":example.org",
+		)
+		for (url in rejected) {
+			assertNull(url, ConnectorMessageLinks.matrixToIdentifier(url))
+		}
+	}
+
+	@Test
+	fun testLinkDialogOpensMatrixLinkInHarborOnlyWhenOffered() {
+		val activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
+		activity.setTheme(R.style.BriarTheme)
+		fun harborButton(url: String): Button {
+			val dialog = LinkDialogFragment.newInstance(url)
+			dialog.showNow(activity.supportFragmentManager, url)
+			return dialog.requireView().findViewById(R.id.openInHarborButton)
+		}
+
+		assertEquals(View.GONE, harborButton("https://example.org").visibility)
+		val button = harborButton("https://matrix.to/#/#room:example.org")
+		val offered = BuildConfig.MATRIX_CONNECTOR_ENABLED
+		assertEquals(if (offered) View.VISIBLE else View.GONE, button.visibility)
+		assertNull(shadowOf(activity).nextStartedActivity)
+		if (offered) {
+			button.performClick()
+			val started = shadowOf(activity).nextStartedActivity
+			assertEquals(MatrixSetupActivity::class.java.name, started.component?.className)
+			assertEquals("#room:example.org", started.getStringExtra("roomIdentifier"))
+		}
 	}
 }

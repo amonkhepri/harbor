@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.Selection
@@ -15,8 +16,14 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewParent
+import android.widget.Button
 import android.widget.TextView
+import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.FragmentActivity
+import org.briarproject.briar.BuildConfig
+import org.briarproject.briar.android.matrix.MatrixSetupActivity
+import org.briarproject.briar.android.matrix.isDirectChatUserId
+import org.briarproject.briar.android.matrix.isRoomJoinDestination
 import org.briarproject.briar.android.widget.LinkDialogFragment
 import java.util.regex.Pattern
 import kotlin.math.abs
@@ -38,6 +45,45 @@ internal object ConnectorMessageLinks {
 			"(?:[a-zA-Z0-9+&@#/%=~_|]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))",
 		Pattern.CASE_INSENSITIVE,
 	)
+
+	private const val MATRIX_TO_PREFIX = "https://matrix.to/#/"
+	private const val MAX_MATRIX_ID_LENGTH = 255
+	private val BROKEN_ESCAPE = Regex("%(?![0-9A-Fa-f]{2})")
+	private val VIA_QUERY = Regex("via=[^&]*(&via=[^&]*)*")
+	private val UNSAFE_ID_CHARACTER = Regex("[\\p{C}\\p{Z}\\s/\uFFFD]")
+	private val SERVER_NAME = Regex("(\\[[0-9A-Fa-f:.]+]|[A-Za-z0-9.\\-]+)(:[0-9]{1,5})?")
+
+	/**
+	 * The room alias, room ID or user ID that a matrix.to [url] points at, or null for anything
+	 * else, including event links. Via servers are accepted but not used.
+	 */
+	internal fun matrixToIdentifier(url: String): String? {
+		if (!url.startsWith(MATRIX_TO_PREFIX, ignoreCase = true)) return null
+		val target = url.substring(MATRIX_TO_PREFIX.length)
+		val query = target.substringAfter('?', "")
+		if (query.isNotEmpty() && !VIA_QUERY.matches(query)) return null
+		val encoded = target.substringBefore('?').removeSuffix("/")
+		// A literal slash starts an event ID.
+		if ('/' in encoded || BROKEN_ESCAPE.containsMatchIn(encoded)) return null
+		val id = Uri.decode(encoded)
+		if (id.length > MAX_MATRIX_ID_LENGTH || UNSAFE_ID_CHARACTER.containsMatchIn(id)) return null
+		if (!isRoomJoinDestination(id) && !isDirectChatUserId(id)) return null
+		return id.takeIf { SERVER_NAME.matches(it.substringAfter(':')) }
+	}
+
+	/** Shows the link dialog's in-app [button] when Harbor can take [url] itself. */
+	@JvmStatic
+	fun bindOpenInHarbor(dialog: DialogFragment, button: Button, url: String) {
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
+		val identifier = matrixToIdentifier(url) ?: return
+		button.visibility = View.VISIBLE
+		button.setOnClickListener {
+			dialog.startActivity(
+				MatrixSetupActivity.identifierIntent(dialog.requireContext(), identifier),
+			)
+			dialog.dismiss()
+		}
+	}
 
 	fun hasWebLink(text: CharSequence): Boolean = WEB_URL_PATTERN.matcher(text).find()
 
