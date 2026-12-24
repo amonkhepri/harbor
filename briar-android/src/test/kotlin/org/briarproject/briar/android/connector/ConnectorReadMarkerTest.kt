@@ -188,7 +188,7 @@ class ConnectorReadMarkerTest {
 			.apply { isAccessible = true }.get(activity)
 
 	@Test fun restoredLeaveTargetUsesCurrentActivityAndRejectsDifferentRoom() {
-		val original = ConnectorLeaveRoomDialogFragment.newInstance("room", "room")
+		val original = ConnectorLeaveRoomDialogFragment.newInstance("room")
 		val parcel = android.os.Parcel.obtain()
 		val arguments = try {
 			parcel.writeBundle(original.requireArguments())

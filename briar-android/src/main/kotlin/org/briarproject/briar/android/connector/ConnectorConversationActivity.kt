@@ -4672,12 +4672,13 @@ class ConnectorLeaveRoomDialogFragment : DialogFragment() {
 		private const val ARG_THREAD_ID = "threadId"
 		private const val ARG_ROOM_NAME = "roomName"
 
-		fun newInstance(threadId: String, roomName: String) = ConnectorLeaveRoomDialogFragment().apply {
-			arguments = Bundle().apply {
-				putString(ARG_THREAD_ID, threadId)
-				putString(ARG_ROOM_NAME, roomName)
+		fun newInstance(threadId: String, roomName: String = threadId) =
+			ConnectorLeaveRoomDialogFragment().apply {
+				arguments = Bundle().apply {
+					putString(ARG_THREAD_ID, threadId)
+					putString(ARG_ROOM_NAME, roomName)
+				}
 			}
-		}
 	}
 
 	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
