@@ -202,6 +202,36 @@ class ConnectorForwardTargetPickerTest {
 	}
 
 	@Test
+	fun rowsMarkKnownRoomKindsWithoutChangingFilteringOrSelection() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val targets = listOf(
+			createThread("!a:example.org", "General", isDirect = true),
+			createThread("!b:example.org", "General", isDirect = false),
+			createThread("!c:example.org", "Unsorted"),
+		)
+		var selected: ConnectorThread? = null
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(activity, targets, { selected = it })
+		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		fun shown() = (0 until list.adapter.count).map { list.adapter.getItem(it) }
+		val direct = "General (!a:example.org) · Direct"
+		val group = "General (!b:example.org) · Group"
+		assertEquals(listOf(direct, group, "Unsorted"), shown())
+
+		for (suffix in listOf("Direct", "Group", "·")) {
+			search.setText(suffix)
+			assertFalse(suffix, list.adapter.isEnabled(0))
+		}
+		search.setText("general (!a:example.org)")
+		assertEquals(listOf(direct), shown())
+		search.setText("!b:")
+		assertEquals(listOf(group), shown())
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
+		assertEquals("!b:example.org", selected?.threadId)
+	}
+
+	@Test
 	fun testServerFilterNarrowsDuplicateTitlesAndCombinesWithText() {
 		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
 		activity.setTheme(R.style.BriarTheme)
@@ -736,6 +766,7 @@ class ConnectorForwardTargetPickerTest {
 		title: String,
 		isInvited: Boolean = false,
 		source: ConnectorSource = ConnectorSources.MATRIX,
+		isDirect: Boolean? = null,
 	) = ConnectorThread(
 		source,
 		id,
@@ -745,6 +776,7 @@ class ConnectorForwardTargetPickerTest {
 		false,
 		ConnectorMessageType.TEXT,
 		isInvited = isInvited,
+		isDirect = isDirect,
 	)
 
 	private fun createMessageItem(text: String) = ConnectorConversationMessageItem(

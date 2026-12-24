@@ -76,6 +76,14 @@ internal object ConnectorForwardTargetPicker {
 		var handled = false
 		val snapshot = targets.toList()
 		val labels = pickerLabels(snapshot)
+		// Rows show the room kind; the text filter keeps matching the unmarked label.
+		val rowLabels = snapshot.mapIndexed { index, thread ->
+			when (thread.isDirect) {
+				true -> context.getString(R.string.matrix_share_row_direct, labels[index])
+				false -> context.getString(R.string.matrix_share_row_group, labels[index])
+				null -> labels[index]
+			}
+		}
 		var visibleTargets = snapshot
 		val domains = snapshot.map { roomServerDomain(it.threadId) }
 		val servers = domains.filterNotNull().distinct().sorted()
@@ -105,7 +113,7 @@ internal object ConnectorForwardTargetPicker {
 			if (visibleTargets.isEmpty()) {
 				adapter.add(context.getString(R.string.connector_forward_filter_no_matches))
 			} else {
-				adapter.addAll(visible.map { labels[it] })
+				adapter.addAll(visible.map { rowLabels[it] })
 			}
 		}
 		updateResults("")
