@@ -10,6 +10,8 @@ import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorConversationAdapter.MessageViewHolder.Companion.ACTION_SHARE_FILE
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorSources
+import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert
 import org.junit.Before
 import org.junit.Rule
@@ -161,6 +163,62 @@ class ConnectorSaveFileTest {
 		Assert.assertTrue(file.delete())
 		share(item)
 		assertSnackbar(a, R.string.connector_downloaded_file_unavailable)
+		val state = field("messageState").get(a) as ConnectorConversationMessageListState
+		Assert.assertEquals(ConnectorDownloadState.IDLE, state.messages.single().downloadState)
+		a.clearOwnedDownloads()
+	}
+
+	@Test fun downloadedFilesListSavesACopyAfterRecheckingTheEntry() {
+		val a = buildActivity(ConnectorSaveFileState())
+		val (file, item) = seed(a, "report.pdf")
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		Mockito.`when`(connector.isEnabled()).thenReturn(true)
+		field("connector").set(a, connector)
+		fun chooseSave(beforeChoice: () -> Unit = {}) {
+			shadowOf(a).clearNextStartedActivities()
+			a.showDownloadedFiles()
+			shadowOf(android.os.Looper.getMainLooper()).idle()
+			val dialog = a.activeDownloadedFilesDialog!!
+			val row = dialog.listView!!.getChildAt(0) as android.view.ViewGroup
+			val save = row.getChildAt(1) as android.widget.Button
+			Assert.assertEquals(a.getString(R.string.connector_file_save_copy), save.text)
+			beforeChoice()
+			save.performClick()
+			shadowOf(android.os.Looper.getMainLooper()).idle()
+			Assert.assertFalse(dialog.isShowing)
+		}
+		fun started() = shadowOf(a).nextStartedActivityForResult
+
+		chooseSave()
+		Assert.assertEquals(Intent.ACTION_CREATE_DOCUMENT, started()!!.intent.action)
+		a.onSaveDocumentResult(ok)
+		while (work.isNotEmpty()) work.removeAt(0).run()
+		Assert.assertArrayEquals("hello".toByteArray(), out.toByteArray())
+		assertSnackbar(a, R.string.connector_file_saved)
+
+		a.saveFileSnackbar = null
+		chooseSave()
+		Assert.assertNotNull(started())
+		a.onSaveDocumentResult(cancel)
+		Assert.assertTrue(work.isEmpty())
+		Assert.assertNull(a.saveFileSnackbar)
+		Assert.assertFalse(a.saveFile.isBusy)
+
+		chooseSave { field("threadId").set(a, "!other:example.org") }
+		Assert.assertNull(started())
+		field("threadId").set(a, item.connectorThreadId)
+
+		chooseSave { field("connector").set(a, Mockito.mock(ReadOnlyConnector::class.java)) }
+		Assert.assertNull(started())
+		field("connector").set(a, connector)
+
+		chooseSave { Assert.assertTrue(file.delete()) }
+		Assert.assertNull(started())
+		Assert.assertEquals(
+			a.getString(R.string.connector_downloaded_file_unavailable),
+			org.robolectric.shadows.ShadowToast.getTextOfLatestToast(),
+		)
 		val state = field("messageState").get(a) as ConnectorConversationMessageListState
 		Assert.assertEquals(ConnectorDownloadState.IDLE, state.messages.single().downloadState)
 		a.clearOwnedDownloads()

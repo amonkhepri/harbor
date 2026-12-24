@@ -25,9 +25,12 @@ import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.CheckedTextView
@@ -4637,15 +4640,21 @@ class ConnectorConversationActivity : BriarActivity() {
 		val labels = Array(items.size) { index -> formatDownloadedFileLabel(items[index]) }
 		activeDownloadedFilesDialog?.dismiss()
 		var handled = false
-		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+		lateinit var dialog: AlertDialog
+		fun choose(which: Int, action: (ConnectorConversationMessageItem) -> Unit) {
+			if (handled) return
+			handled = true
+			dialog.dismiss()
+			items.getOrNull(which)?.let(action)
+		}
+		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+		val rows = downloadedFilesAdapter(builder.context, labels) { which ->
+			choose(which) { saveLoadedDownloadedFile(it, room, owner) }
+		}
+		dialog = builder
 			.setTitle(R.string.connector_downloaded_files)
-			.setItems(labels) { dialogInterface, which ->
-				if (handled) return@setItems
-				handled = true
-				dialogInterface.dismiss()
-				items.getOrNull(which)?.let { selected ->
-					openLoadedDownloadedFile(selected, room, owner)
-				}
+			.setAdapter(rows) { _, which ->
+				choose(which) { openLoadedDownloadedFile(it, room, owner) }
 			}
 			.setNegativeButton(R.string.cancel, null)
 			.create()
@@ -4656,6 +4665,30 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		activeDownloadedFilesDialog = dialog
 		dialog.show()
+	}
+
+	/** Rows open on tap; each also carries its own Save copy button. */
+	private fun downloadedFilesAdapter(
+		context: Context,
+		labels: Array<String>,
+		onSave: (Int) -> Unit,
+	) = object : ArrayAdapter<String>(context, android.R.layout.select_dialog_item, labels) {
+		override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+			val label = super.getView(position, null, parent)
+			val save = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+				setText(R.string.connector_file_save_copy)
+				contentDescription =
+					getString(R.string.connector_downloaded_save_description, labels[position])
+				// A focusable child would stop the list from reporting row taps.
+				isFocusable = false
+				setOnClickListener { onSave(position) }
+			}
+			return LinearLayout(context).apply {
+				gravity = Gravity.CENTER_VERTICAL
+				addView(label, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+				addView(save, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+			}
+		}
 	}
 
 	private fun formatDownloadedFileLabel(item: ConnectorConversationMessageItem): String {
@@ -4685,7 +4718,27 @@ class ConnectorConversationActivity : BriarActivity() {
 		room: String,
 		owner: ReadOnlyConnector,
 	) {
-		if (isFinishing || isDestroyed || connector !== owner || threadId != room) return
+		val current = currentDownloadedFile(selected, room, owner) ?: return
+		val file = current.downloadedFile ?: return
+		openDownloadedFile(file, current.attachment?.mimeType, current.stableId)
+	}
+
+	private fun saveLoadedDownloadedFile(
+		selected: ConnectorConversationMessageItem,
+		room: String,
+		owner: ReadOnlyConnector,
+	) {
+		if (!owner.isEnabled()) return
+		currentDownloadedFile(selected, room, owner)?.let(::onSaveCopyClicked)
+	}
+
+	/** Rechecks session, room and cached file for a choice made in the Downloaded files list. */
+	private fun currentDownloadedFile(
+		selected: ConnectorConversationMessageItem,
+		room: String,
+		owner: ReadOnlyConnector,
+	): ConnectorConversationMessageItem? {
+		if (isFinishing || isDestroyed || connector !== owner || threadId != room) return null
 		val current = messageState.messages.firstOrNull {
 			it.stableId == selected.stableId &&
 				it.connectorSource == ConnectorSources.MATRIX &&
@@ -4703,9 +4756,9 @@ class ConnectorConversationActivity : BriarActivity() {
 				R.string.connector_downloaded_file_unavailable,
 				Toast.LENGTH_SHORT,
 			).show()
-			return
+			return null
 		}
-		openDownloadedFile(file, current.attachment?.mimeType, current.stableId)
+		return current
 	}
 
 	/** MX-056: images open in-app rather than through external viewers. */
