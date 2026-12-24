@@ -91,6 +91,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers.callInstanceMethod
@@ -3525,6 +3526,7 @@ class ConnectorConversationActivityTest {
 	) : ReadOnlyConnector,
 		ConnectorRoomNotifications {
 		var prepareReturnsNull = false
+		var failReads = false
 		var nextWriteOverride: ((Boolean) -> Boolean?)? = null
 		var readCalls = 0
 		var writeCalls = 0
@@ -3544,6 +3546,7 @@ class ConnectorConversationActivityTest {
 				override fun isCurrent() = sessionCurrent && authorized
 				override fun readMuted(): Boolean? {
 					readCalls++
+					check(!failReads) { "synthetic read failure" }
 					return muted
 				}
 
@@ -3670,6 +3673,67 @@ class ConnectorConversationActivityTest {
 
 		val (reopenedAgain, menuAgain, itemAgain) = openQuickMuteActivity(connector, executor)
 		assertQuickMuteMenu(reopenedAgain, menuAgain, itemAgain, muteLabel)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun headerShowsMutedOnlyForConfirmedMuteAcrossEntryPointsAndRoomSwitch() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val connector = FakeQuickMuteConnector(muted = true)
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		fun intent(room: String) = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, room)
+		val controller = Robolectric.buildActivity(
+			ConnectorConversationActivity::class.java,
+			intent("!room:example.org"),
+		)
+		val activity = controller.get()
+		activity.setTheme(R.style.BriarTheme)
+		controller.create().start().resume().visible()
+		ShadowLooper.idleMainLooper()
+		val muted = activity.getString(R.string.connector_room_muted_header)
+		fun assertHeader(expected: String?) {
+			ShadowLooper.idleMainLooper()
+			assertEquals(expected, activity.supportActionBar!!.subtitle?.toString())
+		}
+		assertHeader(muted)
+
+		// Quick menu entry point: unmute, then mute.
+		activity.toggleQuickRoomMute()
+		assertHeader(null)
+		activity.toggleQuickRoomMute()
+		assertHeader(muted)
+
+		// Notifications dialog entry point: unmute, then mute.
+		val item = RoboMenuItem(R.id.action_connector_notifications)
+		assertTrue(activity.onOptionsItemSelected(item))
+		ShadowLooper.idleMainLooper()
+		val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+		val button = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		button.performClick()
+		assertHeader(null)
+		button.performClick()
+		assertHeader(muted)
+		dialog.dismiss()
+
+		// A room switch drops the previous label; unknown and failed reads show nothing.
+		connector.muted = null
+		controller.newIntent(intent("!unknown:example.org"))
+		assertHeader(null)
+		connector.muted = true
+		controller.newIntent(intent("!muted:example.org"))
+		assertHeader(muted)
+		connector.failReads = true
+		controller.newIntent(intent("!failed:example.org"))
+		assertHeader(null)
+		connector.failReads = false
+		connector.muted = false
+		controller.newIntent(intent("!open:example.org"))
+		assertHeader(null)
 	}
 
 	@Test

@@ -702,6 +702,13 @@ class ConnectorConversationActivity : BriarActivity() {
 	// Tracked apart from the intent, which onNewIntent() does not replace.
 	private var threadTitle: String? = null
 	private var roomMutedState: Boolean? = null
+		set(value) {
+			if (field != value) {
+				field = value
+				renderSubtitle()
+			}
+		}
+	private var headerDetails: CharSequence? = null
 	private var roomMuteReadPending = false
 	private var roomMuteWritePending = false
 
@@ -1175,6 +1182,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			olderRows = emptyList()
 			threadId = newThreadId
 			roomAlias = null
+			headerDetails = null
 			supportActionBar?.subtitle = null
 			bindRoomDetails(null, null, roomId = "")
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
@@ -2062,6 +2070,16 @@ class ConnectorConversationActivity : BriarActivity() {
 		load(null)
 	}
 
+	private fun renderSubtitle() {
+		val muted = if (roomMutedState == true && canQuickMuteRoom()) {
+			getString(R.string.connector_room_muted_header)
+		} else {
+			null
+		}
+		supportActionBar?.subtitle =
+			listOfNotNull(muted, headerDetails).joinToString(" · ").ifEmpty { null }
+	}
+
 	private fun resetRoomMuteState() {
 		roomMuteOwner.invalidate()
 		roomMutedState = null
@@ -2682,6 +2700,8 @@ class ConnectorConversationActivity : BriarActivity() {
 					},
 					canonicalAlias,
 				)
+				headerDetails = supportActionBar?.subtitle
+				renderSubtitle()
 				automaticRefreshRunning = false
 				val next = if (availabilityState == EMPTY) {
 					for (item in state.messages) {
