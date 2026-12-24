@@ -438,6 +438,35 @@ class MatrixSetupActivityTest {
 		)
 	}
 
+	@Test fun directChatExtraPrefillsIdentifierWithoutSubmitting() {
+		val session = FakeJoinSession()
+		val (activity, _) = attachReadySetupActivity(session, userId = "@bob:example.org")
+		val input = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+		assertEquals("@bob:example.org", input.text.toString())
+		assertNull(shownDirectChatDialog(activity))
+		assertTrue(session.preparedDirectChats.isEmpty())
+		activity.findViewById<Button>(R.id.matrixJoinRoom).performClick()
+		assertNotNull(shownDirectChatDialog(activity))
+		assertTrue(session.preparedDirectChats.isEmpty())
+	}
+
+	@Test fun directChatExtraIgnoresInvalidIdsAndSubmitsNothingWhenSignedOut() {
+		for (invalid in listOf("", "bob", "!room:example.org", "@bob:example.org extra")) {
+			val (activity, _) = attachReadySetupActivity(FakeJoinSession(), userId = invalid)
+			val input = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+			assertEquals("", input.text.toString())
+		}
+
+		val session = credentialSession()
+		val (activity, _) = attachReadySetupActivity(session, userId = "@bob:example.org")
+		val input = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+		assertEquals(View.GONE, input.visibility)
+		assertEquals("@bob:example.org", input.text.toString())
+		assertTrue(session.submittedUsernames.isEmpty())
+		assertTrue(session.preparedDirectChats.isEmpty())
+		assertNull(shownDirectChatDialog(activity))
+	}
+
 	private fun credentialSession() = FakeJoinSession().apply {
 		current = Snapshot(
 			MatrixAuthState.CREDENTIAL_ENTRY,
@@ -501,11 +530,15 @@ class MatrixSetupActivityTest {
 	private fun attachReadySetupActivity(
 		session: FakeJoinSession,
 		executor: Executor = Executor { it.run() },
+		userId: String? = null,
 	): Pair<MatrixSetupActivity, MatrixSetupViewModel> {
 		val app = RuntimeEnvironment.getApplication()
 		Localizer.initialize(app.getSharedPreferences("test", 0))
 		val activity = Robolectric.buildActivity(MatrixSetupActivity::class.java).get()
 		activity.setTheme(R.style.BriarTheme)
+		if (userId != null) {
+			activity.intent = MatrixSetupActivity.directChatIntent(app, userId)
+		}
 		getField<SavedStateRegistryController>(activity, "mSavedStateRegistryController")
 			.performRestore(null)
 		val fragments = getField<FragmentController>(activity, "mFragments")

@@ -10,6 +10,7 @@ import android.widget.TextView
 import androidx.appcompat.view.menu.MenuBuilder
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
@@ -22,6 +23,10 @@ import org.briarproject.briar.api.connector.ConnectorTextSender
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.api.connector.ReadOnlyConnector
+import org.briarproject.briar.api.matrix.MatrixAuthSession
+import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
+import org.briarproject.briar.api.matrix.MatrixAuthSession.Snapshot
+import org.briarproject.briar.api.matrix.MatrixAuthState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -30,6 +35,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -378,6 +384,44 @@ class ConnectorRoomMembersTest {
 		shadowOf(activity.mainLooper).idle()
 		assertEquals("", composer.text.toString())
 		assertTrue(dialog.isShowing)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun directChatOpensSetupWithCanonicalIdOnlyForOtherValidMembers() {
+		val page = MemberPage(
+			listOf(
+				Member("@alice:example.org", "Alice", JOINED),
+				Member("@me:example.org", "Me", JOINED),
+				Member("not-an-id", "Mallory", JOINED),
+			),
+		)
+		val activity = openActivity(MentionConnector(ArrayDeque(List(3) { page }))).get()
+		activity.matrixAuthSession = mock(MatrixAuthSession::class.java)
+		`when`(activity.matrixAuthSession.getSnapshot()).thenReturn(
+			Snapshot(MatrixAuthState.READY, RecoverableErrorDetail.NONE, userId = "@me:example.org"),
+		)
+		for (label in listOf("Me", "Mallory")) {
+			val dialog = showMembersAndSelect(activity, label)
+			val button = ConnectorConversationActivity.MemberListView.findIn(dialog)!!.directChat
+			assertEquals(View.VISIBLE, button.visibility)
+			assertFalse(button.isEnabled)
+			dialog.dismiss()
+		}
+
+		val dialog = showMembersAndSelect(activity, "Alice")
+		val button = ConnectorConversationActivity.MemberListView.findIn(dialog)!!.directChat
+		assertTrue(button.isEnabled)
+		assertNull(shadowOf(activity).nextStartedActivity)
+		button.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertFalse(dialog.isShowing)
+		val started = shadowOf(activity).nextStartedActivity
+		assertEquals(MatrixSetupActivity::class.java.name, started.component!!.className)
+		assertEquals(
+			"@alice:example.org",
+			started.getStringExtra(MatrixSetupActivity.EXTRA_DIRECT_CHAT_USER_ID),
+		)
 	}
 
 	private fun membersPages(count: Int): ArrayDeque<MemberPage?> {

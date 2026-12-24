@@ -65,6 +65,7 @@ import org.briarproject.briar.android.connector.ConnectorConversationAvailabilit
 import org.briarproject.briar.android.connector.ConnectorConversationAvailabilityState.SESSION_EXPIRED
 import org.briarproject.briar.android.contact.MATRIX_ROOM_ACTION_PREFIX
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
+import org.briarproject.briar.android.matrix.signedInUserId
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.android.util.ActivityLaunchers.GetImageAdvanced
 import org.briarproject.briar.android.util.ActivityLaunchers.OpenImageDocumentAdvanced
@@ -77,6 +78,7 @@ import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorFileSender
 import org.briarproject.briar.api.connector.ConnectorThumbnailLoader
+import org.briarproject.briar.api.matrix.MatrixAuthSession
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -675,6 +677,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	@Inject
 	@field:IoExecutor
 	lateinit var ioExecutor: Executor
+
+	@Inject
+	lateinit var matrixAuthSession: MatrixAuthSession
 
 	private lateinit var list: BriarRecyclerView
 	private lateinit var jumpToLatestButton: View
@@ -1790,6 +1795,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			setText(R.string.connector_room_member_mention)
 			visibility = View.GONE
 		}
+		val directChat = Button(context).apply {
+			setText(R.string.connector_room_member_direct_chat)
+			visibility = View.GONE
+		}
 		val scroll = ScrollView(context)
 		private val scrollContent = LinearLayout(context).apply { orientation = VERTICAL }
 		private var filterWatcher: TextWatcher? = null
@@ -1824,6 +1833,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 			addView(findMessages, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
 			addView(mention, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+			addView(directChat, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
 		}
 
 		fun setFilterWatcher(watcher: TextWatcher?) {
@@ -1941,6 +1951,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			.create()
 		activeMembersDialog = dialog
 		var loadedMembers = false
+		var ownUserId: String? = null
+		fun directChatUserId(member: ConnectorRoomMembers.Member?): String? =
+			canonicalMemberUserId(member?.userId)?.takeIf { it != ownUserId }
 		fun updateMemberActions(selected: ConnectorRoomMembers.Member?) {
 			content.findMessages.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			content.findMessages.isEnabled = loadedMembers && selected != null
@@ -1949,6 +1962,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			content.mention.isEnabled = mentionable &&
 				selected != null &&
 				canonicalMemberUserId(selected.userId) != null
+			content.directChat.visibility = if (loadedMembers) View.VISIBLE else View.GONE
+			content.directChat.isEnabled = loadedMembers && directChatUserId(selected) != null
 			val copyButton = dialog.getButton(DialogInterface.BUTTON_NEUTRAL) ?: return
 			copyButton.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			copyButton.isEnabled = loadedMembers &&
@@ -2010,6 +2025,9 @@ class ConnectorConversationActivity : BriarActivity() {
 					return@Runnable
 				}
 				val page = try {
+					if (::matrixAuthSession.isInitialized) {
+						ownUserId = signedInUserId(matrixAuthSession.getSnapshot())
+					}
 					prepared.loadMembers(ROOM_MEMBERS_PAGE_SIZE)
 				} catch (_: RuntimeException) {
 					null
@@ -2049,6 +2067,15 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (userId != null && canMentionMember()) {
 					dialog.dismiss()
 					mentionRoomMember(userId)
+				}
+			}
+		}
+		content.directChat.setOnClickListener {
+			onAction {
+				val userId = directChatUserId(content.selectedMember)
+				if (userId != null) {
+					dialog.dismiss()
+					startActivity(MatrixSetupActivity.directChatIntent(this, userId))
 				}
 			}
 		}
