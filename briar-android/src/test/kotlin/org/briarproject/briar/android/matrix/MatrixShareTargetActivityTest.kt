@@ -54,6 +54,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.Executor
@@ -96,6 +97,7 @@ class MatrixShareTargetActivityTest {
 			}
 		var threadLoads = 0
 		var sendResult = true
+		var rejectedBytes: List<Byte>? = null
 		val sentImages = mutableListOf<SentImage>()
 		override fun sendImage(
 			threadId: String,
@@ -104,7 +106,7 @@ class MatrixShareTargetActivityTest {
 			mimeType: String,
 		): Boolean {
 			sentImages.add(SentImage(threadId, bytes.toList(), fileName, mimeType))
-			return sendResult
+			return sendResult && bytes.toList() != rejectedBytes
 		}
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
@@ -1881,5 +1883,133 @@ class MatrixShareTargetActivityTest {
 			filter.setText("")
 			assertEquals(activity.getString(prompt), status(activity))
 		}
+	}
+
+	/** Synthetic images whose single byte is their position, typed like a real provider's. */
+	private fun batchUris(count: Int) = (1..count).map { number ->
+		val uri = Uri.parse("content://synthetic.images/batch/$number")
+		shadowOf(application.contentResolver)
+			.registerInputStreamSupplier(uri) { byteArrayOf(number.toByte()).inputStream() }
+		uri
+	}
+
+	private fun batchShare(uris: List<Uri>) = Intent(Intent.ACTION_SEND_MULTIPLE)
+		.setType("image/png")
+		.putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+
+	private fun launchBatch(count: Int, executor: Executor = Executor { it.run() }) =
+		launchImage(Uri.EMPTY, executor, batchShare(batchUris(count)))
+
+	private fun imageDialogText(activity: MatrixShareTargetActivity) = activity.getImageDialog()!!
+		.findViewById<TextView>(android.R.id.message)!!.text.toString()
+
+	@Test fun multipleShareAcceptsAtMostFiveForeignContentImages() {
+		assertFalse(show(batchShare(batchUris(5))).isFinishing)
+		assertTrue(show(batchShare(emptyList())).isFinishing)
+		assertTrue(show(batchShare(batchUris(6))).isFinishing)
+		assertEquals(
+			application.getString(R.string.matrix_share_too_many_images, 5),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		val own = "content://${application.packageName}.connector.fileprovider/a.png"
+		listOf("file:///synthetic/image.png", own).forEach {
+			assertTrue(show(batchShare(batchUris(1) + Uri.parse(it))).isFinishing)
+		}
+		assertTrue(show(batchShare(batchUris(2)).setType("application/pdf")).isFinishing)
+		assertTrue(connector.sentImages.isEmpty())
+	}
+
+	@Test fun multipleImageTargetIsOfferedOnlyWhenTheConnectorIsBuiltIn() {
+		val handlers = application.packageManager.queryIntentActivities(
+			Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/*")
+				.setPackage(application.packageName),
+			0,
+		).map { it.activityInfo.name }
+		assertEquals(
+			BuildConfig.MATRIX_CONNECTOR_ENABLED,
+			MatrixShareTargetActivity::class.java.name in handlers,
+		)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun imagesAreConfirmedByCountAndSentInOrderOnceAcrossRecreation() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		val controller = launchBatch(3) { if (queue) tasks.add(it) else it.run() }
+		val activity = controller.get()
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertEquals(
+			activity.resources.getQuantityString(
+				R.plurals.matrix_share_images_confirm_message,
+				3,
+				3,
+				"Room A (!a:example.org)",
+			),
+			confirmMessage(activity),
+		)
+		assertNull(
+			activity.getActiveConfirmDialog()!!
+				.findViewById<ImageView>(R.id.matrixShareImagePreview),
+		)
+		assertTrue(connector.sentImages.isEmpty())
+		queue = true
+		confirmSelectedRoom(activity)
+		queue = false
+		controller.recreate()
+		val recreated = controller.get()
+		shadowOf(recreated.mainLooper).idle()
+		shadowOf(rooms(recreated)).performItemClick(0)
+		assertNull(recreated.getActiveConfirmDialog())
+
+		tasks.single().run()
+		shadowOf(recreated.mainLooper).idle()
+		assertEquals(
+			listOf<Byte>(1, 2, 3),
+			connector.sentImages.map { it.bytes.single() },
+		)
+		assertTrue(recreated.isFinishing)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun partialFailureIsCountedWithoutRetryAndOkOpensTheRoom() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		connector.rejectedBytes = listOf<Byte>(2)
+		val controller = launchBatch(3)
+		chooseRoomAndSend(controller.get())
+		controller.recreate()
+		val activity = controller.get()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(3, connector.sentImages.size)
+		assertEquals(
+			activity.resources.getQuantityString(R.plurals.matrix_share_images_failed, 3, 1, 3),
+			imageDialogText(activity),
+		)
+		val dialog = activity.getImageDialog()!!
+		assertFalse(dialog.getButton(DialogInterface.BUTTON_POSITIVE).isShown)
+		assertFalse(activity.isFinishing)
+		dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertTrue(activity.isFinishing)
+		assertEquals(3, connector.sentImages.size)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun completeBatchFailureKeepsThePicker() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		connector.sendResult = false
+		val activity = launchBatch(2).get()
+		chooseRoomAndSend(activity)
+		assertEquals(
+			activity.resources.getQuantityString(R.plurals.matrix_share_images_failed, 2, 2, 2),
+			imageDialogText(activity),
+		)
+		activity.getImageDialog()!!.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertFalse(activity.isFinishing)
+		assertEquals(2, connector.sentImages.size)
 	}
 }
