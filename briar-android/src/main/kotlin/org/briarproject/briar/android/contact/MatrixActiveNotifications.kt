@@ -92,7 +92,7 @@ internal class MatrixInvitationBaseline {
 /** Uses the inbox's existing event-driven refreshes; owns no sync loop or background service. */
 internal class MatrixActiveNotifications(
 	private val app: Application,
-	private val ioExecutor: Executor,
+	private val markReadExecutor: Executor = Executor { Thread(it, "MatrixMarkRead").start() },
 	private val onUiThread: (() -> Unit) -> Unit,
 ) : Application.ActivityLifecycleCallbacks {
 	private val baseline = MatrixNotificationBaseline()
@@ -154,7 +154,7 @@ internal class MatrixActiveNotifications(
 			if (preferences.readMuted() != false) return@forEach
 			// Outlives this notifier, so it is fenced by the session rather than this refresh.
 			val markRead = (connector as? ConnectorReadMarker)?.let { marker ->
-				MatrixMarkRead(ioExecutor) {
+				MatrixMarkRead(markReadExecutor) {
 					preferences.isCurrent() &&
 						marker.markThreadRead(room.threadId) &&
 						preferences.isCurrent()
@@ -261,8 +261,9 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		markRead: MatrixMarkRead? = null,
 	) {
 		val tag = "$ROOM_TAG_PREFIX$room"
-		postTag(application, tag, notification)
-		if (markRead != null && tag in tags) markReadActions[tag] = markRead
+		if (!postTag(application, tag, notification)) return
+		// An alert without an action must not inherit the one it replaces.
+		if (markRead == null) markReadActions.remove(tag) else markReadActions[tag] = markRead
 	}
 
 	/** Dismisses the alert only on success. [done] always runs once the attempt is over. */
@@ -295,7 +296,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		postTag(application, "$INVITE_TAG_PREFIX$room", notification)
 	}
 
-	private fun postTag(application: Application, tag: String, notification: Notification) {
+	private fun postTag(application: Application, tag: String, notification: Notification): Boolean {
 		if (app !== application) {
 			app?.unregisterActivityLifecycleCallbacks(this)
 			application.registerActivityLifecycleCallbacks(this)
@@ -306,8 +307,10 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		try {
 			NotificationManagerCompat.from(application).notify(tag, 0, notification)
 			tags.add(tag)
+			return true
 		} catch (e: SecurityException) {
 			// Permission can be revoked between the check and notify().
+			return false
 		}
 	}
 
@@ -337,6 +340,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		if (tags.remove(tag)) NotificationManagerCompat.from(application).cancel(tag, 0)
 	}
 
+	@Synchronized
 	override fun onActivityResumed(activity: Activity) {
 		if (activity !is ConnectorConversationActivity) return
 		val intent = activity.intent

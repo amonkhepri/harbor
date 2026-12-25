@@ -115,6 +115,14 @@ class MatrixNotificationActionReceiverTest {
 		assertEquals(1, manager.activeNotifications.size)
 	}
 
+	@Test fun replacementWithoutActionDropsEarlierAction() {
+		val intent = Shadows.shadowOf(action().actionIntent).savedIntent
+		val notification = manager.activeNotifications.single().notification
+		MatrixPostedNotifications.post(app, "room", notification)
+		MatrixNotificationActionReceiver().onReceive(app, intent)
+		Mockito.verify(marker, Mockito.never()).markThreadRead("room")
+	}
+
 	@Test fun deadProcessDoesNothing() {
 		val intent = Shadows.shadowOf(action().actionIntent).savedIntent
 		val notification = manager.activeNotifications.single().notification
