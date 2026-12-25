@@ -246,6 +246,25 @@ public class ContactListFragment extends BaseFragment
 	}
 
 	@Override
+	public boolean canLeaveConnectorThread(ConnectorInboxThreadItem item) {
+		return viewModel != null && viewModel.canLeaveRoom(item);
+	}
+
+	@Override
+	public void onLeaveConnectorThread(ConnectorInboxThreadItem item) {
+		if (viewModel == null) return;
+		ContactListViewModel.LeaveRoomRequest leave = viewModel.prepareLeaveRoom(item);
+		if (leave == null) return;
+		new AlertDialog.Builder(requireContext())
+				.setMessage(getString(R.string.connector_leave_room_confirm_named,
+						leave.getRoomName()))
+				.setNegativeButton(R.string.cancel, null)
+				.setPositiveButton(R.string.connector_leave_room_action,
+						(dialog, which) -> leave.getConfirm().run())
+				.show();
+	}
+
+	@Override
 	public boolean canToggleConnectorThreadMute(ConnectorInboxThreadItem item) {
 		return viewModel != null && viewModel.canToggleMute(item);
 	}

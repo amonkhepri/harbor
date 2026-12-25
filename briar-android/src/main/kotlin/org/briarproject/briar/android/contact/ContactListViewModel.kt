@@ -6,6 +6,8 @@ import androidx.annotation.UiThread
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import org.briarproject.briar.R
+import org.briarproject.briar.android.connector.ConnectorConversationActivity
+import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.viewmodel.LiveEvent
 import org.briarproject.briar.android.viewmodel.MutableLiveEvent
 import org.briarproject.bramble.api.connection.ConnectionRegistry
@@ -23,6 +25,7 @@ import org.briarproject.bramble.api.system.AndroidExecutor
 import org.briarproject.briar.api.android.AndroidNotificationManager
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter
+import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.connector.ConnectorRegistry
@@ -137,7 +140,7 @@ internal class ContactListViewModel @Inject constructor(
 
 	private var acceptingInvitation = false
 
-	// Shared by Mark read and Mark unread, so one room never has both in flight.
+	// Shared by Mark read, Mark unread and Leave, so one room never has two in flight.
 	private val pendingMarkUnread = HashMap<String, () -> Boolean>()
 	private val pendingMuteToggle = HashMap<String, () -> Boolean>()
 
@@ -238,6 +241,66 @@ internal class ContactListViewModel @Inject constructor(
 		} catch (_: RuntimeException) {
 			pendingMarkUnread.remove(roomId)
 			if (isCurrent()) fail()
+		}
+	}
+
+	private fun matrixRoomLeaver(): ReadOnlyConnector? = connectorRegistry.connectors.firstOrNull {
+		it.source == ConnectorSources.MATRIX && it is ConnectorRoomLeaver && isMatrixActive(it)
+	}
+
+	fun canLeaveRoom(item: ConnectorInboxThreadItem): Boolean =
+		isMarkUnreadEligible(item) && matrixRoomLeaver() != null
+
+	class LeaveRoomRequest(val roomName: String, val confirm: Runnable)
+
+	/** Captures the session now; [LeaveRoomRequest.confirm] leaves once the user agrees. */
+	fun prepareLeaveRoom(item: ConnectorInboxThreadItem): LeaveRoomRequest? {
+		if (roomObservers.isClosed || !isMarkUnreadEligible(item)) return null
+		fun fail() = _connectorMuteFeedback.setEvent(R.string.connector_leave_room_failed)
+		val roomId = item.connectorThreadId
+		val connector = matrixRoomLeaver()
+		val fence = sessionFence(ConnectorSources.MATRIX)
+		val prepared = try {
+			(connector as? ConnectorRoomLeaver)?.prepareLeave(roomId)
+		} catch (_: RuntimeException) {
+			null
+		}
+		if (connector == null || prepared == null) {
+			fail()
+			return null
+		}
+		val isCurrent = {
+			isMatrixActive(connector) &&
+				prepared.isCurrent() &&
+				sessionFence(ConnectorSources.MATRIX) === fence
+		}
+		val roomName = ConnectorConversationActivity.topicSubtitle(item.title) ?: roomId
+		return LeaveRoomRequest(roomName) {
+			if (!isMarkUnreadEligible(item) || !isCurrent()) return@LeaveRoomRequest
+			pendingMarkUnread[roomId] = isCurrent
+			try {
+				ioExecutor.execute {
+					val success = try {
+						isCurrent() && prepared.leave()
+					} catch (_: RuntimeException) {
+						false
+					}
+					androidExecutor.runOnUiThread {
+						if (pendingMarkUnread[roomId] === isCurrent) pendingMarkUnread.remove(roomId)
+						if (!isCurrent()) return@runOnUiThread
+						if (success) {
+							ConnectorDraftStore.clearDraft(ConnectorSources.MATRIX_ID, roomId)
+							MatrixPostedNotifications.cancel(roomId)
+							refreshAfterRemoteActivity()
+						} else {
+							fail()
+						}
+					}
+				}
+			} catch (_: RuntimeException) {
+				pendingMarkUnread.remove(roomId)
+				if (isCurrent()) fail()
+			}
 		}
 	}
 

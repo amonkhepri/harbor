@@ -439,6 +439,20 @@ class ConnectorInboxThreadViewHolderTest {
 		assertTrue(view.performLongClick())
 		assertEquals(2, holder.copyMenu!!.menu.size())
 
+		val leftRooms = mutableListOf<String>()
+		fun bindLeave(item: ConnectorInboxThreadItem) =
+			holder.bind(item, { _, _ -> }, null, { false }, null, { false }, null, { false }, {
+				leftRooms.add(it.connectorThreadId)
+			})
+		bindLeave(room)
+		assertTrue(view.performLongClick())
+		val leaveMenu = holder.copyMenu!!.menu
+		assertEquals("Leave room", leaveMenu.getItem(1).title.toString())
+		assertTrue(leaveMenu.performIdentifierAction(leaveMenu.getItem(1).itemId, 0))
+		assertEquals(listOf("!first:example.org"), leftRooms)
+		bindLeave(FakeConnectorInboxThreadItem(ConnectorSources.MATRIX, "!i:e", isInvited = true))
+		assertFalse(view.performLongClick())
+
 		val toggled = mutableListOf<Boolean?>()
 		var canMute = true
 		fun bindMute(item: ConnectorInboxThreadItem) =

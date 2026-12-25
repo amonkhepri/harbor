@@ -74,6 +74,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -475,6 +476,71 @@ class ContactListViewModelTest {
 		}
 		assertEquals(List(3) { R.string.connector_mark_read_failed }, fails)
 		assertEquals(true, vm.canMarkRead(item))
+	}
+
+	@Test
+	fun `leave room waits for confirm refreshes rows and fences session change`() {
+		val fixture = MatrixInboxFixture()
+		val session = fixture.session().apply { start() }
+		fun signIn() {
+			session.submitHomeserver("matrix.invalid")
+			session.submitCredentials("fixture-user", "fixture-password")
+		}
+		signIn()
+		val connector = fixture.connector(session)
+		FakeMatrixSdkState.roomsToReturn = listOf(
+			FakeRoomSpec("!room:example", "Room"),
+			FakeRoomSpec("!invite:example", membership = org.matrix.rustcomponents.sdk.Membership.INVITED),
+		)
+		val io = QueuedIoExecutor()
+		val vm = createViewModel(
+			connector,
+			matrixAuthSession = session,
+			ioExecutor = io,
+			androidExecutor = immediateUi(),
+		)
+		val fails = mutableListOf<Int>().also { vm.connectorMuteFeedback.observeEventForever(it::add) }
+		fun drain() {
+			while (io.size > 0) io.runNext()
+		}
+		fun joined() = vm.connectorThreadItems.value!!.firstOrNull { !it.isInvited }
+		vm.loadConnectorThreads()
+		drain()
+		val item = joined()!!
+		val invite = vm.connectorThreadItems.value!!.first { it.isInvited }
+		assertEquals(false, vm.canLeaveRoom(invite))
+		assertNull(vm.prepareLeaveRoom(invite))
+		assertEquals(true, vm.canLeaveRoom(item))
+
+		// Cancelling the dialog never runs the request.
+		assertEquals("Room", vm.prepareLeaveRoom(item)!!.roomName)
+		assertEquals(0, io.size)
+
+		FakeMatrixSdkState.leaveFails = true
+		val request = vm.prepareLeaveRoom(item)!!
+		request.confirm.run()
+		request.confirm.run()
+		assertEquals(false, vm.canLeaveRoom(item))
+		assertEquals(1, io.size)
+		drain()
+		assertEquals(listOf(R.string.connector_leave_room_failed), fails)
+		assertEquals(true, vm.canLeaveRoom(item))
+
+		val stale = vm.prepareLeaveRoom(item)!!
+		session.logout()
+		clearOpenedStoresGuard()
+		signIn()
+		stale.confirm.run()
+		assertEquals(0, io.size)
+		assertEquals(1, FakeMatrixSdkState.leaveCalls)
+
+		FakeMatrixSdkState.leaveFails = false
+		vm.prepareLeaveRoom(item)!!.confirm.run()
+		drain()
+		assertEquals(2, FakeMatrixSdkState.leaveCalls)
+		assertNull(joined())
+		assertEquals(1, fails.size)
+		session.close()
 	}
 
 	@Test

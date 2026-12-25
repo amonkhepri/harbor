@@ -6,6 +6,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.PopupMenu
 import androidx.fragment.app.FragmentActivity
+import androidx.appcompat.app.AlertDialog
 import org.briarproject.briar.R
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
@@ -511,6 +512,35 @@ class ContactListFragmentTest {
 			val expected = if (success) null else host.getString(R.string.connector_mark_unread_failed)
 			assertEquals(expected, textView?.text?.toString())
 		}
+	}
+
+	@Test
+	fun testLeaveRoomNamesRoomAndOnlyLeavesOnConfirm() {
+		val controller = Robolectric.buildActivity(TestActivity::class.java)
+		val host = controller.get().apply { setTheme(R.style.BriarTheme) }
+		controller.setup()
+		val fragment = TestContactListFragment()
+		host.supportFragmentManager.beginTransaction()
+			.add(android.R.id.content, fragment, "tag").commitNow()
+		val vm = mock(ContactListViewModel::class.java)
+		ContactListFragment::class.java.getDeclaredField("viewModel")
+			.apply { isAccessible = true }.set(fragment, vm)
+		val item = FakeConnectorInboxThreadItem(ConnectorSources.MATRIX, "!room:example.org")
+		var leaves = 0
+		org.mockito.Mockito.`when`(vm.prepareLeaveRoom(item))
+			.thenReturn(ContactListViewModel.LeaveRoomRequest("Room") { leaves++ })
+		for (button in listOf(AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_POSITIVE)) {
+			fragment.onLeaveConnectorThread(item)
+			val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog() as AlertDialog
+			assertEquals(
+				host.getString(R.string.connector_leave_room_confirm_named, "Room"),
+				dialog.findViewById<android.widget.TextView>(android.R.id.message)!!.text.toString(),
+			)
+			assertEquals(0, leaves)
+			dialog.getButton(button).performClick()
+			org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+		}
+		assertEquals(1, leaves)
 	}
 
 	@Test

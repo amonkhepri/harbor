@@ -81,6 +81,29 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		canToggleMute: (ConnectorInboxThreadItem) -> Boolean,
 		onMarkRead: ((ConnectorInboxThreadItem) -> Unit)?,
 		canMarkRead: (ConnectorInboxThreadItem) -> Boolean,
+	) = bind(
+		item,
+		listener,
+		onMarkUnread,
+		canMarkUnread,
+		onToggleMute,
+		canToggleMute,
+		onMarkRead,
+		canMarkRead,
+		null,
+	) { false }
+
+	fun bind(
+		item: ConnectorInboxThreadItem,
+		listener: OnContactClickListener<ConnectorInboxThreadItem>,
+		onMarkUnread: ((ConnectorInboxThreadItem) -> Unit)?,
+		canMarkUnread: (ConnectorInboxThreadItem) -> Boolean,
+		onToggleMute: ((ConnectorInboxThreadItem) -> Unit)?,
+		canToggleMute: (ConnectorInboxThreadItem) -> Boolean,
+		onMarkRead: ((ConnectorInboxThreadItem) -> Unit)?,
+		canMarkRead: (ConnectorInboxThreadItem) -> Boolean,
+		onLeave: ((ConnectorInboxThreadItem) -> Unit)?,
+		canLeave: (ConnectorInboxThreadItem) -> Boolean = { onLeave != null },
 	) {
 		title.text = titleText(title.resources, item)
 		date.visibility = dateVisibility(item)
@@ -194,6 +217,8 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			canToggleMute,
 			onMarkRead,
 			canMarkRead,
+			onLeave,
+			canLeave,
 		)
 	}
 
@@ -205,6 +230,8 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		canToggleMute: (ConnectorInboxThreadItem) -> Boolean,
 		onMarkRead: ((ConnectorInboxThreadItem) -> Unit)?,
 		canMarkRead: (ConnectorInboxThreadItem) -> Boolean,
+		onLeave: ((ConnectorInboxThreadItem) -> Unit)?,
+		canLeave: (ConnectorInboxThreadItem) -> Boolean,
 	) {
 		val roomId = item.connectorThreadId.takeIf {
 			!item.isInvited && item.connectorSource.id == ConnectorSources.MATRIX_ID
@@ -225,6 +252,8 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 					canToggleMute,
 					onMarkRead,
 					canMarkRead,
+					onLeave,
+					canLeave,
 				)
 				true
 			}
@@ -239,6 +268,8 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		canToggleMute: (ConnectorInboxThreadItem) -> Boolean,
 		onMarkRead: ((ConnectorInboxThreadItem) -> Unit)?,
 		canMarkRead: (ConnectorInboxThreadItem) -> Boolean,
+		onLeave: ((ConnectorInboxThreadItem) -> Unit)?,
+		canLeave: (ConnectorInboxThreadItem) -> Boolean,
 	) {
 		val roomId = item.connectorThreadId
 		val popup = PopupMenu(itemView.context, itemView)
@@ -266,6 +297,13 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			val muteId = if (muted) R.string.matrix_inbox_unmute else R.string.matrix_inbox_mute
 			popup.menu.add(0, muteId, 0, muteId).setOnMenuItemClickListener {
 				onToggleMute(item)
+				true
+			}
+		}
+		if (onLeave != null && canLeave(item)) {
+			val leaveId = R.string.connector_leave_room
+			popup.menu.add(0, leaveId, 0, leaveId).setOnMenuItemClickListener {
+				onLeave(item)
 				true
 			}
 		}
