@@ -9,28 +9,31 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import org.briarproject.briar.api.connector.ConnectorImageSender
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 
 /**
  * Retains [ContentInfoCompat] (keeping the underlying [InputContentInfo] read-URI grant alive on
  * both API 25-30 and API 31+) until released. Holds no Activity or View reference.
  */
-internal class ConnectorImageGrant(payload: ContentInfoCompat) {
-	@Volatile
-	private var retained: ContentInfoCompat? = payload
-
+internal class ConnectorImageGrant(
+	@Volatile private var retained: ContentInfoCompat? = null,
+	@Volatile internal var captureDir: File? = null,
+) {
 	internal val isActive: Boolean
-		get() = retained != null
+		get() = retained != null || captureDir != null
 
 	fun release() {
-		val current = synchronized(this) {
-			val existing = retained
-			retained = null
-			existing
-		} ?: return
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+		val (current, dir) = synchronized(this) {
+			(retained to captureDir).also {
+				retained = null
+				captureDir = null
+			}
+		}
+		if (current != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
 			Api25.releasePermission(current.extras)
 		}
+		dir?.let(ConnectorConversationActivity::deleteRetainedDownloadDir)
 	}
 
 	@RequiresApi(Build.VERSION_CODES.N_MR1)
@@ -82,6 +85,7 @@ internal class ConnectorImageUploadState : ViewModel() {
 	private var unconfirmedSelection: String? = null
 	private var unconfirmedGrant: ConnectorImageGrant? = null
 	private var uploadGrant: ConnectorImageGrant? = null
+	private var captureInProgress: File? = null
 	private var uploadInFlight = false
 	private var cleared = false
 
@@ -105,6 +109,36 @@ internal class ConnectorImageUploadState : ViewModel() {
 		}
 		previous?.release()
 	}
+
+	fun swapCapture(dir: File?): File? {
+		val prev = synchronized(this) {
+			if (cleared && dir != null) return dir
+			captureInProgress.also { captureInProgress = dir }
+		}
+		if (dir != null && prev != null && prev != dir) {
+			ConnectorConversationActivity.deleteRetainedDownloadDir(prev)
+		}
+		return prev
+	}
+
+	fun isCapturedUpload(uri: String) =
+		synchronized(this) { uploadGrant?.captureDir != null && pendingImage == uri }
+
+	fun discardUploadCapture() {
+		synchronized(this) {
+			uploadGrant?.takeIf { !uploadInFlight && it.captureDir != null }?.also { uploadGrant = null }
+		}?.release()
+	}
+
+	fun restoreCapture(dir: File?) = synchronized(this) {
+		if (!cleared && captureInProgress == null && dir != null) captureInProgress = dir
+	}
+
+	fun activeCaptureDirs() = synchronized(this) {
+		listOfNotNull(captureInProgress, unconfirmedGrant?.captureDir, uploadGrant?.captureDir)
+	}
+
+	fun pendingCaptureName() = synchronized(this) { captureInProgress?.name }
 
 	fun begin(selection: String, isRetry: Boolean = false): Boolean {
 		var releaseUnconfirmed: ConnectorImageGrant? = null
@@ -163,11 +197,14 @@ internal class ConnectorImageUploadState : ViewModel() {
 	public override fun onCleared() {
 		var releaseUnconfirmed: ConnectorImageGrant? = null
 		var releaseUpload: ConnectorImageGrant? = null
+		var deleteCapture: File? = null
 		synchronized(this) {
 			cleared = true
 			releaseUnconfirmed = unconfirmedGrant
 			unconfirmedSelection = null
 			unconfirmedGrant = null
+			deleteCapture = captureInProgress
+			captureInProgress = null
 			if (!uploadInFlight) {
 				releaseUpload = uploadGrant
 				uploadGrant = null
@@ -175,6 +212,7 @@ internal class ConnectorImageUploadState : ViewModel() {
 		}
 		releaseUnconfirmed?.release()
 		releaseUpload?.release()
+		deleteCapture?.let(ConnectorConversationActivity::deleteRetainedDownloadDir)
 		super.onCleared()
 	}
 

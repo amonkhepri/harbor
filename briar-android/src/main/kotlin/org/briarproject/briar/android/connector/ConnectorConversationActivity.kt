@@ -1,5 +1,6 @@
 package org.briarproject.briar.android.connector
 
+import android.Manifest
 import android.app.DatePickerDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
@@ -10,6 +11,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.net.Uri
@@ -17,6 +19,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
 import android.os.PersistableBundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.Selection
@@ -56,6 +59,7 @@ import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.ActionBar
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.text.BidiFormatter
 import androidx.exifinterface.media.ExifInterface
@@ -516,6 +520,12 @@ class ConnectorConversationActivity : BriarActivity() {
 			runCatching { dir.deleteRecursively() }
 		}
 
+		internal fun retainCaptureDir(dir: File) = activeProcessDownloadDirs.add(dir)
+
+		internal const val STATE_PENDING_CAPTURE = "pendingCapture"
+		private const val CAPTURE_DIR_PREFIX = "capture-"
+		private const val CAPTURE_FILE_NAME = "photo.jpg"
+
 		private const val MESSAGE_LIMIT = 50
 		internal const val ROOM_MEMBERS_PAGE_SIZE = 50
 		private const val REFRESH_INTERVAL_MS = 15_000L
@@ -857,6 +867,13 @@ class ConnectorConversationActivity : BriarActivity() {
 	private val imageContentLauncher = registerForActivityResult(GetImageAdvanced(), ::onImagePicked)
 	private val imageDocumentLauncher =
 		registerForActivityResult(OpenImageDocumentAdvanced(), ::onImagePicked)
+	private val cameraPermissionLauncher =
+		registerForActivityResult(ActivityResultContracts.RequestPermission(), ::onCameraPermissionResult)
+	private val takePhotoLauncher = registerForActivityResult(
+		ActivityResultContracts.StartActivityForResult(),
+		::onTakePhotoResult,
+	)
+	internal var activeImageSourceDialog: AlertDialog? = null
 	private var messageState = ConnectorConversationMessageListState()
 	private var retryRequested = false
 	private val retryCoalescer = ConnectorRoomUpdateCoalescer {
@@ -910,6 +927,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
 		onBackPressedDispatcher.addCallback(this, findBackCallback)
+		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
+		imageUpload.restore(state?.getString(STATE_PENDING_IMAGE))
+		restorePhotoCapture(state)
 		sweepOrphanedDownloads(cacheDir)
 		setContentView(R.layout.activity_connector_conversation)
 
@@ -918,8 +938,6 @@ class ConnectorConversationActivity : BriarActivity() {
 		unreadCaptured = state?.getBoolean(STATE_UNREAD_CAPTURED) == true
 		unreadAnchorId = state?.getString(STATE_UNREAD_ANCHOR)
 		lastMentionId = state?.getString(STATE_LAST_MENTION_ID)
-		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
-		imageUpload.restore(state?.getString(STATE_PENDING_IMAGE))
 		connector = connectorRegistry.connectors.firstOrNull { it.source.id == sourceId }
 		applyExactTimesChoice()
 		configureDecryptionRetry()
@@ -1237,6 +1255,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (switching) saveDraft()
 		intent = newIntent
 		if (switching) {
+			activeImageSourceDialog?.dismiss()
+			activeImageSourceDialog = null
+			if (::imageUpload.isInitialized) imageUpload.swapCapture(null)?.let(::deleteRetainedDownloadDir)
 			fileUpload.discard()
 			discardUnconfirmedAttachment()
 			setReplyTarget(null)
@@ -1467,6 +1488,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			layoutManagerStateToSave(layoutManagerState, layoutManager.onSaveInstanceState())
 		outState.putParcelable(STATE_LAYOUT_MANAGER, stateToSave)
 		outState.putString(STATE_PENDING_IMAGE, imageUpload.pendingImage)
+		outState.putString(STATE_PENDING_CAPTURE, imageUpload.pendingCaptureName())
 		outState.putStringArrayList(STATE_UNSEEN_MESSAGES, ArrayList(unseenMessageIds))
 		val findVisible = findBar.visibility == View.VISIBLE
 		outState.putBoolean(STATE_FIND_VISIBLE, findVisible)
@@ -2579,6 +2601,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeDownloadedFilesDialog = null
 		activeDiscardDraftDialog?.dismiss()
 		activeDiscardDraftDialog = null
+		activeImageSourceDialog?.dismiss()
+		activeImageSourceDialog = null
 		forwardFailedSnackbar?.dismiss()
 		forwardFailedSnackbar = null
 		editFailedSnackbar?.dismiss()
@@ -3929,7 +3953,119 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun onAttachImageClicked() {
 		if (!canSendImage() || sendInFlight) return
-		launchActivityToOpenFile(this, imageDocumentLauncher, imageContentLauncher, "image/*")
+		val pick = {
+			if (canSendImage() && !sendInFlight) {
+				launchActivityToOpenFile(this, imageDocumentLauncher, imageContentLauncher, "image/*")
+			}
+		}
+		if (connector?.source?.id != ConnectorSources.MATRIX_ID) return pick()
+		activeImageSourceDialog?.dismiss()
+		val items = arrayOf(
+			getString(R.string.connector_attach_choose_image),
+			getString(R.string.connector_attach_take_photo),
+		)
+		activeImageSourceDialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setItems(items) { _, which -> if (which == 0) pick() else onTakePhotoClicked() }
+			.setOnDismissListener { if (activeImageSourceDialog === it) activeImageSourceDialog = null }
+			.show()
+	}
+
+	private fun onTakePhotoClicked() {
+		if (!canSendImage() || sendInFlight) return
+		if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+			PackageManager.PERMISSION_GRANTED
+		) {
+			launchTakePhoto()
+		} else {
+			runCatching { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
+				.onFailure { showTakePhotoError(R.string.connector_take_photo_failed) }
+		}
+	}
+
+	internal fun onCameraPermissionResult(granted: Boolean) {
+		if (isFinishing || isDestroyed) return
+		if (!granted) return showTakePhotoError(R.string.connector_take_photo_permission_denied)
+		if (canSendImage() && !sendInFlight) launchTakePhoto()
+	}
+
+	private fun launchTakePhoto() {
+		val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+		if (intent.resolveActivity(packageManager) == null &&
+			packageManager.queryIntentActivities(intent, 0).isEmpty()
+		) {
+			return showTakePhotoError(R.string.connector_take_photo_no_camera)
+		}
+		val dir = File(File(cacheDir, ATTACHMENTS_DIR_NAME), "$CAPTURE_DIR_PREFIX${UUID.randomUUID()}")
+		val uri = if (dir.mkdirs()) captureUriFor(dir) else null
+		if (uri == null) {
+			runCatching { dir.deleteRecursively() }
+			return showTakePhotoError(R.string.connector_take_photo_failed)
+		}
+		intent.apply {
+			putExtra(MediaStore.EXTRA_OUTPUT, uri)
+			clipData = ClipData.newRawUri(null, uri)
+			addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+		}
+		retainCaptureDir(dir)
+		if (imageUpload.swapCapture(dir) === dir) return deleteRetainedDownloadDir(dir)
+		runCatching { takePhotoLauncher.launch(intent) }.onFailure { e ->
+			imageUpload.swapCapture(null)?.let(::deleteRetainedDownloadDir)
+			showTakePhotoError(
+				if (e is ActivityNotFoundException) {
+					R.string.connector_take_photo_no_camera
+				} else {
+					R.string.connector_take_photo_failed
+				},
+			)
+		}
+	}
+
+	internal fun onTakePhotoResult(result: ActivityResult) {
+		val dir = imageUpload.swapCapture(null) ?: return
+		val file = File(dir, CAPTURE_FILE_NAME)
+		val uri = if (result.resultCode == RESULT_OK) captureUriFor(dir) else null
+		when {
+			result.resultCode == RESULT_CANCELED -> deleteRetainedDownloadDir(dir)
+			uri == null || !file.isFile || file.length() <= 0L -> {
+				deleteRetainedDownloadDir(dir)
+				showTakePhotoError(R.string.connector_take_photo_failed)
+			}
+			isFinishing ||
+				isDestroyed ||
+				!canSendImage() ||
+				sendInFlight ||
+				supportFragmentManager.isStateSaved -> deleteRetainedDownloadDir(dir)
+			else -> {
+				val grant = ConnectorImageGrant(captureDir = dir)
+				imageUpload.holdUnconfirmed(uri.toString(), grant)
+				if (grant.isActive) confirmAttachment(uri, isImage = true)
+			}
+		}
+	}
+
+	private fun captureUriFor(dir: File): Uri? = runCatching {
+		val auth = "${applicationContext.packageName}.connector.fileprovider"
+		FileProvider.getUriForFile(this, auth, File(dir, CAPTURE_FILE_NAME))
+	}.getOrNull()
+
+	private fun restorePhotoCapture(state: Bundle?) {
+		val name = state?.getString(STATE_PENDING_CAPTURE)
+		if (name != null &&
+			name.startsWith(CAPTURE_DIR_PREFIX) &&
+			'/' !in name &&
+			File.separatorChar !in name &&
+			".." !in name
+		) {
+			imageUpload.restoreCapture(
+				File(File(cacheDir, ATTACHMENTS_DIR_NAME), name).takeIf(File::isDirectory),
+			)
+		}
+		imageUpload.activeCaptureDirs().forEach(::retainCaptureDir)
+	}
+
+	private fun showTakePhotoError(messageRes: Int) {
+		if (isFinishing || isDestroyed || !::list.isInitialized) return
+		BriarSnackbarBuilder().make(list, messageRes, Snackbar.LENGTH_LONG).show()
 	}
 
 	private fun canSendImage(): Boolean = shouldShowAttachButton(
@@ -4033,7 +4169,12 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun sendPickedImage(sender: ConnectorImageSender, threadId: String, uri: Uri): Boolean {
-		val mimeType = contentResolver.getType(uri) ?: return false
+		val rawMime = contentResolver.getType(uri)
+		val mimeType = when {
+			rawMime?.startsWith("image/") == true -> rawMime
+			::imageUpload.isInitialized && imageUpload.isCapturedUpload(uri.toString()) -> "image/jpeg"
+			else -> rawMime ?: return false
+		}
 		val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
 		val fileName = "image." + (extension ?: DEFAULT_IMAGE_FILE_EXTENSION)
 		return sendConnectorImage(sender, threadId, mimeType, fileName) {
@@ -4151,6 +4292,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			loadMessages(showLoading = false)
 		} else {
 			val expired = connector?.isSessionExpired() == true
+			if (expired && !clearComposeText && ::imageUpload.isInitialized) {
+				imageUpload.discardUploadCapture()
+			}
 			if (expired) loadMessages(showLoading = false)
 			val snackbar = BriarSnackbarBuilder()
 			if (expired) {
