@@ -1,10 +1,52 @@
 package org.briarproject.briar.android.connector
 
+import android.os.Build
+import android.os.Bundle
+import android.view.inputmethod.InputContentInfo
+import androidx.annotation.RequiresApi
+import androidx.core.view.ContentInfoCompat
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import org.briarproject.briar.api.connector.ConnectorImageSender
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+
+/**
+ * Retains [ContentInfoCompat] (keeping the underlying [InputContentInfo] read-URI grant alive on
+ * both API 25-30 and API 31+) until released. Holds no Activity or View reference.
+ */
+internal class ConnectorImageGrant(payload: ContentInfoCompat) {
+	@Volatile
+	private var retained: ContentInfoCompat? = payload
+
+	internal val isActive: Boolean
+		get() = retained != null
+
+	fun release() {
+		val current = synchronized(this) {
+			val existing = retained
+			retained = null
+			existing
+		} ?: return
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+			Api25.releasePermission(current.extras)
+		}
+	}
+
+	@RequiresApi(Build.VERSION_CODES.N_MR1)
+	private object Api25 {
+		@Suppress("DEPRECATION")
+		fun releasePermission(extras: Bundle?) {
+			extras?.getParcelable<InputContentInfo>(EXTRA_INPUT_CONTENT_INFO)?.let { info ->
+				runCatching { info.releasePermission() }
+			}
+		}
+	}
+
+	private companion object {
+		private const val EXTRA_INPUT_CONTENT_INFO = "androidx.core.view.extra.INPUT_CONTENT_INFO"
+	}
+}
 
 /** Reads at most the supported image size, even when a provider reports no size or lies about it. */
 internal fun sendConnectorImage(
@@ -30,23 +72,110 @@ internal fun sendConnectorImage(
 	return sender.sendImage(threadId, bytes, fileName, mimeType)
 }
 
-/** Retains a failed selection and an in-flight upload across conversation recreation. */
+/** Retains a failed selection, an in-flight upload, and any active URI grant across recreation. */
 internal class ConnectorImageUploadState : ViewModel() {
 	enum class Status { IDLE, SENDING, SENT, FAILED }
 	val status = MutableLiveData(Status.IDLE)
 	var pendingImage: String? = null
 		private set
 
-	fun begin(selection: String): Boolean {
-		if (status.value == Status.SENDING) return false
-		pendingImage = selection
-		status.value = Status.SENDING
-		return true
+	private var unconfirmedSelection: String? = null
+	private var unconfirmedGrant: ConnectorImageGrant? = null
+	private var uploadGrant: ConnectorImageGrant? = null
+	private var uploadInFlight = false
+	private var cleared = false
+
+	fun holdUnconfirmed(selection: String, grant: ConnectorImageGrant) {
+		val previous = synchronized(this) {
+			if (cleared) return@synchronized grant
+			val old = unconfirmedGrant
+			unconfirmedSelection = selection
+			unconfirmedGrant = grant
+			old
+		}
+		previous?.release()
+	}
+
+	fun discardUnconfirmed() {
+		val previous = synchronized(this) {
+			val old = unconfirmedGrant
+			unconfirmedSelection = null
+			unconfirmedGrant = null
+			old
+		}
+		previous?.release()
+	}
+
+	fun begin(selection: String, isRetry: Boolean = false): Boolean {
+		var releaseUnconfirmed: ConnectorImageGrant? = null
+		var releaseUpload: ConnectorImageGrant? = null
+		val started = synchronized(this) {
+			if (status.value == Status.SENDING || uploadInFlight) return@synchronized false
+			if (!isRetry) {
+				val promoted = if (unconfirmedSelection == selection) unconfirmedGrant else null
+				if (unconfirmedGrant !== promoted) releaseUnconfirmed = unconfirmedGrant
+				unconfirmedSelection = null
+				unconfirmedGrant = null
+				if (uploadGrant !== promoted) releaseUpload = uploadGrant
+				uploadGrant = promoted
+			}
+			pendingImage = selection
+			uploadInFlight = true
+			status.value = Status.SENDING
+			true
+		}
+		releaseUnconfirmed?.release()
+		releaseUpload?.release()
+		return started
+	}
+
+	/** Called on the IO thread once reading/uploading the URI has finished. */
+	fun finishIo(sent: Boolean) {
+		val toRelease = synchronized(this) {
+			uploadInFlight = false
+			if (sent || cleared) {
+				val current = uploadGrant
+				uploadGrant = null
+				current
+			} else {
+				null
+			}
+		}
+		toRelease?.release()
 	}
 
 	fun complete(sent: Boolean) {
-		if (sent) pendingImage = null
-		status.value = if (sent) Status.SENT else Status.FAILED
+		val toRelease = synchronized(this) {
+			uploadInFlight = false
+			if (sent) pendingImage = null
+			status.value = if (sent) Status.SENT else Status.FAILED
+			if (sent || cleared) {
+				val current = uploadGrant
+				uploadGrant = null
+				current
+			} else {
+				null
+			}
+		}
+		toRelease?.release()
+	}
+
+	public override fun onCleared() {
+		var releaseUnconfirmed: ConnectorImageGrant? = null
+		var releaseUpload: ConnectorImageGrant? = null
+		synchronized(this) {
+			cleared = true
+			releaseUnconfirmed = unconfirmedGrant
+			unconfirmedSelection = null
+			unconfirmedGrant = null
+			if (!uploadInFlight) {
+				releaseUpload = uploadGrant
+				uploadGrant = null
+			}
+		}
+		releaseUnconfirmed?.release()
+		releaseUpload?.release()
+		super.onCleared()
 	}
 
 	/**
@@ -62,5 +191,13 @@ internal class ConnectorImageUploadState : ViewModel() {
 		if (status.value != Status.IDLE || selection == null) return
 		pendingImage = selection
 		status.value = Status.FAILED
+	}
+
+	internal fun hasActiveUnconfirmedGrant(): Boolean = synchronized(this) {
+		unconfirmedGrant?.isActive == true
+	}
+
+	internal fun hasActiveUploadGrant(): Boolean = synchronized(this) {
+		uploadGrant?.isActive == true
 	}
 }

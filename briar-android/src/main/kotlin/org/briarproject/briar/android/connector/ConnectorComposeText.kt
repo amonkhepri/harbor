@@ -3,16 +3,12 @@ package org.briarproject.briar.android.connector
 import android.content.ClipDescription
 import android.content.Context
 import android.net.Uri
-import android.os.Build
-import android.os.Bundle
 import android.util.AttributeSet
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
-import android.view.inputmethod.InputContentInfo
-import androidx.annotation.RequiresApi
 import androidx.appcompat.widget.AppCompatEditText
 import androidx.core.view.ContentInfoCompat
 import androidx.core.view.ViewCompat
@@ -23,8 +19,11 @@ class ConnectorComposeText @JvmOverloads constructor(
 	attrs: AttributeSet? = null,
 	defStyleAttr: Int = androidx.appcompat.R.attr.editTextStyle,
 ) : AppCompatEditText(context, attrs, defStyleAttr) {
+	internal enum class ImageInsertResult { ACCEPTED, REJECTED_IMAGE, NOT_IMAGE }
+
 	var onUserEdit: ((Boolean) -> Unit)? = null
-	internal var onImageInserted: ((Uri, ClipDescription, (() -> Unit)?) -> Boolean)? = null
+	internal var onImageInserted:
+		((Uri, ClipDescription, ConnectorImageGrant) -> ImageInsertResult)? = null
 		set(value) {
 			val changed = (field != null) != (value != null)
 			field = value
@@ -61,21 +60,28 @@ class ConnectorComposeText @JvmOverloads constructor(
 		@Suppress("UNUSED_PARAMETER") view: View,
 		payload: ContentInfoCompat,
 	): ContentInfoCompat? {
+		if (payload.flags and ContentInfoCompat.FLAG_CONVERT_TO_PLAIN_TEXT != 0) {
+			return payload
+		}
 		val split = payload.partition { it.uri != null }
 		val uriContent = split.first ?: return payload
-		val release = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
-			Api25.permissionReleaser(payload.extras)
-		} else {
-			null
-		}
+		val grant = ConnectorImageGrant(payload)
 		val uri = if (uriContent.clip.itemCount == 1) uriContent.clip.getItemAt(0).uri else null
-		val accepted =
-			payload.flags and ContentInfoCompat.FLAG_CONVERT_TO_PLAIN_TEXT == 0 &&
-				uri != null &&
-				onImageInserted?.invoke(uri, uriContent.clip.description, release) == true
-		if (accepted) return split.second
-		release?.invoke()
-		return if (payload.source == ContentInfoCompat.SOURCE_INPUT_METHOD) payload else split.second
+		val result = if (uri != null) {
+			onImageInserted?.invoke(uri, uriContent.clip.description, grant)
+				?: ImageInsertResult.NOT_IMAGE
+		} else {
+			ImageInsertResult.NOT_IMAGE
+		}
+		if (result == ImageInsertResult.ACCEPTED) return split.second
+		grant.release()
+		return if (result == ImageInsertResult.REJECTED_IMAGE &&
+			payload.source != ContentInfoCompat.SOURCE_INPUT_METHOD
+		) {
+			split.second
+		} else {
+			payload
+		}
 	}
 
 	override fun dispatchKeyEvent(event: KeyEvent) = input { super.dispatchKeyEvent(event) }
@@ -96,15 +102,5 @@ class ConnectorComposeText @JvmOverloads constructor(
 
 	private companion object {
 		private val IMAGE_MIME_TYPES = arrayOf("image/*")
-		private const val EXTRA_INPUT_CONTENT_INFO = "androidx.core.view.extra.INPUT_CONTENT_INFO"
-	}
-
-	@RequiresApi(Build.VERSION_CODES.N_MR1)
-	private object Api25 {
-		@Suppress("DEPRECATION")
-		fun permissionReleaser(extras: Bundle?): (() -> Unit)? =
-			extras?.getParcelable<InputContentInfo>(EXTRA_INPUT_CONTENT_INFO)?.let { info ->
-				{ runCatching { info.releasePermission() } }
-			}
 	}
 }

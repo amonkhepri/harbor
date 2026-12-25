@@ -806,8 +806,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var sendInFlight = false
 	private val draftRestoreListener: (String?) -> Unit = { showRestoredDraft(it) }
 	private lateinit var imageUpload: ConnectorImageUploadState
-	private var insertedImageGrant: (() -> Unit)? = null
-	private val composeImageInserter: (Uri, ClipDescription, (() -> Unit)?) -> Boolean =
+	private val composeImageInserter:
+		(Uri, ClipDescription, ConnectorImageGrant) -> ConnectorComposeText.ImageInsertResult =
 		::onComposeImageInserted
 	private lateinit var findBar: View
 	private val findBackCallback = object : OnBackPressedCallback(false) {
@@ -1147,7 +1147,6 @@ class ConnectorConversationActivity : BriarActivity() {
 					setComposeEnabled(false)
 				}
 				ConnectorImageUploadState.Status.SENT -> {
-					replaceInsertedImageGrant(null)
 					completeImageEcho(true)
 					onSendCompleted(true, false)
 					imageUpload.acknowledge()
@@ -2570,7 +2569,6 @@ class ConnectorConversationActivity : BriarActivity() {
 		loadFailedSnackbar = null
 		lastLoadFailed = false
 		typing?.stop()
-		if (!isChangingConfigurations) replaceInsertedImageGrant(null)
 		leaveOwner.invalidate()
 		unreadOwner.invalidate()
 		resetRoomMuteState()
@@ -3809,13 +3807,16 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun onAttachmentConfirmed(confirmedThreadId: String, uri: Uri, isImage: Boolean) {
-		if (confirmedThreadId != threadId) return
+		if (confirmedThreadId != threadId) {
+			if (isImage) imageUpload.discardUnconfirmed()
+			return
+		}
 		if (isImage) onImageChosen(uri) else onFileChosen(uri)
 	}
 
 	internal fun onAttachmentCancelled(isImage: Boolean) {
 		if (isImage) {
-			replaceInsertedImageGrant(null)
+			imageUpload.discardUnconfirmed()
 		} else if (fileUpload.status.value == ConnectorFileUploadState.Status.PICKING) {
 			fileUpload.choose(false)
 		}
@@ -3826,7 +3827,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val tag = ConnectorAttachmentConfirmDialogFragment.TAG
 		(supportFragmentManager.findFragmentByTag(tag) as? DialogFragment)
 			?.dismissAllowingStateLoss()
-		replaceInsertedImageGrant(null)
+		imageUpload.discardUnconfirmed()
 		onAttachmentCancelled(isImage = false)
 	}
 
@@ -3869,36 +3870,32 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun onImagePicked(uri: Uri?) {
 		if (uri == null || sendInFlight) return
-		replaceInsertedImageGrant(null)
+		imageUpload.discardUnconfirmed()
 		confirmAttachment(uri, isImage = true)
-	}
-
-	private fun replaceInsertedImageGrant(release: (() -> Unit)?) {
-		insertedImageGrant?.invoke()
-		insertedImageGrant = release
 	}
 
 	private fun onComposeImageInserted(
 		uri: Uri,
 		description: ClipDescription,
-		releasePermission: (() -> Unit)?,
-	): Boolean {
+		grant: ConnectorImageGrant,
+	): ConnectorComposeText.ImageInsertResult {
+		if (isFinishing || isDestroyed) return ConnectorComposeText.ImageInsertResult.NOT_IMAGE
+		if (!isAttachableComposeImage(uri, description)) {
+			return ConnectorComposeText.ImageInsertResult.NOT_IMAGE
+		}
 		val confirmTag = ConnectorAttachmentConfirmDialogFragment.TAG
-		if (isFinishing ||
-			isDestroyed ||
-			sendInFlight ||
+		if (sendInFlight ||
 			composeBar.visibility != View.VISIBLE ||
 			!composeText.isEnabled ||
 			!canSendImage() ||
 			supportFragmentManager.isStateSaved ||
 			supportFragmentManager.findFragmentByTag(confirmTag) != null
 		) {
-			return false
+			return ConnectorComposeText.ImageInsertResult.REJECTED_IMAGE
 		}
-		if (!isAttachableComposeImage(uri, description)) return false
-		replaceInsertedImageGrant(releasePermission)
+		imageUpload.holdUnconfirmed(uri.toString(), grant)
 		confirmAttachment(uri, isImage = true)
-		return true
+		return ConnectorComposeText.ImageInsertResult.ACCEPTED
 	}
 
 	private fun isAttachableComposeImage(uri: Uri, description: ClipDescription): Boolean {
@@ -3921,13 +3918,23 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun onImageChosen(uri: Uri?) {
-		if (uri == null || sendInFlight) return
-		if (!imageUpload.begin(uri.toString())) return
-		if (!canSendImage()) {
+		startImageUpload(uri, isRetry = false)
+	}
+
+	private fun startImageUpload(uri: Uri?, isRetry: Boolean) {
+		if (uri == null || sendInFlight) {
+			if (!isRetry) imageUpload.discardUnconfirmed()
+			return
+		}
+		if (!imageUpload.begin(uri.toString(), isRetry = isRetry)) {
+			if (!isRetry) imageUpload.discardUnconfirmed()
+			return
+		}
+		val sender = imageSender
+		if (!canSendImage() || sender == null) {
 			imageUpload.complete(false)
 			return
 		}
-		val sender = imageSender ?: return
 		sendInFlight = true
 		setComposeEnabled(false)
 		submitMessageState(
@@ -3937,12 +3944,15 @@ class ConnectorConversationActivity : BriarActivity() {
 		val activeThreadId = threadId
 		try {
 			ioExecutor.execute {
-				val sent = try {
-					sendPickedImage(sender, activeThreadId, uri)
+				var sent = false
+				try {
+					sent = sendPickedImage(sender, activeThreadId, uri)
 				} catch (e: IOException) {
-					false
+					sent = false
 				} catch (e: RuntimeException) {
-					false
+					sent = false
+				} finally {
+					imageUpload.finishIo(sent)
 				}
 				runOnUiThread { imageUpload.complete(sent) }
 			}
@@ -4076,7 +4086,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				snackbar.setAction(R.string.connector_reconnect) { launchReconnect() }
 			} else if (!clearComposeText) {
 				snackbar.setAction(R.string.connector_image_retry) {
-					onImageChosen(imageUpload.pendingImage?.let(Uri::parse))
+					startImageUpload(imageUpload.pendingImage?.let(Uri::parse), isRetry = true)
 				}
 			}
 			snackbar.make(
