@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Parcelable
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -44,6 +45,7 @@ import org.briarproject.briar.android.activity.ActivityScope
 import org.briarproject.briar.android.activity.BriarActivity
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
+import org.briarproject.briar.android.connector.ConnectorFileMetadataFormatter
 import org.briarproject.briar.android.connector.ConnectorImageViewerActivity
 import org.briarproject.briar.android.connector.ConnectorThumbnailManager
 import org.briarproject.briar.android.connector.sendConnectorFile
@@ -560,6 +562,43 @@ class MatrixShareTargetActivity : BriarActivity() {
 		activeConfirmDialog = dialog
 		editor?.let { rejectBlank(it, dialog.getButton(AlertDialog.BUTTON_POSITIVE)) }
 		if (image != null && preview != null) loadPreview(image.uris[0], preview, dialog, dismissed)
+		val file = (content as? SharedContent.Stream)?.takeIf { it.isFile }
+		if (file != null) loadFileDetails(file.uris[0], thread, dialog, dismissed)
+	}
+
+	/** Names the file off the UI thread; without an answer the generic question stays. */
+	private fun loadFileDetails(
+		uri: Uri,
+		thread: ConnectorThread,
+		dialog: AlertDialog,
+		dismissed: AtomicBoolean,
+	) {
+		val resolver = applicationContext.contentResolver
+		runCatching {
+			ioExecutor.execute {
+				if (dismissed.get()) return@execute
+				val (name, size) = runCatching { queryFileDetails(resolver, uri) }.getOrNull()
+					?: return@execute
+				runOnUiThread {
+					if (!isFinishing && !isDestroyed && activeConfirmDialog === dialog) {
+						val room = confirmDestination(thread)
+						val formatted = ConnectorFileMetadataFormatter.formatFileSize(this, size)
+						dialog.setMessage(
+							if (formatted == null) {
+								getString(R.string.matrix_share_file_confirm_name, name, room)
+							} else {
+								getString(
+									R.string.connector_attach_confirm_file_details,
+									name,
+									formatted,
+									room,
+								)
+							},
+						)
+					}
+				}
+			}
+		}
 	}
 
 	/** Takes no room in the dialog until a thumbnail has been decoded. */
@@ -787,6 +826,22 @@ class MatrixShareTargetActivity : BriarActivity() {
 				return null
 			}
 			return domain.lowercase(Locale.ROOT)
+		}
+
+		/** The provider's sanitized display name and, if reported, size; null without a name. */
+		private fun queryFileDetails(resolver: ContentResolver, uri: Uri): Pair<String, Long?>? {
+			val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+			return resolver.query(uri, columns, null, null, null)?.use { cursor ->
+				if (!cursor.moveToFirst()) return@use null
+				val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+				if (nameColumn < 0) return@use null
+				val name = ConnectorFileMetadataFormatter
+					.sanitizeFileName(cursor.getString(nameColumn), "")
+				if (name.isEmpty()) return@use null
+				val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
+				val known = sizeColumn >= 0 && !cursor.isNull(sizeColumn)
+				name to if (known) cursor.getLong(sizeColumn) else null
+			}
 		}
 
 		/** An upright, downsampled thumbnail, or null for unusable or too large to send input. */

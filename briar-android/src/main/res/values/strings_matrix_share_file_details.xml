@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_share_file_confirm_name">Send the file %1$s to %2$s?</string>
+</resources>

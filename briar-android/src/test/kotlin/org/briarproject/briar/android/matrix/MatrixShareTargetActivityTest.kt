@@ -1,5 +1,11 @@
 package org.briarproject.briar.android.matrix
 
+import org.robolectric.shadows.ShadowContentResolver
+import android.text.format.Formatter
+import android.provider.OpenableColumns
+import android.database.MatrixCursor
+import android.content.ContentValues
+import android.content.ContentProvider
 import android.app.Application
 import android.content.ComponentName
 import android.content.DialogInterface
@@ -1906,6 +1912,106 @@ class MatrixShareTargetActivityTest {
 		assertEquals("application/pdf", sent.mimeType)
 		assertTrue(connector.sentImages.isEmpty())
 		assertTrue(activity.isFinishing)
+	}
+
+	/** Answers metadata queries for the shared file; [row] may throw like a broken provider. */
+	private fun namedFile(row: () -> Array<Any?>): Uri {
+		val provider = object : ContentProvider() {
+			override fun onCreate() = true
+			override fun query(
+				uri: Uri,
+				projection: Array<out String>?,
+				selection: String?,
+				selectionArgs: Array<out String>?,
+				sortOrder: String?,
+			) = MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE))
+				.apply { addRow(row()) }
+			override fun getType(uri: Uri): String? = null
+			override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+			override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
+			override fun update(
+				uri: Uri,
+				values: ContentValues?,
+				selection: String?,
+				args: Array<out String>?,
+			) = 0
+		}
+		ShadowContentResolver.registerProviderInternal("synthetic.files", provider)
+		return Uri.parse("content://synthetic.files/1")
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun fileConfirmationNamesTheSanitizedFileAndItsSizeWhenKnown() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		var row = arrayOf<Any?>("../private/re\u202Eport.pdf", 2048L)
+		var broken = false
+		val activity = launchFile(namedFile { if (broken) error("synthetic") else row })
+		val destination = "Room A (!a:example.org)"
+		fun question(): String {
+			shadowOf(rooms(activity)).performItemClick(0)
+			shadowOf(activity.mainLooper).idle()
+			return confirmMessage(activity)
+		}
+		assertEquals(
+			activity.getString(
+				R.string.connector_attach_confirm_file_details,
+				"report.pdf",
+				Formatter.formatFileSize(activity, 2048L),
+				destination,
+			),
+			question(),
+		)
+		row = arrayOf("notes.txt", null)
+		assertEquals(
+			activity.getString(R.string.matrix_share_file_confirm_name, "notes.txt", destination),
+			question(),
+		)
+		val generic = activity.getString(R.string.matrix_share_file_confirm_message, destination)
+		row = arrayOf(null, 2048L)
+		assertEquals(generic, question())
+		broken = true
+		assertEquals(generic, question())
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun dismissedOrReplacedFileConfirmationGetsNoLateDetails() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		var queries = 0
+		var duringQuery = {}
+		val uri = namedFile {
+			queries++
+			duringQuery()
+			arrayOf("report.pdf", 1L)
+		}
+		val executor = Executor { if (queue) tasks.add(it) else it.run() }
+		val activity = launchImage(uri, executor, fileShare(uri)).get()
+		queue = true
+		fun cancel() {
+			activity.getActiveConfirmDialog()!!
+				.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+			shadowOf(activity.mainLooper).idle()
+		}
+		shadowOf(rooms(activity)).performItemClick(0)
+		cancel()
+		tasks.removeAt(0).run()
+		assertEquals(0, queries)
+
+		shadowOf(rooms(activity)).performItemClick(0)
+		val stale = activity.getActiveConfirmDialog()!!
+		val before = confirmMessage(activity)
+		duringQuery = {
+			cancel()
+			shadowOf(rooms(activity)).performItemClick(0)
+		}
+		tasks.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(1, queries)
+		assertEquals(before, stale.findViewById<TextView>(android.R.id.message)!!.text.toString())
+		assertEquals(before, confirmMessage(activity))
 	}
 
 	@Test
