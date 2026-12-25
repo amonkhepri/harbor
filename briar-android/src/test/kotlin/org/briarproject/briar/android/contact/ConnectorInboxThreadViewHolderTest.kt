@@ -434,6 +434,10 @@ class ConnectorInboxThreadViewHolderTest {
 		bindRead()
 		assertTrue(view.performLongClick())
 		assertEquals(1, holder.copyMenu!!.menu.size())
+		// A request that fails after this bind restores the action without a rebind.
+		unread = true
+		assertTrue(view.performLongClick())
+		assertEquals(2, holder.copyMenu!!.menu.size())
 
 		val toggled = mutableListOf<Boolean?>()
 		var canMute = true

@@ -186,8 +186,15 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			else -> preview.resources.getString(R.string.connector_thread_preview_empty)
 		}
 		itemView.setOnClickListener { view -> listener.onItemClick(view, item) }
-		val markRead = onMarkRead?.let { action -> action.takeIf { canMarkRead(item) } }
-		bindRowMenu(item, onMarkUnread, canMarkUnread, onToggleMute, canToggleMute, markRead)
+		bindRowMenu(
+			item,
+			onMarkUnread,
+			canMarkUnread,
+			onToggleMute,
+			canToggleMute,
+			onMarkRead,
+			canMarkRead,
+		)
 	}
 
 	private fun bindRowMenu(
@@ -197,6 +204,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		onToggleMute: ((ConnectorInboxThreadItem) -> Unit)?,
 		canToggleMute: (ConnectorInboxThreadItem) -> Boolean,
 		onMarkRead: ((ConnectorInboxThreadItem) -> Unit)?,
+		canMarkRead: (ConnectorInboxThreadItem) -> Boolean,
 	) {
 		val roomId = item.connectorThreadId.takeIf {
 			!item.isInvited && item.connectorSource.id == ConnectorSources.MATRIX_ID
@@ -209,7 +217,15 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			itemView.isLongClickable = false
 		} else {
 			itemView.setOnLongClickListener {
-				showRowMenu(item, onMarkUnread, canMarkUnread, onToggleMute, canToggleMute, onMarkRead)
+				showRowMenu(
+					item,
+					onMarkUnread,
+					canMarkUnread,
+					onToggleMute,
+					canToggleMute,
+					onMarkRead,
+					canMarkRead,
+				)
 				true
 			}
 		}
@@ -222,6 +238,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		onToggleMute: ((ConnectorInboxThreadItem) -> Unit)?,
 		canToggleMute: (ConnectorInboxThreadItem) -> Boolean,
 		onMarkRead: ((ConnectorInboxThreadItem) -> Unit)?,
+		canMarkRead: (ConnectorInboxThreadItem) -> Boolean,
 	) {
 		val roomId = item.connectorThreadId
 		val popup = PopupMenu(itemView.context, itemView)
@@ -230,7 +247,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			copyRoomId(roomId)
 			true
 		}
-		if (onMarkRead != null) {
+		if (onMarkRead != null && canMarkRead(item)) {
 			val readId = R.string.matrix_inbox_mark_read
 			popup.menu.add(0, readId, 0, readId).setOnMenuItemClickListener {
 				onMarkRead(item)
