@@ -5469,8 +5469,10 @@ class ConnectorConversationActivity : BriarActivity() {
 				setOnClickListener { onRemove(position) }
 			}
 			return LinearLayout(context).apply {
-				gravity = Gravity.CENTER_VERTICAL
-				addView(label, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+				// Stacked so the actions never squeeze the label on narrow screens or large fonts.
+				orientation = LinearLayout.VERTICAL
+				gravity = Gravity.END
+				addView(label, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 				addView(save, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
 				addView(remove, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
 			}

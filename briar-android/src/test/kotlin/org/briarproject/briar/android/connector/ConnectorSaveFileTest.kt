@@ -226,6 +226,7 @@ class ConnectorSaveFileTest {
 		a.clearOwnedDownloads()
 	}
 
+	@Config(qualifiers = "w320dp-h640dp")
 	@Test fun downloadedFilesRowTargetsAreReachableWithDpad() {
 		val a = buildActivity(ConnectorSaveFileState())
 		seed(a, "report.pdf")
@@ -254,7 +255,8 @@ class ConnectorSaveFileTest {
 		}
 
 		val row = showWithLabelFocused()
-		press(KeyEvent.KEYCODE_DPAD_RIGHT)
+		Assert.assertEquals("label has the full row width", row.width, row.getChildAt(0).width)
+		press(KeyEvent.KEYCODE_DPAD_DOWN)
 		Assert.assertTrue(row.getChildAt(1).isFocused)
 		press(KeyEvent.KEYCODE_DPAD_CENTER)
 		Assert.assertEquals(
@@ -274,7 +276,10 @@ class ConnectorSaveFileTest {
 		val (fileB, itemB) = seed(a, "beta.pdf", "\$m2")
 		field("messageState").set(a, ConnectorConversationMessageListState(listOf(itemA, itemB)))
 		val multiRow = showWithLabelFocused()
-		press(KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
+		press(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
+		val nextRow = a.activeDownloadedFilesDialog!!.listView!!.getChildAt(1)
+		Assert.assertTrue((nextRow as android.view.ViewGroup).getChildAt(0).isFocused)
+		press(KeyEvent.KEYCODE_DPAD_UP)
 		Assert.assertTrue(multiRow.getChildAt(2).isFocused)
 		press(KeyEvent.KEYCODE_DPAD_CENTER)
 		Assert.assertFalse(fileB.exists())
