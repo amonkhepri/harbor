@@ -806,6 +806,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var sendInFlight = false
 	private val draftRestoreListener: (String?) -> Unit = { showRestoredDraft(it) }
 	private lateinit var imageUpload: ConnectorImageUploadState
+	private var insertedImageGrant: (() -> Unit)? = null
+	private val composeImageInserter: (Uri, ClipDescription, (() -> Unit)?) -> Boolean =
+		::onComposeImageInserted
 	private lateinit var findBar: View
 	private val findBackCallback = object : OnBackPressedCallback(false) {
 		override fun handleOnBackPressed() = closeFind()
@@ -1144,6 +1147,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					setComposeEnabled(false)
 				}
 				ConnectorImageUploadState.Status.SENT -> {
+					replaceInsertedImageGrant(null)
 					completeImageEcho(true)
 					onSendCompleted(true, false)
 					imageUpload.acknowledge()
@@ -1313,6 +1317,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			supportActionBar?.title = title
 			retryOwner.invalidate()
 			unseenMessageIds.clear()
+			updateComposeBarVisibility()
 			submitMessageState(ConnectorConversationMessageListState())
 			loadMessages(isInitialOpen = true)
 			invalidateOptionsMenu()
@@ -2565,6 +2570,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		loadFailedSnackbar = null
 		lastLoadFailed = false
 		typing?.stop()
+		if (!isChangingConfigurations) replaceInsertedImageGrant(null)
 		leaveOwner.invalidate()
 		unreadOwner.invalidate()
 		resetRoomMuteState()
@@ -3596,6 +3602,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			} else {
 				View.GONE
 			}
+		(composeText as? ConnectorComposeText)?.onImageInserted =
+			if (visible && attachButton.visibility == View.VISIBLE) composeImageInserter else null
 	}
 
 	/** Ctrl+Enter sends once per press; every other key keeps its usual editing behaviour. */
@@ -3806,7 +3814,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun onAttachmentCancelled(isImage: Boolean) {
-		if (!isImage && fileUpload.status.value == ConnectorFileUploadState.Status.PICKING) {
+		if (isImage) {
+			replaceInsertedImageGrant(null)
+		} else if (fileUpload.status.value == ConnectorFileUploadState.Status.PICKING) {
 			fileUpload.choose(false)
 		}
 	}
@@ -3816,6 +3826,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val tag = ConnectorAttachmentConfirmDialogFragment.TAG
 		(supportFragmentManager.findFragmentByTag(tag) as? DialogFragment)
 			?.dismissAllowingStateLoss()
+		replaceInsertedImageGrant(null)
 		onAttachmentCancelled(isImage = false)
 	}
 
@@ -3858,7 +3869,55 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun onImagePicked(uri: Uri?) {
 		if (uri == null || sendInFlight) return
+		replaceInsertedImageGrant(null)
 		confirmAttachment(uri, isImage = true)
+	}
+
+	private fun replaceInsertedImageGrant(release: (() -> Unit)?) {
+		insertedImageGrant?.invoke()
+		insertedImageGrant = release
+	}
+
+	private fun onComposeImageInserted(
+		uri: Uri,
+		description: ClipDescription,
+		releasePermission: (() -> Unit)?,
+	): Boolean {
+		val confirmTag = ConnectorAttachmentConfirmDialogFragment.TAG
+		if (isFinishing ||
+			isDestroyed ||
+			sendInFlight ||
+			composeBar.visibility != View.VISIBLE ||
+			!composeText.isEnabled ||
+			!canSendImage() ||
+			supportFragmentManager.isStateSaved ||
+			supportFragmentManager.findFragmentByTag(confirmTag) != null
+		) {
+			return false
+		}
+		if (!isAttachableComposeImage(uri, description)) return false
+		replaceInsertedImageGrant(releasePermission)
+		confirmAttachment(uri, isImage = true)
+		return true
+	}
+
+	private fun isAttachableComposeImage(uri: Uri, description: ClipDescription): Boolean {
+		if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.isOpaque) return false
+		val authority = uri.authority?.substringAfterLast('@')?.takeIf { it.isNotBlank() }
+			?: return false
+		if (packageManager.resolveContentProvider(authority, 0)?.packageName == packageName) {
+			return false
+		}
+		val allowsImage = description.mimeTypeCount == 0 ||
+			description.hasMimeType("image/*") ||
+			description.hasMimeType(ClipDescription.MIMETYPE_TEXT_URILIST) ||
+			(0 until description.mimeTypeCount).any { description.getMimeType(it) == "*/*" }
+		if (!allowsImage) return false
+		val mime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: return false
+		val subtype = mime.removePrefix("image/")
+		return mime.startsWith("image/") &&
+			subtype.isNotEmpty() &&
+			subtype.none { it.isWhitespace() || it == '/' || it == '*' }
 	}
 
 	private fun onImageChosen(uri: Uri?) {
