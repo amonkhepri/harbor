@@ -8,6 +8,7 @@ import android.os.Looper
 import android.text.Selection
 import android.text.Spannable
 import android.text.SpannableString
+import android.text.Spanned
 import android.text.method.LinkMovementMethod
 import android.text.style.ClickableSpan
 import android.text.style.URLSpan
@@ -25,6 +26,9 @@ import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.android.matrix.isDirectChatUserId
 import org.briarproject.briar.android.matrix.isRoomJoinDestination
 import org.briarproject.briar.android.widget.LinkDialogFragment
+import org.briarproject.briar.api.connector.ConnectorSource
+import org.briarproject.briar.api.connector.ConnectorSources
+import java.net.URI
 import java.util.regex.Pattern
 import kotlin.math.abs
 
@@ -59,6 +63,66 @@ internal object ConnectorMessageLinks {
 	private val VIA_QUERY = Regex("via=[^&]*(&via=[^&]*)*")
 	private val UNSAFE_ID_CHARACTER = Regex("[\\p{C}\\p{Z}\\s/\uFFFD]")
 	private val SERVER_NAME = Regex("(\\[[0-9A-Fa-f:.]+]|[A-Za-z0-9.\\-]+)(:[0-9]{1,5})?")
+
+	// The ID must stand alone: text before it would make it part of an address, and cutting it
+	// short of an unexpected letter would name a different server.
+	private val USER_ID_IN_TEXT = Pattern.compile(
+		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])@[A-Za-z0-9._=\-/+]+:""" +
+			"""(\[[0-9A-Fa-f:.]+]|[A-Za-z0-9.\-]*[A-Za-z0-9])(?::([0-9]{1,5}))?""" +
+			"""(?=[\p{P}<>~`|]*(?:[\s\p{Z}]|$))""",
+	)
+	private val DOTTED_NUMBER = Regex("[0-9.]+")
+
+	/**
+	 * Makes user IDs written in a Matrix message open Matrix setup with the ID typed in. Long
+	 * press is left to the row, and IDs that are part of an address stay with the address.
+	 */
+	fun linkifyMatrixUserIds(textView: TextView, connectorSource: ConnectorSource) {
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
+		if (connectorSource != ConnectorSources.MATRIX) return
+		val spannable = SpannableString(textView.text)
+		val matcher = USER_ID_IN_TEXT.matcher(spannable)
+		var found = false
+		while (matcher.find()) {
+			var index = matcher.start()
+			while (index > 0 && !spannable[index - 1].isWhitespace()) index--
+			if ('/' in spannable.substring(index, matcher.start())) continue
+			val userId = matcher.group()
+			if (userId.length > MAX_MATRIX_ID_LENGTH) continue
+			if (!isValidServer(matcher.group(1)!!, matcher.group(2))) continue
+			spannable.setSpan(
+				MatrixUserIdSpan(userId),
+				matcher.start(),
+				matcher.end(),
+				Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+			)
+			found = true
+		}
+		if (!found) return
+		textView.text = spannable
+		textView.movementMethod = LinkTouchMovementMethod.getInstance()
+		textView.isFocusable = false
+		textView.isClickable = false
+		textView.isLongClickable = false
+	}
+
+	private fun isValidServer(host: String, port: String?): Boolean {
+		if (port != null && port.toInt() !in 1..65535) return false
+		if (host.startsWith("[")) return runCatching { URI("https://$host").host }.getOrNull() != null
+		val labels = host.split('.')
+		if (DOTTED_NUMBER.matches(host)) {
+			return labels.size == 4 && labels.all { (it.toIntOrNull() ?: -1) in 0..255 }
+		}
+		return labels.all { it.isNotEmpty() && !it.startsWith('-') && !it.endsWith('-') }
+	}
+
+	private class MatrixUserIdSpan(private val userId: String) : ClickableSpan() {
+		override fun onClick(widget: View) {
+			widget.context.startActivity(
+				MatrixSetupActivity.directChatIntent(widget.context, userId),
+			)
+		}
+	}
 
 	/**
 	 * The room alias, room ID or user ID that a matrix.to [url] points at, or null for anything

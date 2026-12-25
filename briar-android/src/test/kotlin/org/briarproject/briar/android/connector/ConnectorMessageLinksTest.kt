@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.os.Looper
 import android.text.Spannable
+import android.text.style.ClickableSpan
 import android.text.style.URLSpan
 import android.view.MotionEvent
 import android.view.View
@@ -16,6 +17,8 @@ import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.android.widget.LinkDialogFragment
+import org.briarproject.briar.api.connector.ConnectorSource
+import org.briarproject.briar.api.connector.ConnectorSources
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -463,5 +466,117 @@ class ConnectorMessageLinksTest {
 			assertEquals(MatrixSetupActivity::class.java.name, started.component?.className)
 			assertEquals("#room:example.org", started.getStringExtra("roomIdentifier"))
 		}
+	}
+
+	@Test
+	fun testWellFormedUserIdsInMatrixTextBecomeTappable() {
+		val accepted = mapOf(
+			"@alice:example.org" to "@alice:example.org",
+			"ask @alice:example.org." to "@alice:example.org",
+			"(@a.b_c=d-e/f+g:sub.example.org), ok?" to "@a.b_c=d-e/f+g:sub.example.org",
+			"\u201c@alice:example.org\u201d" to "@alice:example.org",
+			"@alice:example.org: hi" to "@alice:example.org",
+			"@alice:localhost:8448!" to "@alice:localhost:8448",
+			"@alice:192.168.0.1:65535" to "@alice:192.168.0.1:65535",
+			"@alice:[2001:db8::1]:8448." to "@alice:[2001:db8::1]:8448",
+		)
+		for ((message, expected) in accepted) {
+			val ids = if (BuildConfig.MATRIX_CONNECTOR_ENABLED) listOf(expected) else emptyList()
+			assertEquals(message, ids, tappedUserIds(message))
+		}
+	}
+
+	@Test
+	fun testLookAlikesAndUserIdsInsideAddressesStayPlain() {
+		val rejected = listOf(
+			"alice@example.org:8448",
+			"mail@alice:example.org",
+			"https://example.org/@alice:example.org",
+			"https://example.org/?u=(@alice:example.org)",
+			"https://matrix.to/#/@alice:example.org",
+			"example.org/'@alice:example.org'",
+			"@alice:ex\u00e4mple.org",
+			"@alice:ex\u200Bample.org",
+			"@alice:example_org",
+			"@alice:example..org",
+			"@alice:-example.org",
+			"@alice:example.org:0",
+			"@alice:example.org:65536",
+			"@alice:example.org:123456",
+			"@alice:999.1.1.1",
+			"@alice:1.2.3",
+			"@alice:[1:2]",
+			"@alice:[2001:db8::1",
+			"@:example.org",
+			"@alice",
+			"@" + "a".repeat(250) + ":example.org",
+		)
+		for (message in rejected) {
+			assertEquals(message, emptyList<String>(), tappedUserIds(message))
+		}
+	}
+
+	@Test
+	fun testTelegramTextKeepsOnlyItsWebLinks() {
+		val message = "@alice:example.org https://example.org"
+		assertEquals(emptyList<String>(), tappedUserIds(message, ConnectorSources.TELEGRAM))
+	}
+
+	@Test
+	fun testLongPressOnUserIdGoesToTheRow() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val textView = TextView(activity)
+		parent.addView(textView)
+		activity.setContentView(parent)
+		var longClicks = 0
+		parent.setOnLongClickListener {
+			longClicks++
+			true
+		}
+		textView.text = "@alice:example.org"
+		ConnectorMessageLinks.linkify(textView)
+		ConnectorMessageLinks.linkifyMatrixUserIds(textView, ConnectorSources.MATRIX)
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
+		textView.measure(
+			View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+			View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY),
+		)
+		textView.layout(0, 0, 1000, 100)
+		fun touch(action: Int) {
+			val event = MotionEvent.obtain(0, 0, action, 10f, 10f, 0)
+			textView.movementMethod.onTouchEvent(textView, textView.text as Spannable, event)
+			event.recycle()
+		}
+
+		touch(MotionEvent.ACTION_DOWN)
+		shadowOf(Looper.getMainLooper()).idleFor(
+			Duration.ofMillis(ViewConfiguration.getLongPressTimeout().toLong() + 100),
+		)
+		touch(MotionEvent.ACTION_UP)
+
+		assertEquals(1, longClicks)
+		assertNull(shadowOf(activity).nextStartedActivity)
+	}
+
+	/** Taps every user ID span and returns the IDs Matrix setup was opened with. */
+	private fun tappedUserIds(
+		message: String,
+		source: ConnectorSource = ConnectorSources.MATRIX,
+	): List<String> {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val textView = TextView(activity)
+		textView.text = message
+		ConnectorMessageLinks.linkify(textView)
+		ConnectorMessageLinks.linkifyMatrixUserIds(textView, source)
+		val text = textView.text as? Spannable ?: return emptyList()
+		return text.getSpans(0, text.length, ClickableSpan::class.java)
+			.filter { it !is URLSpan }
+			.map {
+				it.onClick(textView)
+				val started = shadowOf(activity).nextStartedActivity
+				assertEquals(MatrixSetupActivity::class.java.name, started.component?.className)
+				started.getStringExtra(MatrixSetupActivity.EXTRA_DIRECT_CHAT_USER_ID)!!
+			}
 	}
 }
