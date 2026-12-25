@@ -523,6 +523,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		internal fun retainCaptureDir(dir: File) = activeProcessDownloadDirs.add(dir)
 
 		internal const val STATE_PENDING_CAPTURE = "pendingCapture"
+		internal const val STATE_UNCONFIRMED_CAPTURE = "unconfirmedCapture"
+		internal const val STATE_UPLOAD_CAPTURE = "uploadCapture"
 		private const val CAPTURE_DIR_PREFIX = "capture-"
 		private const val CAPTURE_FILE_NAME = "photo.jpg"
 
@@ -928,8 +930,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		super.onCreate(state)
 		onBackPressedDispatcher.addCallback(this, findBackCallback)
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
-		imageUpload.restore(state?.getString(STATE_PENDING_IMAGE))
-		restorePhotoCapture(state)
+		val missingRestoredCapture = restorePhotoCapture(state)
 		sweepOrphanedDownloads(cacheDir)
 		setContentView(R.layout.activity_connector_conversation)
 
@@ -1188,6 +1189,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				else -> Unit
 			}
 		}
+		if (missingRestoredCapture) showTakePhotoError(R.string.connector_take_photo_failed)
 
 		pendingForward = state?.getString(STATE_FORWARD_MESSAGE_ID)?.let {
 			it to state.getString(STATE_FORWARD_QUERY).orEmpty()
@@ -1257,7 +1259,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (switching) {
 			activeImageSourceDialog?.dismiss()
 			activeImageSourceDialog = null
-			if (::imageUpload.isInitialized) imageUpload.swapCapture(null)?.let(::deleteRetainedDownloadDir)
+			if (::imageUpload.isInitialized) {
+				imageUpload.swapCapture(null)?.let(::deleteRetainedDownloadDir)
+				imageUpload.discardUploadCapture()
+			}
 			fileUpload.discard()
 			discardUnconfirmedAttachment()
 			setReplyTarget(null)
@@ -1489,6 +1494,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		outState.putParcelable(STATE_LAYOUT_MANAGER, stateToSave)
 		outState.putString(STATE_PENDING_IMAGE, imageUpload.pendingImage)
 		outState.putString(STATE_PENDING_CAPTURE, imageUpload.pendingCaptureName())
+		outState.putString(STATE_UNCONFIRMED_CAPTURE, imageUpload.unconfirmedCaptureName())
+		outState.putString(STATE_UPLOAD_CAPTURE, imageUpload.uploadCaptureName())
+		imageUpload.setPreserveCapturesOnClear(true)
 		outState.putStringArrayList(STATE_UNSEEN_MESSAGES, ArrayList(unseenMessageIds))
 		val findVisible = findBar.visibility == View.VISIBLE
 		outState.putBoolean(STATE_FIND_VISIBLE, findVisible)
@@ -1540,6 +1548,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onStart() {
 		super.onStart()
+		if (::imageUpload.isInitialized) imageUpload.setPreserveCapturesOnClear(false)
 		observersStarted = true
 		list.startPeriodicUpdate(REFRESH_INTERVAL_MS, automaticRefresh)
 		startRoomObserver()
@@ -2603,6 +2612,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeDiscardDraftDialog = null
 		activeImageSourceDialog?.dismiss()
 		activeImageSourceDialog = null
+		if (isFinishing && ::imageUpload.isInitialized) imageUpload.clearCaptures()
 		forwardFailedSnackbar?.dismiss()
 		forwardFailedSnackbar = null
 		editFailedSnackbar?.dismiss()
@@ -4048,19 +4058,54 @@ class ConnectorConversationActivity : BriarActivity() {
 		FileProvider.getUriForFile(this, auth, File(dir, CAPTURE_FILE_NAME))
 	}.getOrNull()
 
-	private fun restorePhotoCapture(state: Bundle?) {
-		val name = state?.getString(STATE_PENDING_CAPTURE)
-		if (name != null &&
-			name.startsWith(CAPTURE_DIR_PREFIX) &&
-			'/' !in name &&
-			File.separatorChar !in name &&
-			".." !in name
-		) {
-			imageUpload.restoreCapture(
-				File(File(cacheDir, ATTACHMENTS_DIR_NAME), name).takeIf(File::isDirectory),
-			)
+	private fun validatedCaptureDir(name: String?): File? = name
+		?.takeIf {
+			it.startsWith(CAPTURE_DIR_PREFIX) && '/' !in it && File.separatorChar !in it && ".." !in it
+		}?.let { File(File(cacheDir, ATTACHMENTS_DIR_NAME), it).takeIf(File::isDirectory) }
+
+	private fun readyCaptureUri(dir: File?): Uri? = dir
+		?.takeIf { File(it, CAPTURE_FILE_NAME).let { f -> f.isFile && f.length() > 0L } }
+		?.let(::captureUriFor)
+
+	private fun restorePhotoCapture(state: Bundle?): Boolean {
+		var missingCapture = false
+		validatedCaptureDir(state?.getString(STATE_PENDING_CAPTURE))
+			?.let(imageUpload::restoreCapture)
+
+		state?.getString(STATE_UNCONFIRMED_CAPTURE)?.let { name ->
+			val dir = validatedCaptureDir(name)
+			val uri = readyCaptureUri(dir)
+			val confirmDialog = supportFragmentManager
+				.findFragmentByTag(ConnectorAttachmentConfirmDialogFragment.TAG) as? DialogFragment
+			if (confirmDialog != null && dir != null && uri != null) {
+				imageUpload.restoreUnconfirmedCapture(uri.toString(), dir)
+			} else if (!imageUpload.hasActiveUnconfirmedGrant()) {
+				dir?.let(::deleteRetainedDownloadDir)
+				if (confirmDialog != null) {
+					confirmDialog.dismissAllowingStateLoss()
+					missingCapture = true
+				}
+			}
 		}
+
+		val pendingImage = state?.getString(STATE_PENDING_IMAGE)
+		val uploadName = state?.getString(STATE_UPLOAD_CAPTURE)
+		if (uploadName != null) {
+			val dir = validatedCaptureDir(uploadName)
+			val uri = readyCaptureUri(dir)
+			if (dir != null && uri != null && pendingImage == uri.toString()) {
+				imageUpload.restore(pendingImage)
+				imageUpload.restoreUploadCapture(pendingImage, dir)
+			} else if (!imageUpload.hasActiveUploadGrant()) {
+				dir?.let(::deleteRetainedDownloadDir)
+				missingCapture = true
+			}
+		} else {
+			imageUpload.restore(pendingImage)
+		}
+
 		imageUpload.activeCaptureDirs().forEach(::retainCaptureDir)
+		return missingCapture
 	}
 
 	private fun showTakePhotoError(messageRes: Int) {

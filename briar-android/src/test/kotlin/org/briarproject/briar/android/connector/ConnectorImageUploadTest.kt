@@ -343,6 +343,87 @@ class ConnectorImageUploadTest {
 		assertTrue(captureDirs(activity).isEmpty())
 	}
 
+	@Test
+	@Config(sdk = [28], application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun takePhotoSurvivesNonFinishingDestroyAndCleansUpOnFinish() = with(AttachmentConfirmHarness()) {
+		val activity = openWithCamera()
+		chooseTakePhoto(activity)
+		val dir = captureDirs(activity).single()
+		val saved = saveAndDestroy(activity)
+		assertTrue(dir.isDirectory)
+		ConnectorConversationActivity.sweepOrphanedDownloads(RuntimeEnvironment.getApplication().cacheDir)
+		assertTrue(dir.isDirectory)
+		val photo = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+		File(dir, "photo.jpg").writeBytes(photo)
+		val restored = open(saved)
+		capture(restored, Activity.RESULT_OK, launch = false)
+		assertTrue(dialog(restored)!!.isShowing)
+		click(restored, DialogInterface.BUTTON_POSITIVE)
+		assertEquals(1, connector.imageSends)
+		assertArrayEquals(photo, connector.lastImageBytes)
+		assertTrue(captureDirs(restored).isEmpty())
+
+		val finishing = openWithCamera()
+		chooseTakePhoto(finishing)
+		saveAndDestroy(finishing, finish = true)
+		assertTrue(captureDirs(finishing).isEmpty())
+	}
+
+	@Test
+	@Config(sdk = [28], application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun takePhotoSurvivesProcessDeathDuringConfirmAndFailedRetry() = with(AttachmentConfirmHarness()) {
+		val photo = byteArrayOf(1, 2, 3, 4)
+		val first = openWithCamera()
+		capture(first, Activity.RESULT_OK, photo)
+		val afterConfirmDeath = open(saveAndDestroy(first, clearProcessDirs = true))
+		assertTrue(dialog(afterConfirmDeath)!!.isShowing)
+		click(afterConfirmDeath, DialogInterface.BUTTON_POSITIVE)
+		assertEquals(1, connector.imageSends)
+		assertArrayEquals(photo, connector.lastImageBytes)
+		assertTrue(captureDirs(afterConfirmDeath).isEmpty())
+
+		connector.succeed = false
+		val retryPhoto = byteArrayOf(5, 6, 7)
+		capture(afterConfirmDeath, Activity.RESULT_OK, retryPhoto)
+		click(afterConfirmDeath, DialogInterface.BUTTON_POSITIVE)
+		assertEquals(2, connector.imageSends)
+		val afterRetryDeath = open(saveAndDestroy(afterConfirmDeath, clearProcessDirs = true))
+		assertEquals(1, captureDirs(afterRetryDeath).size)
+		connector.succeed = true
+		retry(afterRetryDeath)
+		assertEquals(3, connector.imageSends)
+		assertArrayEquals(retryPhoto, connector.lastImageBytes)
+		assertTrue(captureDirs(afterRetryDeath).isEmpty())
+
+		capture(afterRetryDeath, Activity.RESULT_OK, byteArrayOf(8, 9))
+		val afterCancelDeath = open(saveAndDestroy(afterRetryDeath, clearProcessDirs = true))
+		click(afterCancelDeath, DialogInterface.BUTTON_NEGATIVE)
+		assertEquals(3, connector.imageSends)
+		assertTrue(captureDirs(afterCancelDeath).isEmpty())
+
+		capture(afterCancelDeath, Activity.RESULT_OK, byteArrayOf(8, 9))
+		val evictedDir = captureDirs(afterCancelDeath).single()
+		val evictedSaved = saveAndDestroy(afterCancelDeath, clearProcessDirs = true)
+		evictedDir.deleteRecursively()
+		assertNull(dialog(open(evictedSaved)))
+	}
+
+	private fun saveAndDestroy(
+		on: ActivityController<ConnectorConversationActivity>,
+		finish: Boolean = false,
+		clearProcessDirs: Boolean = false,
+	): Bundle = Bundle().also {
+		on.pause().stop().saveInstanceState(it)
+		if (finish) on.get().finish()
+		on.destroy()
+		ShadowLooper.idleMainLooper()
+		if (clearProcessDirs) {
+			ConnectorConversationActivity::class.java.getDeclaredField("activeProcessDownloadDirs")
+				.apply { isAccessible = true }
+				.let { field -> (field.get(null) as MutableSet<*>).clear() }
+		}
+	}
+
 	private fun AttachmentConfirmHarness.openWithCamera() = open().also {
 		val app = RuntimeEnvironment.getApplication()
 		shadowOf(app).grantPermissions(Manifest.permission.CAMERA)

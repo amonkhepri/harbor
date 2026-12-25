@@ -23,7 +23,7 @@ internal class ConnectorImageGrant(
 	internal val isActive: Boolean
 		get() = retained != null || captureDir != null
 
-	fun release() {
+	fun release(deleteCapture: Boolean = true) {
 		val (current, dir) = synchronized(this) {
 			(retained to captureDir).also {
 				retained = null
@@ -33,7 +33,7 @@ internal class ConnectorImageGrant(
 		if (current != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
 			Api25.releasePermission(current.extras)
 		}
-		dir?.let(ConnectorConversationActivity::deleteRetainedDownloadDir)
+		if (deleteCapture) dir?.let(ConnectorConversationActivity::deleteRetainedDownloadDir)
 	}
 
 	@RequiresApi(Build.VERSION_CODES.N_MR1)
@@ -86,6 +86,8 @@ internal class ConnectorImageUploadState : ViewModel() {
 	private var unconfirmedGrant: ConnectorImageGrant? = null
 	private var uploadGrant: ConnectorImageGrant? = null
 	private var captureInProgress: File? = null
+	private val preservedCaptureDirs = mutableListOf<File>()
+	private var preserveCapturesOnClear = false
 	private var uploadInFlight = false
 	private var cleared = false
 
@@ -126,12 +128,47 @@ internal class ConnectorImageUploadState : ViewModel() {
 
 	fun discardUploadCapture() {
 		synchronized(this) {
-			uploadGrant?.takeIf { !uploadInFlight && it.captureDir != null }?.also { uploadGrant = null }
+			uploadGrant?.takeIf { !uploadInFlight && it.captureDir != null }?.also {
+				uploadGrant = null
+				pendingImage = null
+			}
 		}?.release()
+	}
+
+	fun setPreserveCapturesOnClear(preserve: Boolean) = synchronized(this) {
+		preserveCapturesOnClear = preserve
+	}
+
+	fun clearCaptures() {
+		val dirs = synchronized(this) {
+			preserveCapturesOnClear = false
+			buildList {
+				captureInProgress?.let(::add)
+				captureInProgress = null
+				addAll(preservedCaptureDirs)
+				preservedCaptureDirs.clear()
+			}
+		}
+		discardUnconfirmed()
+		discardUploadCapture()
+		dirs.forEach(ConnectorConversationActivity::deleteRetainedDownloadDir)
 	}
 
 	fun restoreCapture(dir: File?) = synchronized(this) {
 		if (!cleared && captureInProgress == null && dir != null) captureInProgress = dir
+	}
+
+	fun restoreUnconfirmedCapture(selection: String, dir: File) = synchronized(this) {
+		if (!cleared && unconfirmedGrant == null) {
+			unconfirmedSelection = selection
+			unconfirmedGrant = ConnectorImageGrant(captureDir = dir)
+		}
+	}
+
+	fun restoreUploadCapture(selection: String, dir: File) = synchronized(this) {
+		if (!cleared && uploadGrant == null && pendingImage == selection) {
+			uploadGrant = ConnectorImageGrant(captureDir = dir)
+		}
 	}
 
 	fun activeCaptureDirs() = synchronized(this) {
@@ -139,6 +176,10 @@ internal class ConnectorImageUploadState : ViewModel() {
 	}
 
 	fun pendingCaptureName() = synchronized(this) { captureInProgress?.name }
+
+	fun unconfirmedCaptureName() = synchronized(this) { unconfirmedGrant?.captureDir?.name }
+
+	fun uploadCaptureName() = synchronized(this) { uploadGrant?.captureDir?.name }
 
 	fun begin(selection: String, isRetry: Boolean = false): Boolean {
 		var releaseUnconfirmed: ConnectorImageGrant? = null
@@ -165,53 +206,54 @@ internal class ConnectorImageUploadState : ViewModel() {
 
 	/** Called on the IO thread once reading/uploading the URI has finished. */
 	fun finishIo(sent: Boolean) {
-		val toRelease = synchronized(this) {
+		val (toRelease, deleteCapture) = synchronized(this) {
 			uploadInFlight = false
-			if (sent || cleared) {
-				val current = uploadGrant
-				uploadGrant = null
-				current
-			} else {
-				null
-			}
+			releaseUploadLocked(sent)
 		}
-		toRelease?.release()
+		toRelease?.release(deleteCapture)
 	}
 
 	fun complete(sent: Boolean) {
-		val toRelease = synchronized(this) {
+		val (toRelease, deleteCapture) = synchronized(this) {
 			uploadInFlight = false
 			if (sent) pendingImage = null
 			status.value = if (sent) Status.SENT else Status.FAILED
-			if (sent || cleared) {
-				val current = uploadGrant
-				uploadGrant = null
-				current
-			} else {
-				null
-			}
+			releaseUploadLocked(sent)
 		}
-		toRelease?.release()
+		toRelease?.release(deleteCapture)
+	}
+
+	private fun releaseUploadLocked(sent: Boolean): Pair<ConnectorImageGrant?, Boolean> {
+		if (!sent && !cleared) return null to true
+		val deleteCapture = sent || !preserveCapturesOnClear
+		val current = uploadGrant.also { uploadGrant = null }
+		if (!deleteCapture) current?.captureDir?.let(preservedCaptureDirs::add)
+		return current to deleteCapture
 	}
 
 	public override fun onCleared() {
 		var releaseUnconfirmed: ConnectorImageGrant? = null
 		var releaseUpload: ConnectorImageGrant? = null
 		var deleteCapture: File? = null
+		var deleteCaptures = true
 		synchronized(this) {
 			cleared = true
-			releaseUnconfirmed = unconfirmedGrant
-			unconfirmedSelection = null
-			unconfirmedGrant = null
-			deleteCapture = captureInProgress
-			captureInProgress = null
-			if (!uploadInFlight) {
-				releaseUpload = uploadGrant
-				uploadGrant = null
+			deleteCaptures = !preserveCapturesOnClear
+			releaseUnconfirmed = unconfirmedGrant.also {
+				unconfirmedSelection = null
+				unconfirmedGrant = null
+			}
+			val inProgress = captureInProgress.also { captureInProgress = null }
+			if (!uploadInFlight) releaseUpload = uploadGrant.also { uploadGrant = null }
+			if (deleteCaptures) {
+				deleteCapture = inProgress
+			} else {
+				listOfNotNull(inProgress, releaseUnconfirmed?.captureDir, releaseUpload?.captureDir)
+					.let(preservedCaptureDirs::addAll)
 			}
 		}
-		releaseUnconfirmed?.release()
-		releaseUpload?.release()
+		releaseUnconfirmed?.release(deleteCaptures)
+		releaseUpload?.release(deleteCaptures)
 		deleteCapture?.let(ConnectorConversationActivity::deleteRetainedDownloadDir)
 		super.onCleared()
 	}
