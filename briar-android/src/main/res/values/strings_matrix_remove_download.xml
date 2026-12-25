@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_downloaded_remove">Remove download</string>
+	<string name="connector_downloaded_remove_description">Remove download of %1$s</string>
+	<string name="connector_downloaded_removed">Removed downloaded copy</string>
+	<string name="connector_downloaded_remove_failed">Could not remove downloaded copy</string>
+</resources>

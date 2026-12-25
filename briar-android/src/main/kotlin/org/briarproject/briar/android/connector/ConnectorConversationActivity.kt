@@ -804,6 +804,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal lateinit var saveFile: ConnectorSaveFileState
 	internal var saveFileSnackbar: Snackbar? = null
 	internal var saveFileContentResolver: ContentResolver? = null
+	internal var deleteDownloadedFile: (File) -> Boolean = { it.delete() }
 	private val saveFileLauncher = registerForActivityResult(
 		ActivityResultContracts.StartActivityForResult(),
 		::onSaveDocumentResult,
@@ -5360,32 +5361,70 @@ class ConnectorConversationActivity : BriarActivity() {
 			return
 		}
 		val room = threadId
-		val items = loadedDownloadedFiles(messageState.messages, room)
+		val items = loadedDownloadedFiles(messageState.messages, room).toMutableList()
 		if (items.isEmpty()) {
 			Toast.makeText(this, R.string.connector_no_downloaded_files, Toast.LENGTH_SHORT).show()
 			return
 		}
-		val labels = Array(items.size) { index -> formatDownloadedFileLabel(items[index]) }
+		val labels = items.mapTo(mutableListOf(), ::formatDownloadedFileLabel)
 		activeDownloadedFilesDialog?.dismiss()
 		var handled = false
 		lateinit var dialog: AlertDialog
+		lateinit var rows: ArrayAdapter<String>
 		fun choose(which: Int, action: (ConnectorConversationMessageItem) -> Unit) {
 			if (handled) return
 			handled = true
 			dialog.dismiss()
 			items.getOrNull(which)?.let(action)
 		}
+		fun refresh(focusRow: Int) {
+			val updated = if (isDownloadedFilesSessionCurrent(room, owner)) {
+				loadedDownloadedFiles(messageState.messages, room)
+			} else {
+				emptyList()
+			}
+			if (updated.isEmpty()) {
+				handled = true
+				dialog.dismiss()
+				return
+			}
+			val hadFocus = dialog.listView?.hasFocus() == true
+			items.clear()
+			items.addAll(updated)
+			rows.setNotifyOnChange(false)
+			rows.clear()
+			rows.addAll(updated.map(::formatDownloadedFileLabel))
+			rows.notifyDataSetChanged()
+			if (hadFocus) {
+				val target = focusRow.coerceAtMost(updated.lastIndex)
+				dialog.listView?.post {
+					val listView = dialog.listView
+					if (!dialog.isShowing || listView == null) return@post
+					val index = (target - listView.firstVisiblePosition)
+						.coerceIn(0, (listView.childCount - 1).coerceAtLeast(0))
+					(listView.getChildAt(index) as? ViewGroup)?.getChildAt(0)?.requestFocus()
+				}
+			}
+		}
 		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 		fun open(which: Int) = choose(which) { openLoadedDownloadedFile(it, room, owner) }
-		val rows = downloadedFilesAdapter(builder.context, labels, ::open) { which ->
-			choose(which) { saveLoadedDownloadedFile(it, room, owner) }
-		}
+		rows = downloadedFilesAdapter(
+			builder.context,
+			labels,
+			::open,
+			onSave = { which -> choose(which) { saveLoadedDownloadedFile(it, room, owner) } },
+			onRemove = { which ->
+				if (handled) return@downloadedFilesAdapter
+				val selected = items.getOrNull(which) ?: return@downloadedFilesAdapter
+				if (removeLoadedDownloadedFile(selected, room, owner)) refresh(which)
+			},
+		)
 		dialog = builder
 			.setTitle(R.string.connector_downloaded_files)
 			.setAdapter(rows) { _, which -> open(which) }
 			.setNegativeButton(R.string.cancel, null)
 			.create()
-		// Lets keyboard and D-pad focus move between a row's two targets.
+		// Lets keyboard and D-pad focus move across a row's three targets.
 		dialog.listView.itemsCanFocus = true
 		dialog.setOnDismissListener {
 			if (activeDownloadedFilesDialog === dialog) {
@@ -5396,14 +5435,16 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog.show()
 	}
 
-	/** Each row has two focusable targets: the label opens, the button saves a copy. */
+	/** Each row has three focusable targets: open, save copy, and remove download. */
 	private fun downloadedFilesAdapter(
 		context: Context,
-		labels: Array<String>,
+		labels: MutableList<String>,
 		onOpen: (Int) -> Unit,
 		onSave: (Int) -> Unit,
+		onRemove: (Int) -> Unit,
 	) = object : ArrayAdapter<String>(context, android.R.layout.select_dialog_item, labels) {
 		override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+			val text = getItem(position).orEmpty()
 			val label = super.getView(position, null, parent).apply {
 				val background = TypedValue()
 				context.theme.resolveAttribute(
@@ -5418,13 +5459,20 @@ class ConnectorConversationActivity : BriarActivity() {
 			val save = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
 				setText(R.string.connector_file_save_copy)
 				contentDescription =
-					getString(R.string.connector_downloaded_save_description, labels[position])
+					getString(R.string.connector_downloaded_save_description, text)
 				setOnClickListener { onSave(position) }
+			}
+			val remove = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+				setText(R.string.connector_downloaded_remove)
+				contentDescription =
+					getString(R.string.connector_downloaded_remove_description, text)
+				setOnClickListener { onRemove(position) }
 			}
 			return LinearLayout(context).apply {
 				gravity = Gravity.CENTER_VERTICAL
 				addView(label, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
 				addView(save, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+				addView(remove, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
 			}
 		}
 	}
@@ -5468,6 +5516,61 @@ class ConnectorConversationActivity : BriarActivity() {
 	) {
 		if (!owner.isEnabled()) return
 		currentDownloadedFile(selected, room, owner)?.let(::onSaveCopyClicked)
+	}
+
+	private fun isDownloadedFilesSessionCurrent(room: String, owner: ReadOnlyConnector): Boolean =
+		!isFinishing && !isDestroyed && connector === owner && owner.isEnabled() && threadId == room
+
+	private fun isAppPrivateDownload(file: File): Boolean = runCatching {
+		val root = File(cacheDir, ATTACHMENTS_DIR_NAME).canonicalPath
+		file.canonicalPath.startsWith("$root${File.separator}")
+	}.getOrDefault(false)
+
+	/** Returns true when the open Downloaded files dialog should refresh or dismiss. */
+	private fun removeLoadedDownloadedFile(
+		selected: ConnectorConversationMessageItem,
+		room: String,
+		owner: ReadOnlyConnector,
+	): Boolean {
+		if (!isDownloadedFilesSessionCurrent(room, owner)) return true
+		val current = currentDownloadedFile(selected, room, owner) ?: return true
+		val file = current.downloadedFile ?: return true
+		if (!isAppPrivateDownload(file)) {
+			Toast.makeText(this, R.string.connector_downloaded_remove_failed, Toast.LENGTH_SHORT)
+				.show()
+			return false
+		}
+		val id = current.stableId
+		val trackedDir = downloadDirs[id]
+		val activeSave = if (::saveFile.isInitialized) saveFile else null
+		if (trackedDir != null && activeSave?.retainDir(trackedDir) == true) {
+			downloadDirs.remove(id, trackedDir)
+			ownedDownloadDirs.remove(trackedDir)
+		} else {
+			val deleted = runCatching { deleteDownloadedFile(file) }.getOrDefault(false) &&
+				!file.exists()
+			if (!deleted) {
+				val missing = !file.exists()
+				if (missing) clearMissingCachedDownload(id)
+				val msg = if (missing) {
+					R.string.connector_downloaded_file_unavailable
+				} else {
+					R.string.connector_downloaded_remove_failed
+				}
+				Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+				return missing
+			}
+			downloadDirs.remove(id)?.let { dir ->
+				ownedDownloadDirs.remove(dir)
+				activeProcessDownloadDirs.remove(dir)
+				if (isAppPrivateDownload(dir)) runCatching { dir.delete() }
+			}
+		}
+		submitMessageState(
+			messageState.updateDownloadState(id, ConnectorDownloadState.IDLE, null),
+		)
+		Toast.makeText(this, R.string.connector_downloaded_removed, Toast.LENGTH_SHORT).show()
+		return true
 	}
 
 	/** Rechecks session, room and cached file for a choice made in the Downloaded files list. */
