@@ -405,15 +405,37 @@ class ConnectorImageUploadTest {
 		val evictedDir = captureDirs(afterCancelDeath).single()
 		val evictedSaved = saveAndDestroy(afterCancelDeath, clearProcessDirs = true)
 		evictedDir.deleteRecursively()
-		assertNull(dialog(open(evictedSaved)))
+		val evicted = open(evictedSaved)
+		assertNull(dialog(evicted))
+		assertEquals(text(R.string.connector_take_photo_failed), snackbarText(evicted))
+
+		val pendingIo = mutableListOf<Runnable>()
+		capture(evicted, Activity.RESULT_OK, byteArrayOf(1, 2, 3))
+		evicted.get().ioExecutor = Executor(pendingIo::add)
+		click(evicted, DialogInterface.BUTTON_POSITIVE)
+		assertEquals(3, connector.imageSends)
+		val sentSaved = saveAndDestroy(evicted, clearProcessDirs = true) {
+			while (pendingIo.isNotEmpty()) pendingIo.removeAt(0).run()
+			ShadowLooper.idleMainLooper()
+		}
+		assertEquals(4, connector.imageSends)
+		assertTrue(captureDirs(evicted).isEmpty())
+		val afterSentDeath = open(sentSaved)
+		assertNull(snackbarText(afterSentDeath))
+		assertNull(dialog(afterSentDeath))
 	}
+
+	private fun snackbarText(on: ActivityController<ConnectorConversationActivity>): String? =
+		on.get().findViewById<TextView>(com.google.android.material.R.id.snackbar_text)?.text?.toString()
 
 	private fun saveAndDestroy(
 		on: ActivityController<ConnectorConversationActivity>,
 		finish: Boolean = false,
 		clearProcessDirs: Boolean = false,
+		afterSave: () -> Unit = {},
 	): Bundle = Bundle().also {
 		on.pause().stop().saveInstanceState(it)
+		afterSave()
 		if (finish) on.get().finish()
 		on.destroy()
 		ShadowLooper.idleMainLooper()
@@ -433,10 +455,8 @@ class ConnectorImageUploadTest {
 				name = "Cam"
 			}
 		}
-		shadowOf(app.packageManager).addResolveInfoForIntent(
-			Intent(MediaStore.ACTION_IMAGE_CAPTURE),
-			info,
-		)
+		shadowOf(app.packageManager)
+			.addResolveInfoForIntent(Intent(MediaStore.ACTION_IMAGE_CAPTURE), info)
 	}
 
 	private fun AttachmentConfirmHarness.capture(
