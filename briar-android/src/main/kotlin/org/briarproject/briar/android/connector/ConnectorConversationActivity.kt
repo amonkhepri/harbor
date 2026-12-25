@@ -1779,8 +1779,12 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	internal data class RoomMemberRow(val member: ConnectorRoomMembers.Member, val label: String)
 
-	internal fun bindMemberFilter(content: MemberListView, page: ConnectorRoomMembers.MemberPage) {
-		renderRoomMembers(content, page, content.filter.text.toString().trim())
+	internal fun bindMemberFilter(
+		content: MemberListView,
+		page: ConnectorRoomMembers.MemberPage,
+		ownUserId: String? = null,
+	) {
+		renderRoomMembers(content, page, content.filter.text.toString().trim(), ownUserId)
 		if (page.members.isEmpty()) {
 			content.filter.visibility = View.GONE
 			content.count.visibility = View.GONE
@@ -1794,7 +1798,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
 				override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
 				override fun afterTextChanged(s: Editable?) {
-					renderRoomMembers(content, page, s?.toString().orEmpty().trim())
+					renderRoomMembers(content, page, s?.toString().orEmpty().trim(), ownUserId)
 				}
 			},
 		)
@@ -1804,6 +1808,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		content: MemberListView,
 		page: ConnectorRoomMembers.MemberPage,
 		query: String,
+		ownUserId: String?,
 	) {
 		if (page.members.isEmpty()) {
 			content.showStatus(getString(R.string.connector_room_members_empty))
@@ -1837,7 +1842,12 @@ class ConnectorConversationActivity : BriarActivity() {
 				ConnectorRoomMembers.Membership.INVITED ->
 					getString(R.string.connector_room_member_invited, baseLabel)
 			}
-			RoomMemberRow(member, label)
+			val marked = if (member.userId == ownUserId) {
+				getString(R.string.connector_room_member_you, label)
+			} else {
+				label
+			}
+			RoomMemberRow(member, marked)
 		}
 		val header = R.string.connector_room_members_loaded_only
 			.takeIf { query.isNotEmpty() }
@@ -2292,7 +2302,7 @@ class ConnectorConversationActivity : BriarActivity() {
 						retryButton?.isEnabled = true
 					} else {
 						loadedMembers = page.members.isNotEmpty()
-						bindMemberFilter(content, page)
+						bindMemberFilter(content, page, ownUserId)
 						retryButton?.visibility = View.GONE
 						retryButton?.isEnabled = false
 					}
