@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_inbox_muted_badge">%1$s · Muted</string>
+	<string name="matrix_inbox_muted_content_description">%1$s, muted</string>
+</resources>

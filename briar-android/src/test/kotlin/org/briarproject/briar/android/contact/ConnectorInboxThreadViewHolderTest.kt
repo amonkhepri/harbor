@@ -463,6 +463,30 @@ class ConnectorInboxThreadViewHolderTest {
 		}
 	}
 
+	@Test
+	fun mutedLabelShowsOnlyOnJoinedMatrixRowsWithAccessibleTextAndResetsOnRecycle() {
+		val holder = createHolder()
+		val badge = holder.itemView.findViewById<TextView>(R.id.connectorThreadBadge)
+
+		holder.bind(matrixItem(null).copy(isMuted = true)) { _, _ -> }
+		assertEquals("Matrix · Muted", badge.text.toString())
+		assertEquals("Matrix, muted", badge.contentDescription.toString())
+
+		val unmutedRows = listOf(
+			matrixItem(null).copy(isMuted = false) to "Matrix",
+			matrixItem(null).copy(isMuted = null) to "Matrix",
+			matrixItem(null).copy(isInvited = true, isMuted = true) to "Matrix",
+			telegramItem(null).copy(isMuted = true) to "Telegram",
+			FakeConnectorInboxThreadItem(isMuted = true) to "Messenger",
+		)
+		for ((item, expectedLabel) in unmutedRows) {
+			holder.bind(matrixItem(null).copy(isMuted = true)) { _, _ -> }
+			holder.bind(item) { _, _ -> }
+			assertEquals(expectedLabel, badge.text.toString())
+			assertNull(badge.contentDescription)
+		}
+	}
+
 	private fun setDraft(draft: String) =
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "123", draft)
 

@@ -77,7 +77,20 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			if (isMatrixGroup(item)) ColorStateList.valueOf(Color.WHITE) else null
 		sourceIcon.contentDescription =
 			sourceContentDescription(sourceIcon.resources, item)
-		badge.text = sourceLabel(item)
+		val muted = isMutedMatrixRoom(item)
+		badge.text = if (muted) {
+			badge.resources.getString(R.string.matrix_inbox_muted_badge, sourceLabel(item))
+		} else {
+			sourceLabel(item)
+		}
+		badge.contentDescription = if (muted) {
+			badge.resources.getString(
+				R.string.matrix_inbox_muted_content_description,
+				sourceLabel(item),
+			)
+		} else {
+			null
+		}
 		val unreadCount = item.unreadCount
 		if (!item.isInvited &&
 			item.connectorSource.id == ConnectorSources.MATRIX_ID &&
@@ -262,6 +275,10 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 
 		fun isMatrixGroup(item: ConnectorInboxThreadItem): Boolean =
 			item.connectorSource.id == ConnectorSources.MATRIX_ID && item.isDirect == false
+
+		fun isMutedMatrixRoom(item: ConnectorInboxThreadItem): Boolean = !item.isInvited &&
+			item.connectorSource.id == ConnectorSources.MATRIX_ID &&
+			item.isMuted == true
 
 		fun dateVisibility(item: ConnectorInboxThreadItem): Int =
 			if (!item.isInvited && item.latestActivityMillis > 0) View.VISIBLE else View.GONE

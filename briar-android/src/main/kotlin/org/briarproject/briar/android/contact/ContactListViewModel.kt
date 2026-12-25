@@ -19,9 +19,12 @@ import org.briarproject.bramble.api.system.AndroidExecutor
 import org.briarproject.briar.api.android.AndroidNotificationManager
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter
+import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
+import org.briarproject.briar.api.connector.ConnectorThread
+import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.conversation.ConversationManager
 import org.briarproject.briar.api.identity.AuthorManager
@@ -84,6 +87,18 @@ internal class ContactListViewModel @Inject constructor(
 	/** Set on the UI thread when remote activity arrives while a load is in flight. */
 	private var remoteRefreshPending = false
 
+	private val itemsPublishLock = Any()
+
+	@Volatile
+	private var loadGeneration = 0L
+	private var lastMatrixMuteFence: Any? = null
+
+	private fun bumpLoadGeneration(clearMatrixFence: Boolean = false): Long =
+		synchronized(itemsPublishLock) {
+			if (clearMatrixFence) lastMatrixMuteFence = null
+			++loadGeneration
+		}
+
 	fun setSourceFilter(filter: InboxSourceFilter) {
 		if (_sourceFilter.value != filter) {
 			_sourceFilter.value = filter
@@ -92,6 +107,7 @@ internal class ContactListViewModel @Inject constructor(
 
 	override fun onCleared() {
 		super.onCleared()
+		bumpLoadGeneration(clearMatrixFence = true)
 		roomObservers.close()
 		matrixNotifications.close()
 	}
@@ -230,6 +246,7 @@ internal class ContactListViewModel @Inject constructor(
 		val (connectors, disabled) = connectorRegistry.connectors.partition { it.isEnabled() }
 		disabled.forEach { roomObservers.clear(it.source) }
 		if (connectors.isEmpty()) {
+			bumpLoadGeneration(clearMatrixFence = true)
 			_connectorAvailabilityStates.value = emptyMap()
 			_connectorThreadItems.value = emptyList()
 			if (_sourceFilter.value != InboxSourceFilter.All) {
@@ -240,6 +257,9 @@ internal class ContactListViewModel @Inject constructor(
 		val previousItems = _connectorThreadItems.value.orEmpty().groupBy {
 			it.connectorSource
 		}
+		val generation = bumpLoadGeneration(
+			clearMatrixFence = disabled.any { it.source == ConnectorSources.MATRIX },
+		)
 		_connectorAvailabilityStates.value = connectors.associate {
 			it.source to LOADING
 		}
@@ -247,6 +267,7 @@ internal class ContactListViewModel @Inject constructor(
 			ioExecutor.execute {
 				val items = ArrayList<ConnectorInboxThreadItem>()
 				val states = LinkedHashMap<ConnectorSource, ConnectorInboxAvailabilityState>()
+				var matrixLoad: Triple<ReadOnlyConnector, Any?, List<ConnectorThread>>? = null
 				connectors.forEach { connector ->
 					try {
 						if (connector.source == ConnectorSources.MATRIX) matrixAuthSession.start()
@@ -267,30 +288,101 @@ internal class ContactListViewModel @Inject constructor(
 							connector.isSessionExpired() -> SESSION_EXPIRED
 							else -> EMPTY
 						}
-						threads.mapTo(items, ::GenericConnectorInboxThreadItem)
+						val prevMuted = if (connector.source == ConnectorSources.MATRIX &&
+							connector is ConnectorRoomNotifications &&
+							fence != null &&
+							synchronized(itemsPublishLock) { fence === lastMatrixMuteFence }
+						) {
+							previousItems[connector.source].orEmpty()
+								.associate { it.connectorThreadId to it.isMuted }
+						} else {
+							emptyMap()
+						}
+						threads.mapTo(items) { t ->
+							GenericConnectorInboxThreadItem(t, if (t.isInvited) null else prevMuted[t.threadId])
+						}
 						roomObservers.update(connector, fence, threads)
-						try {
-							matrixNotifications.update(connector, fence, threads) {
-								connector.isAuthorized() && sessionFence(connector.source) === fence
-							}
-						} catch (e: RuntimeException) {
-							// Notification failure must not discard the loaded inbox.
+						if (connector.source == ConnectorSources.MATRIX) {
+							matrixLoad = Triple(connector, fence, threads)
 						}
 					} catch (e: RuntimeException) {
 						states[connector.source] = LOAD_FAILED
 						items.addAll(previousItems[connector.source].orEmpty())
 					}
 				}
-				_connectorThreadItems.postValue(items)
-				_connectorAvailabilityStates.postValue(states)
+				val published = synchronized(itemsPublishLock) {
+					if (generation != loadGeneration || roomObservers.isClosed) return@synchronized false
+					when (states[ConnectorSources.MATRIX]) {
+						SESSION_EXPIRED, ACCOUNT_UNAVAILABLE -> lastMatrixMuteFence = null
+						else -> matrixLoad?.let { lastMatrixMuteFence = it.second }
+					}
+					_connectorThreadItems.postValue(items)
+					_connectorAvailabilityStates.postValue(states)
+					true
+				}
+				if (!published) return@execute
 				// Queued after the posted values, so the LOADING guard is already cleared.
 				androidExecutor.runOnUiThread(Runnable(::runPendingRemoteRefresh))
+				matrixLoad?.let { (connector, fence, threads) ->
+					(connector as? ConnectorRoomNotifications)?.let {
+						loadMatrixMutedStates(generation, items, connector, fence, it)
+					}
+					try {
+						matrixNotifications.update(connector, fence, threads) {
+							connector.isAuthorized() && sessionFence(connector.source) === fence
+						}
+					} catch (e: RuntimeException) {
+						// Notification failure must not discard the loaded inbox.
+					}
+				}
 			}
 		} catch (_: RuntimeException) {
 			_connectorAvailabilityStates.value = connectors.associate { it.source to LOAD_FAILED }
 			remoteRefreshPending = false
 		}
 	}
+
+	private fun loadMatrixMutedStates(
+		generation: Long,
+		initialItems: List<ConnectorInboxThreadItem>,
+		connector: ReadOnlyConnector,
+		fence: Any?,
+		notifications: ConnectorRoomNotifications,
+	) {
+		val currentItems = ArrayList(initialItems)
+		for (index in currentItems.indices) {
+			val item = currentItems[index] as? GenericConnectorInboxThreadItem ?: continue
+			if (item.connectorSource != ConnectorSources.MATRIX || item.isInvited) continue
+			if (!isMuteReadCurrent(generation, connector, fence)) return
+			val muted = try {
+				notifications.prepareRoomNotifications(item.connectorThreadId)
+					?.takeIf { it.isCurrent() }
+					?.let { prepared -> prepared.readMuted()?.takeIf { prepared.isCurrent() } }
+			} catch (_: RuntimeException) {
+				null
+			}
+			if (item.isMuted == muted) continue
+			currentItems[index] = item.copy(isMuted = muted)
+			val snapshot = ArrayList(currentItems)
+			val posted = synchronized(itemsPublishLock) {
+				if (!isMuteReadCurrent(generation, connector, fence)) return@synchronized false
+				_connectorThreadItems.postValue(snapshot)
+				true
+			}
+			if (!posted) return
+		}
+	}
+
+	private fun isMuteReadCurrent(
+		generation: Long,
+		connector: ReadOnlyConnector,
+		fence: Any?,
+	): Boolean = generation == loadGeneration &&
+		!roomObservers.isClosed &&
+		connector.isEnabled() &&
+		!connector.isSessionExpired() &&
+		connector.isAuthorized() &&
+		sessionFence(ConnectorSources.MATRIX) === fence
 
 	/**
 	 * Identity of the current Matrix auth snapshot. Every sign-in, restore or expiry

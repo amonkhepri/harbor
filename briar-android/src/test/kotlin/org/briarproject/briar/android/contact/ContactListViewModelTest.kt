@@ -32,6 +32,8 @@ import org.briarproject.briar.matrix.MatrixStoreConfigurationProvider
 import org.briarproject.briar.matrix.DirectMatrixClientSessionDelegateFactory
 import org.briarproject.briar.matrix.ReflectiveMatrixHomeserverDiscoveryClient
 import org.briarproject.briar.android.AndroidExecutorTestImpl
+import org.briarproject.briar.api.connector.ConnectorRoomNotifications
+import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.connector.ConnectorRoomObserver
 import org.briarproject.briar.api.connector.ConnectorRoomObserver.RoomSubscription
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -39,6 +41,8 @@ import org.briarproject.briar.api.matrix.MatrixAuthSession.Snapshot
 import org.junit.After
 import org.matrix.rustcomponents.sdk.EventOrTransactionId
 import org.matrix.rustcomponents.sdk.FakeTimelineEventSpec
+import org.matrix.rustcomponents.sdk.NotificationSettings
+import org.matrix.rustcomponents.sdk.RoomNotificationMode
 import org.matrix.rustcomponents.sdk.TimelineDiff
 import org.matrix.rustcomponents.sdk.TimelineItem
 import org.mockito.Mockito.RETURNS_DEFAULTS
@@ -50,12 +54,15 @@ import org.mockito.Mockito.withSettings
 import org.junit.rules.TemporaryFolder
 import org.matrix.rustcomponents.sdk.FakeMatrixSdkState
 import org.matrix.rustcomponents.sdk.FakeRoomSpec
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.mockito.Mockito.mock
@@ -70,7 +77,10 @@ class ContactListViewModelTest {
 	val testFolder = TemporaryFolder()
 
 	@After
-	fun resetSdk() = FakeMatrixSdkState.reset()
+	fun resetSdk() {
+		FakeMatrixSdkState.reset()
+		NotificationSettings.modes.clear()
+	}
 
 	@Test
 	fun `rejected invitation actions report failure and permit retry`() {
@@ -842,6 +852,185 @@ class ContactListViewModelTest {
 			setOf("matrix:!new:example", "matrix:!room:example"),
 			viewModel.connectorThreadItems.value?.map { it.stableId }?.toSet(),
 		)
+	}
+
+	@Test
+	fun `matrix inbox reads mute state for joined rooms only and isolates unknown or failed reads`() {
+		val queried = mutableListOf<String>()
+		var returnUnknown = false
+		val responses = mapOf<String, () -> PreparedNotifications?>(
+			"!muted:example" to { preparedMuted { true } },
+			"!unmuted:example" to { preparedMuted { false } },
+			"!unknown:example" to { preparedMuted { null } },
+			"!unprepared:example" to { null },
+			"!failed:example" to { preparedMuted { error("read failed") } },
+		)
+		val threads = (responses.keys + "!invited:example").map { id ->
+			connectorThread(ConnectorSources.MATRIX, id).copy(isInvited = id == "!invited:example")
+		}
+		val matrix = notificationsConnector(threads) { id ->
+			queried.add(id)
+			if (returnUnknown) preparedMuted { null } else responses[id]?.invoke()
+		}
+		val telegram = notificationsConnector(
+			listOf(connectorThread(ConnectorSources.TELEGRAM, "7")),
+			ConnectorSources.TELEGRAM,
+		) { id ->
+			queried.add(id)
+			preparedMuted { true }
+		}
+		val vm = createViewModel(matrix, telegram, matrixAuthSession = readyMatrixSession())
+
+		vm.loadConnectorThreads()
+		assertEquals(
+			mapOf(
+				"matrix:!muted:example" to true,
+				"matrix:!unmuted:example" to false,
+				"matrix:!unknown:example" to null,
+				"matrix:!unprepared:example" to null,
+				"matrix:!failed:example" to null,
+				"matrix:!invited:example" to null,
+				"telegram:7" to null,
+			),
+			mutedById(vm),
+		)
+		assertEquals(
+			mapOf(ConnectorSources.MATRIX to NONE, ConnectorSources.TELEGRAM to NONE),
+			vm.connectorAvailabilityStates.value,
+		)
+		assertEquals(false, "!invited:example" in queried)
+		assertEquals(false, "7" in queried)
+
+		returnUnknown = true
+		vm.loadConnectorThreads()
+		assertEquals(null, mutedById(vm)["matrix:!muted:example"])
+	}
+
+	@Test
+	fun `matrix room connector populates muted state and sign-out clears it across sessions`() {
+		val fixture = MatrixInboxFixture()
+		val session = fixture.session()
+		fun signIn() {
+			session.submitHomeserver("matrix.invalid")
+			session.submitCredentials("fixture-user", "fixture-password")
+		}
+		session.start()
+		signIn()
+		val connector = fixture.connector(session)
+		FakeMatrixSdkState.roomsToReturn = listOf(
+			FakeRoomSpec("!muted:example", "Muted", isDirect = false),
+			FakeRoomSpec("!open:example", "Open", isDirect = true),
+		)
+		NotificationSettings.modes["!muted:example"] = RoomNotificationMode.MUTE
+		NotificationSettings.modes["!open:example"] = RoomNotificationMode.ALL_MESSAGES
+		val vm = createViewModel(connector, matrixAuthSession = session)
+
+		vm.loadConnectorThreads()
+		assertEquals(
+			mapOf("matrix:!muted:example" to true, "matrix:!open:example" to false),
+			mutedById(vm),
+		)
+		session.logout()
+		vm.loadConnectorThreads()
+		assertEquals(emptyList<ConnectorInboxThreadItem>(), vm.connectorThreadItems.value)
+		assertEquals(
+			ACCOUNT_UNAVAILABLE,
+			vm.connectorAvailabilityStates.value?.get(ConnectorSources.MATRIX),
+		)
+
+		NotificationSettings.modes["!muted:example"] = RoomNotificationMode.ALL_MESSAGES
+		clearOpenedStoresGuard()
+		signIn()
+		vm.loadConnectorThreads()
+		assertEquals(false, mutedById(vm)["matrix:!muted:example"])
+		session.close()
+	}
+
+	@Test
+	fun `slow mute read does not hold inbox in loading and ignores results after sign-out`() {
+		val executor = Executors.newCachedThreadPool()
+		try {
+			var started = CountDownLatch(1)
+			var release = CountDownLatch(1)
+			val matrix =
+				notificationsConnector(listOf(connectorThread(ConnectorSources.MATRIX, "!slow:example"))) {
+					preparedMuted {
+						started.countDown()
+						assertTrue(release.await(5, TimeUnit.SECONDS))
+						true
+					}
+				}
+			val session = readyMatrixSession()
+			val vm = createViewModel(matrix, matrixAuthSession = session, ioExecutor = executor)
+			val mutedPublished = CountDownLatch(1)
+			vm.connectorThreadItems.observeForever {
+				if (it.singleOrNull()?.isMuted == true) mutedPublished.countDown()
+			}
+			vm.loadConnectorThreads()
+			assertTrue(started.await(5, TimeUnit.SECONDS))
+			assertEquals(NONE, vm.connectorAvailabilityStates.value?.get(ConnectorSources.MATRIX))
+			assertEquals(null, vm.connectorThreadItems.value?.single()?.isMuted)
+
+			release.countDown()
+			assertTrue(mutedPublished.await(5, TimeUnit.SECONDS))
+			assertEquals(true, vm.connectorThreadItems.value?.single()?.isMuted)
+
+			started = CountDownLatch(1)
+			release = CountDownLatch(1)
+			val cleared = CountDownLatch(1)
+			vm.connectorAvailabilityStates.observeForever {
+				if (it[ConnectorSources.MATRIX] == ACCOUNT_UNAVAILABLE) cleared.countDown()
+			}
+			vm.loadConnectorThreads()
+			assertTrue(started.await(5, TimeUnit.SECONDS))
+			`when`(matrix.isAuthorized()).thenReturn(false)
+			`when`(session.getSnapshot()).thenReturn(
+				Snapshot(MatrixAuthState.HOMESERVER_ENTRY, RecoverableErrorDetail.NONE, null),
+			)
+			vm.loadConnectorThreads()
+			assertTrue(cleared.await(5, TimeUnit.SECONDS))
+			release.countDown()
+			executor.shutdown()
+			assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS))
+			assertEquals(emptyList<ConnectorInboxThreadItem>(), vm.connectorThreadItems.value)
+		} finally {
+			executor.shutdownNow()
+		}
+	}
+
+	private fun mutedById(vm: ContactListViewModel) =
+		vm.connectorThreadItems.value!!.associate { it.stableId to it.isMuted }
+
+	private fun readyMatrixSession() = mock(MatrixAuthSession::class.java).also { session ->
+		`when`(session.getSnapshot()).thenReturn(
+			Snapshot(MatrixAuthState.READY, RecoverableErrorDetail.NONE, "https://a"),
+		)
+	}
+
+	private fun notificationsConnector(
+		threads: List<ConnectorThread>,
+		source: ConnectorSource = ConnectorSources.MATRIX,
+		prepare: (String) -> PreparedNotifications?,
+	) = mock(
+		ReadOnlyConnector::class.java,
+		withSettings().extraInterfaces(ConnectorRoomNotifications::class.java).defaultAnswer {
+			if (it.method.name == "prepareRoomNotifications") {
+				prepare(it.getArgument(0))
+			} else {
+				RETURNS_DEFAULTS.answer(it)
+			}
+		},
+	).also { c ->
+		`when`(c.source).thenReturn(source)
+		`when`(c.isEnabled()).thenReturn(true)
+		`when`(c.isAuthorized()).thenReturn(true)
+		`when`(c.getRecentThreads(20)).thenReturn(threads)
+	}
+
+	private fun preparedMuted(read: () -> Boolean?) = object : PreparedNotifications {
+		override fun isCurrent() = true
+		override fun readMuted() = read()
+		override fun setMuted(muted: Boolean): Boolean? = null
 	}
 
 	private fun connector(source: ConnectorSource, thread: ConnectorThread) =

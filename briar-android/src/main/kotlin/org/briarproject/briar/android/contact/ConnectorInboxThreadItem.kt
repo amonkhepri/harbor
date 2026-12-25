@@ -29,6 +29,9 @@ interface ConnectorInboxThreadItem : InboxThreadItem {
 	val isInvited: Boolean
 		get() = false
 
+	val isMuted: Boolean?
+		get() = null
+
 	override val stableId: String
 		get() = "${connectorSource.id}:$connectorThreadId"
 
