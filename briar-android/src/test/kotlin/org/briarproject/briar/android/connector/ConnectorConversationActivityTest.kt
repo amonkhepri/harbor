@@ -33,6 +33,7 @@ import androidx.appcompat.view.menu.MenuBuilder
 import androidx.appcompat.view.menu.MenuItemImpl
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentController
+import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.savedstate.SavedStateRegistryController
 import org.briarproject.briar.R
@@ -2625,8 +2626,9 @@ class ConnectorConversationActivityTest {
 		val first = open("!first:example.org")
 		assertFalse(shown(first.get()))
 		toggle(first.get())
-		val stored = first.get().getPreferences(Context.MODE_PRIVATE)
-		assertEquals(mapOf("exactTimes" to true), stored.all)
+		val stored = PreferenceManager.getDefaultSharedPreferences(app)
+		assertEquals(mapOf("connector.EXACT_TIMES" to true), stored.all)
+		assertTrue(first.get().getPreferences(Context.MODE_PRIVATE).all.isEmpty())
 		first.pause().stop().destroy()
 
 		val reopened = open("!first:example.org")
@@ -2638,10 +2640,19 @@ class ConnectorConversationActivityTest {
 		val other = open("!second:example.org")
 		assertTrue(shown(other.get()))
 		toggle(other.get())
-		assertEquals(mapOf("exactTimes" to false), stored.all)
+		assertEquals(mapOf("connector.EXACT_TIMES" to false), stored.all)
 		other.pause().stop().destroy()
 
-		assertFalse(shown(open("!first:example.org").get()))
+		val afterToggleOff = open("!first:example.org")
+		assertFalse(shown(afterToggleOff.get()))
+		toggle(afterToggleOff.get())
+		assertTrue(shown(afterToggleOff.get()))
+		afterToggleOff.pause().stop().destroy()
+
+		assertTrue(stored.edit().clear().commit())
+		val afterClear = open("!first:example.org")
+		assertFalse(shown(afterClear.get()))
+		afterClear.pause().stop().destroy()
 	}
 
 	@Test

@@ -56,6 +56,7 @@ import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.snackbar.Snackbar
@@ -519,7 +520,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_REPLY_TO_ID = "replyToId"
 		private const val STATE_REPLY_PREVIEW = "replyPreview"
 		private const val STATE_LAST_MENTION_ID = "lastMentionId"
-		private const val PREF_EXACT_TIMES = "exactTimes"
+		private const val PREF_EXACT_TIMES = "connector.EXACT_TIMES"
 		private const val STATE_MEMBERS_ROOM = "membersRoom"
 		private const val STATE_MEMBERS_FILTER = "membersFilter"
 		private const val STATE_FORWARD_MESSAGE_ID = "forwardMessageId"
@@ -1299,8 +1300,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun applyExactTimesChoice() {
+		// Default preferences are cleared when the account is deleted.
 		adapter.showExactTimes = connector?.source?.id == ConnectorSources.MATRIX_ID &&
-			getPreferences(MODE_PRIVATE).getBoolean(PREF_EXACT_TIMES, false)
+			PreferenceManager.getDefaultSharedPreferences(this).getBoolean(PREF_EXACT_TIMES, false)
 	}
 
 	private var jumpToDayItem: MenuItem? = null
@@ -1341,7 +1343,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			.setOnMenuItemClickListener {
 				adapter.showExactTimes = !adapter.showExactTimes
 				it.isChecked = adapter.showExactTimes
-				getPreferences(MODE_PRIVATE).edit()
+				PreferenceManager.getDefaultSharedPreferences(this).edit()
 					.putBoolean(PREF_EXACT_TIMES, adapter.showExactTimes)
 					.apply()
 				true
