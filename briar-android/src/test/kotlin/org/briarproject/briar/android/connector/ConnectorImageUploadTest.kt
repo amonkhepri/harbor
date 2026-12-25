@@ -425,6 +425,63 @@ class ConnectorImageUploadTest {
 		assertNull(dialog(afterSentDeath))
 	}
 
+	@Test
+	@Config(sdk = [28], application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun takePhotoSurvivesProcessDeathBeforeSessionIsAuthorized() = with(AttachmentConfirmHarness()) {
+		val photo = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2)
+		val first = openWithCamera()
+		chooseTakePhoto(first)
+		val dir = captureDirs(first).single()
+		val saved = saveAndDestroy(first, clearProcessDirs = true)
+		File(dir, "photo.jpg").writeBytes(photo)
+
+		connector.authorized = false
+		val restored = Robolectric.buildActivity(
+			ConnectorConversationActivity::class.java,
+			intent(roomId),
+		).also {
+			it.get().setTheme(R.style.BriarTheme)
+			it.create(saved).start()
+		}
+		capture(restored, Activity.RESULT_OK, launch = false)
+		restored.resume().visible()
+		ShadowLooper.idleMainLooper()
+		assertEquals(listOf(dir), captureDirs(restored))
+		assertTrue(dialog(restored)!!.isShowing)
+		assertNull(snackbarText(restored))
+		assertEquals(0, connector.imageSends)
+
+		val recreated = recreate(restored)
+		assertEquals(listOf(dir), captureDirs(recreated))
+		assertTrue(dialog(recreated)!!.isShowing)
+
+		connector.authorized = true
+		click(recreated, DialogInterface.BUTTON_POSITIVE)
+		assertEquals(1, connector.imageSends)
+		assertArrayEquals(photo, connector.lastImageBytes)
+		assertTrue(captureDirs(recreated).isEmpty())
+
+		val retryPhoto = byteArrayOf(3, 4, 5)
+		chooseTakePhoto(recreated)
+		val retryDir = captureDirs(recreated).single()
+		val retrySaved = saveAndDestroy(recreated, clearProcessDirs = true)
+		File(retryDir, "photo.jpg").writeBytes(retryPhoto)
+
+		connector.authorized = false
+		val unauthorized = open(retrySaved)
+		capture(unauthorized, Activity.RESULT_OK, launch = false)
+		click(unauthorized, DialogInterface.BUTTON_POSITIVE)
+		assertEquals(1, connector.imageSends)
+		assertEquals(listOf(retryDir), captureDirs(unauthorized))
+		assertEquals(text(R.string.connector_image_failed), snackbarText(unauthorized))
+
+		connector.authorized = true
+		retry(unauthorized)
+		assertEquals(2, connector.imageSends)
+		assertArrayEquals(retryPhoto, connector.lastImageBytes)
+		assertTrue(captureDirs(unauthorized).isEmpty())
+	}
+
 	private fun snackbarText(on: ActivityController<ConnectorConversationActivity>): String? =
 		on.get().findViewById<TextView>(com.google.android.material.R.id.snackbar_text)?.text?.toString()
 
@@ -603,12 +660,13 @@ internal class AttachmentConfirmHarness {
 		ConnectorImageSender,
 		ConnectorFileSender {
 		var succeed = true
+		var authorized = true
 		var imageSends = 0
 		var fileSends = 0
 		var lastImageBytes: ByteArray? = null
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
-		override fun isAuthorized() = true
+		override fun isAuthorized() = authorized
 		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
 		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
 			ConnectorMessageReadResult.Success(emptyList())

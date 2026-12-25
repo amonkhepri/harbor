@@ -4027,16 +4027,17 @@ class ConnectorConversationActivity : BriarActivity() {
 		val dir = imageUpload.swapCapture(null) ?: return
 		val uri = if (result.resultCode == RESULT_OK) readyCaptureUri(dir) else null
 		when {
-			result.resultCode == RESULT_CANCELED -> deleteRetainedDownloadDir(dir)
-			uri == null -> {
+			result.resultCode == RESULT_CANCELED || isFinishing || isDestroyed ->
+				deleteRetainedDownloadDir(dir)
+			uri == null ||
+				sendInFlight ||
+				supportFragmentManager.isStateSaved ||
+				connector?.isEnabled() != true ||
+				imageSender == null ||
+				!hasValidThreadId(threadId) -> {
 				deleteRetainedDownloadDir(dir)
 				showTakePhotoError(R.string.connector_take_photo_failed)
 			}
-			isFinishing ||
-				isDestroyed ||
-				!canSendImage() ||
-				sendInFlight ||
-				supportFragmentManager.isStateSaved -> deleteRetainedDownloadDir(dir)
 			else -> {
 				val grant = ConnectorImageGrant(captureDir = dir)
 				imageUpload.holdUnconfirmed(uri.toString(), grant)
