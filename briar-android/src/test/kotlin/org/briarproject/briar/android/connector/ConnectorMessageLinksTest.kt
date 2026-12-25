@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.os.Looper
 import android.text.Spannable
 import android.text.style.ClickableSpan
@@ -12,6 +13,7 @@ import android.view.ViewConfiguration
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.FragmentActivity
 import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
@@ -31,6 +33,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowToast
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
@@ -593,6 +597,99 @@ class ConnectorMessageLinksTest {
 
 		assertEquals(1, longClicks)
 		assertNull(shadowOf(activity).nextStartedActivity)
+	}
+
+	@Test
+	fun testEmailAddressesConfirmTheFullAddressBeforeOpeningMail() {
+		val accepted = mapOf(
+			"alice@example.org" to "alice@example.org",
+			"write to alice@example.org." to "alice@example.org",
+			"(a.b+c_d%e-f@mail.example.co.uk), ok?" to "a.b+c_d%e-f@mail.example.co.uk",
+			"<o'brien@example.org>!" to "o'brien@example.org",
+			"'bob@example.org': hi" to "bob@example.org",
+		)
+		for ((message, address) in accepted) {
+			val (activity, spans, textView) = emailSpans(message)
+			if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+				assertEquals(message, 0, spans.size)
+				continue
+			}
+			spans.single().onClick(textView)
+			val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+			shadowOf(Looper.getMainLooper()).idle()
+			assertEquals(
+				"Write an email to $address?",
+				dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+			)
+			assertNull("Nothing opens before confirming", shadowOf(activity).nextStartedActivity)
+			dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+			shadowOf(Looper.getMainLooper()).idle()
+			val started = shadowOf(activity).nextStartedActivity
+			assertEquals(message, Intent.ACTION_SENDTO, started.action)
+			assertEquals(message, "mailto", started.data!!.scheme)
+			assertEquals(message, address, started.data!!.schemeSpecificPart)
+		}
+	}
+
+	@Test
+	fun testMatrixIdsUrlsAndMalformedAddressesAreNotEmailLinks() {
+		val rejected = listOf(
+			"@alice:example.org",
+			"#room:example.org",
+			"mail@alice:example.org",
+			"alice@example.org:8448",
+			"https://alice@example.org",
+			"https://example.org/?to=(alice@example.org)",
+			"example.org/alice@example.org",
+			"mailto:alice@example.org",
+			"a*alice@example.org",
+			"jos\u00e9@example.org",
+			"alice@ex\u00e4mple.org",
+			"alice@example.org\u200B.evil",
+			"alice@localhost",
+			"alice@-example.org",
+			"alice..b@example.org",
+			"alice.@example.org",
+			"a".repeat(250) + "@example.org",
+		)
+		for (message in rejected) {
+			val textView = TextView(RuntimeEnvironment.getApplication())
+			textView.text = message
+			ConnectorMessageLinks.linkifyMatrixIds(textView, ConnectorSources.MATRIX)
+			val text = textView.text as? Spannable
+			val spans = text?.getSpans(0, text.length, ClickableSpan::class.java).orEmpty()
+			assertFalse(message, spans.any { it.javaClass.simpleName == "EmailSpan" })
+		}
+		assertEquals(0, emailSpans("alice@example.org", ConnectorSources.TELEGRAM).second.size)
+	}
+
+	@Test
+	fun testMissingMailAppShowsAnError() {
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
+		val (activity, spans, textView) = emailSpans("alice@example.org")
+		shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true)
+		spans.single().onClick(textView)
+		val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+		dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(shadowOf(activity).nextStartedActivity)
+		assertEquals(
+			activity.getString(R.string.error_start_activity),
+			ShadowToast.getTextOfLatestToast(),
+		)
+	}
+
+	private fun emailSpans(
+		message: String,
+		source: ConnectorSource = ConnectorSources.MATRIX,
+	): Triple<Activity, List<ClickableSpan>, TextView> {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val textView = TextView(activity)
+		textView.text = message
+		ConnectorMessageLinks.linkifyMatrixIds(textView, source)
+		val text = textView.text as? Spannable
+		val spans = text?.getSpans(0, text.length, ClickableSpan::class.java).orEmpty()
+		return Triple(activity, spans.toList(), textView)
 	}
 
 	/** Taps every Matrix ID span and returns the IDs Matrix setup was opened with. */

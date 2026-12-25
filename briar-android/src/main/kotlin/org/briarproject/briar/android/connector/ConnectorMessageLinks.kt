@@ -1,7 +1,9 @@
 package org.briarproject.briar.android.connector
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -19,9 +21,12 @@ import android.view.ViewConfiguration
 import android.view.ViewParent
 import android.widget.Button
 import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.FragmentActivity
 import org.briarproject.briar.BuildConfig
+import org.briarproject.briar.R
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.android.matrix.isDirectChatUserId
 import org.briarproject.briar.android.matrix.isRoomJoinDestination
@@ -74,10 +79,17 @@ internal object ConnectorMessageLinks {
 	)
 	private val DOTTED_NUMBER = Regex("[0-9.]+")
 
+	private const val MAX_EMAIL_LENGTH = 254
+	private val EMAIL_IN_TEXT = Pattern.compile(
+		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])[A-Za-z0-9_][A-Za-z0-9._%+\-']*@""" +
+			"""(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}""" +
+			"""(?=[\p{P}<>~`|]*(?:[\s\p{Z}]|$))""",
+	)
+
 	/**
 	 * Makes user IDs and room aliases written in a Matrix message open Matrix setup with the ID
-	 * typed in. Long press is left to the row, and IDs that are part of an address stay with the
-	 * address.
+	 * typed in, and email addresses ask before opening a mail app. Long press is left to the row,
+	 * and IDs or email addresses that are part of an address stay with the address.
 	 */
 	fun linkifyMatrixIds(textView: TextView, connectorSource: ConnectorSource) {
 		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
@@ -101,12 +113,59 @@ internal object ConnectorMessageLinks {
 			)
 			found = true
 		}
+		if (addEmailSpans(spannable)) found = true
 		if (!found) return
 		textView.text = spannable
 		textView.movementMethod = LinkTouchMovementMethod.getInstance()
 		textView.isFocusable = false
 		textView.isClickable = false
 		textView.isLongClickable = false
+	}
+
+	private fun addEmailSpans(spannable: Spannable): Boolean {
+		val matcher = EMAIL_IN_TEXT.matcher(spannable)
+		var found = false
+		while (matcher.find()) {
+			var index = matcher.start()
+			while (index > 0 && !spannable[index - 1].isWhitespace()) index--
+			// Anything wordlike earlier in the token means this is only part of an address.
+			val prefix = spannable.substring(index, matcher.start())
+			if (prefix.any { it.isLetterOrDigit() || it == '/' }) continue
+			val address = matcher.group()
+			val localPart = address.substringBefore('@')
+			if (address.length > MAX_EMAIL_LENGTH) continue
+			if (localPart.endsWith('.') || ".." in localPart) continue
+			spannable.setSpan(
+				EmailSpan(address),
+				matcher.start(),
+				matcher.end(),
+				Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+			)
+			found = true
+		}
+		return found
+	}
+
+	private class EmailSpan(private val address: String) : ClickableSpan() {
+		override fun onClick(widget: View) {
+			val context = widget.context
+			AlertDialog.Builder(context, R.style.BriarDialogTheme)
+				.setMessage(context.getString(R.string.connector_email_link_confirm, address))
+				.setPositiveButton(R.string.connector_email_link_open) { _, _ ->
+					openMailApp(context, address)
+				}
+				.setNegativeButton(R.string.cancel, null)
+				.show()
+		}
+
+		private fun openMailApp(context: Context, address: String) {
+			val uri = Uri.parse("mailto:" + Uri.encode(address, "@"))
+			try {
+				context.startActivity(Intent(Intent.ACTION_SENDTO, uri))
+			} catch (e: ActivityNotFoundException) {
+				Toast.makeText(context, R.string.error_start_activity, Toast.LENGTH_SHORT).show()
+			}
+		}
 	}
 
 	private fun isValidServer(host: String, port: String?): Boolean {
