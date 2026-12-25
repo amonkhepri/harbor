@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.TaskStackBuilder
 import org.briarproject.briar.R
@@ -175,11 +176,12 @@ internal class MatrixActiveNotifications(
 			.setContentTitle(app.getString(R.string.app_name))
 			.setContentText(
 				app.resources.getQuantityString(
-					R.plurals.private_message_notification_text,
+					R.plurals.matrix_message_notification_text,
 					count,
 					count,
 				),
 			)
+			.setCategory(NotificationCompat.CATEGORY_MESSAGE)
 			.setContentIntent(pending)
 			.build()
 		MatrixPostedNotifications.post(app, room.threadId, notification)

@@ -230,7 +230,9 @@ class MatrixActiveNotificationsTest {
 			Mockito.`when`(prefs.readMuted()).thenReturn(room.threadId == muted)
 		}
 		fun read(room: String, count: Int) {
-			val events = (0..count).map { message("$room-$it") }
+			val events = (0..count).map {
+				message("$room-$it").copy(text = "Secret body", sender = "Secret sender")
+			}
 			Mockito.`when`(connector.getRecentMessageReadResult(room, 50)).thenReturn(Success(events))
 		}
 		val session = Any()
@@ -246,16 +248,17 @@ class MatrixActiveNotificationsTest {
 			val active = manager.activeNotifications.associateBy { it.tag }
 			assertEquals(setOf("matrix:room-a", "matrix:room-b"), active.keys)
 			assertEquals(
-				"3 new private messages.",
+				"3 new Matrix messages.",
 				active.getValue("matrix:room-a").notification.extras.getCharSequence("android.text").toString(),
 			)
 			assertEquals(
-				"New private message.",
+				"New Matrix message.",
 				active.getValue("matrix:room-b").notification.extras.getCharSequence("android.text").toString(),
 			)
 			active.values.forEach {
 				val text = it.notification.extras.toString()
-				assertFalse(text.contains("Secret title"))
+				assertFalse(text.contains("Secret"))
+				assertEquals(Notification.CATEGORY_MESSAGE, it.notification.category)
 				assertFalse(text.contains("-1"))
 			}
 			listOf("room-a", "room-b").forEach { id ->
