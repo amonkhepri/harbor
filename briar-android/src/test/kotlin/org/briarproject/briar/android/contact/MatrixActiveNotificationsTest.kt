@@ -791,6 +791,7 @@ class MatrixActiveNotificationsTest {
 			},
 			ImmediateExecutor(),
 			Mockito.mock(MatrixAuthSession::class.java),
+			Mockito.mock(android.content.SharedPreferences::class.java),
 		)
 		val declineItem = GenericConnectorInboxThreadItem(invitation("inv-decline"))
 		val acceptItem = GenericConnectorInboxThreadItem(invitation("inv-accept"))

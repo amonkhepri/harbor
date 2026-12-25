@@ -1,6 +1,7 @@
 package org.briarproject.briar.android.contact
 
 import android.app.Application
+import android.content.SharedPreferences
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import org.briarproject.bramble.api.connection.ConnectionRegistry
 import org.briarproject.bramble.api.contact.ContactManager
@@ -53,6 +54,7 @@ import org.matrix.rustcomponents.sdk.TimelineDiff
 import org.matrix.rustcomponents.sdk.TimelineItem
 import org.mockito.Mockito.RETURNS_DEFAULTS
 import org.mockito.ArgumentMatchers.any
+import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.never
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
@@ -90,6 +92,38 @@ class ContactListViewModelTest {
 	fun resetSdk() {
 		FakeMatrixSdkState.reset()
 		NotificationSettings.modes.clear()
+	}
+
+	@Test
+	fun `each chosen source filter is restored before the first load`() {
+		val matrix = connector(ConnectorSources.MATRIX, connectorThread(ConnectorSources.MATRIX))
+		val telegram = connector(ConnectorSources.TELEGRAM, connectorThread())
+		val preferences = fakePreferences()
+		for (filter in listOf(
+			InboxSourceFilter.Matrix,
+			InboxSourceFilter.Telegram,
+			InboxSourceFilter.Briar,
+			InboxSourceFilter.All,
+		)) {
+			createViewModel(matrix, telegram, preferences = preferences).setSourceFilter(filter)
+			val restarted = createViewModel(matrix, telegram, preferences = preferences)
+			assertEquals(filter, restarted.sourceFilter.value)
+		}
+		verify(matrix, never()).getRecentThreads(20)
+	}
+
+	@Test
+	fun `unknown or disabled stored source filter falls back to all`() {
+		val matrix = connector(ConnectorSources.MATRIX, connectorThread(ConnectorSources.MATRIX))
+		val telegram = connector(ConnectorSources.TELEGRAM, connectorThread())
+		fun restored(id: String) =
+			createViewModel(matrix, telegram, preferences = fakePreferences(id)).sourceFilter.value
+		assertEquals(InboxSourceFilter.All, restored("unknown"))
+		`when`(matrix.isEnabled()).thenReturn(false)
+		assertEquals(InboxSourceFilter.All, restored(ConnectorSources.MATRIX_ID))
+		assertEquals(InboxSourceFilter.Telegram, restored(ConnectorSources.TELEGRAM_ID))
+		`when`(telegram.isEnabled()).thenReturn(false)
+		assertEquals(InboxSourceFilter.All, restored(ConnectorSources.TELEGRAM_ID))
 	}
 
 	@Test
@@ -1345,11 +1379,25 @@ class ContactListViewModelTest {
 		ConnectorMessageType.TEXT,
 	)
 
+	private fun fakePreferences(initial: String? = null): SharedPreferences {
+		var stored = initial
+		val preferences = mock(SharedPreferences::class.java)
+		val editor = mock(SharedPreferences.Editor::class.java)
+		`when`(preferences.getString(anyString(), any())).thenAnswer { stored }
+		`when`(preferences.edit()).thenReturn(editor)
+		`when`(editor.putString(anyString(), anyString())).thenAnswer {
+			stored = it.getArgument(1)
+			editor
+		}
+		return preferences
+	}
+
 	private fun createViewModel(
 		vararg registeredConnectors: ReadOnlyConnector,
 		matrixAuthSession: MatrixAuthSession = mock(MatrixAuthSession::class.java),
 		ioExecutor: Executor = ImmediateExecutor(),
 		androidExecutor: AndroidExecutor = mock(AndroidExecutor::class.java),
+		preferences: SharedPreferences = fakePreferences(),
 	) = ContactListViewModel(
 		mock(Application::class.java),
 		ImmediateExecutor(),
@@ -1367,5 +1415,6 @@ class ContactListViewModelTest {
 		},
 		ioExecutor,
 		matrixAuthSession,
+		preferences,
 	)
 }

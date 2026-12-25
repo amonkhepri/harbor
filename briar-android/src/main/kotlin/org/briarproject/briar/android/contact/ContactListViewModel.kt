@@ -1,6 +1,7 @@
 package org.briarproject.briar.android.contact
 
 import android.app.Application
+import android.content.SharedPreferences
 import androidx.annotation.UiThread
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
@@ -55,6 +56,7 @@ internal class ContactListViewModel @Inject constructor(
 	private val connectorRegistry: ConnectorRegistry,
 	@IoExecutor private val ioExecutor: Executor,
 	private val matrixAuthSession: MatrixAuthSession,
+	private val preferences: SharedPreferences,
 ) : ContactsViewModel(
 	application,
 	dbExecutor,
@@ -72,7 +74,12 @@ internal class ContactListViewModel @Inject constructor(
 	private val _connectorThreadItems = MutableLiveData<List<ConnectorInboxThreadItem>>(emptyList())
 	private val _connectorAvailabilityStates =
 		MutableLiveData<Map<ConnectorSource, ConnectorInboxAvailabilityState>>(emptyMap())
-	private val _sourceFilter = MutableLiveData<InboxSourceFilter>(InboxSourceFilter.All)
+	private val _sourceFilter = MutableLiveData(
+		InboxSourceFilter.restore(
+			preferences.getString(PREF_SOURCE_FILTER, null),
+			connectorRegistry.connectors.filter { it.isEnabled() }.map { it.source.id },
+		),
+	)
 	private val _connectorMuteFeedback = MutableLiveEvent<Int>()
 
 	val hasPendingContacts: LiveData<Boolean> = _hasPendingContacts
@@ -105,6 +112,7 @@ internal class ContactListViewModel @Inject constructor(
 		}
 
 	fun setSourceFilter(filter: InboxSourceFilter) {
+		preferences.edit().putString(PREF_SOURCE_FILTER, filter.id).apply()
 		if (_sourceFilter.value != filter) {
 			_sourceFilter.value = filter
 		}
@@ -544,5 +552,9 @@ internal class ContactListViewModel @Inject constructor(
 		if (!remoteRefreshPending) return
 		remoteRefreshPending = false
 		if (!roomObservers.isClosed) loadConnectorThreads()
+	}
+
+	private companion object {
+		const val PREF_SOURCE_FILTER = "inboxSourceFilter"
 	}
 }

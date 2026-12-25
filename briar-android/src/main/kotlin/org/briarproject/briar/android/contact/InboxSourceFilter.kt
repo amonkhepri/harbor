@@ -9,7 +9,8 @@ import org.briarproject.briar.android.contact.ConnectorInboxAvailabilityState.NO
 import org.briarproject.briar.android.contact.ConnectorInboxAvailabilityState.SESSION_EXPIRED
 import org.briarproject.briar.api.connector.ConnectorSources
 
-sealed class InboxSourceFilter {
+/** [id] is persisted across restarts; do not change existing values. */
+sealed class InboxSourceFilter(val id: String) {
 
 	abstract fun matches(item: InboxThreadItem): Boolean
 
@@ -24,7 +25,7 @@ sealed class InboxSourceFilter {
 	open fun emptyAction(state: ConnectorInboxAvailabilityState): Int =
 		if (state == SESSION_EXPIRED) R.string.connector_reconnect else 0
 
-	object All : InboxSourceFilter() {
+	object All : InboxSourceFilter("all") {
 		override fun matches(item: InboxThreadItem): Boolean = true
 		override fun emptyText(state: ConnectorInboxAvailabilityState): Int =
 			ContactListFragment.emptyTextForState(state)
@@ -32,20 +33,30 @@ sealed class InboxSourceFilter {
 			ContactListFragment.emptyActionTextForState(state)
 	}
 
-	object Matrix : InboxSourceFilter() {
+	object Matrix : InboxSourceFilter(ConnectorSources.MATRIX_ID) {
 		override fun matches(item: InboxThreadItem): Boolean =
 			item.connectorSource?.id == ConnectorSources.MATRIX_ID
 	}
 
-	object Telegram : InboxSourceFilter() {
+	object Telegram : InboxSourceFilter(ConnectorSources.TELEGRAM_ID) {
 		override fun matches(item: InboxThreadItem): Boolean =
 			item.connectorSource?.id == ConnectorSources.TELEGRAM_ID
 	}
 
-	object Briar : InboxSourceFilter() {
+	object Briar : InboxSourceFilter("briar") {
 		override fun matches(item: InboxThreadItem): Boolean = item.connectorSource == null
 		override fun emptyText(state: ConnectorInboxAvailabilityState): Int = R.string.no_contacts
 		override fun emptyAction(state: ConnectorInboxAvailabilityState): Int =
 			R.string.no_contacts_action
+	}
+
+	companion object {
+		/** Unknown ids and disabled connector sources fall back to [All]. */
+		fun restore(id: String?, enabledSourceIds: Collection<String>): InboxSourceFilter = when (id) {
+			Briar.id -> Briar
+			Matrix.id -> if (id in enabledSourceIds) Matrix else All
+			Telegram.id -> if (id in enabledSourceIds) Telegram else All
+			else -> All
+		}
 	}
 }
