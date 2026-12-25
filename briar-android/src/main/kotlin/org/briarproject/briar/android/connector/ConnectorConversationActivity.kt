@@ -19,6 +19,7 @@ import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.SpannableStringBuilder
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
@@ -27,6 +28,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -112,6 +114,9 @@ import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.connector.ConnectorReconnectAction
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership
+import org.briarproject.briar.api.connector.ConnectorRoomMembers.PreparedMembers
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRoomObserver
 import org.briarproject.briar.api.connector.ConnectorTypingObserver
@@ -506,6 +511,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		private const val MESSAGE_LIMIT = 50
 		internal const val ROOM_MEMBERS_PAGE_SIZE = 50
+		internal const val MAX_MENTION_SUGGESTIONS = 5
 		private const val REFRESH_INTERVAL_MS = 15_000L
 		internal const val TYPING_EXPIRY_MS = 5_000L
 		private const val STATE_LAYOUT_MANAGER = "layoutManager"
@@ -779,6 +785,11 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal var activeDownloadNoticeDialog: AlertDialog? = null
 	private var roomAlias: String? = null
 	private lateinit var composeBar: View
+	private var mentionSuggestionsBar: LinearLayout? = null
+	private var mentionSuggestSuppressDepth = 0
+	private val mentionLoadOwner = ConnectorConversationLoadOwner()
+	private var mentionMembersLoading = false
+	private var mentionRoster: Pair<PreparedMembers?, List<Pair<Member, String>>>? = null
 	private lateinit var composeText: EditText
 	private var typing: ConnectorTypingController? = null
 	private var composerResumed = false
@@ -1027,6 +1038,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 
 		composeBar = findViewById(R.id.connectorConversationComposeBar)
+		mentionSuggestionsBar = createMentionSuggestionsBar()
 		composeText = findViewById(R.id.connectorConversationComposeText)
 		composeText.hint = getString(R.string.connector_conversation_compose_hint, sourceName)
 		restoreDraft(state)
@@ -1038,6 +1050,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					saveDraft()
 				}
 				updateDiscardDraftItem()
+				updateMentionSuggestions()
 			}
 		})
 		val typingSender = connector as? org.briarproject.briar.api.connector.ConnectorTypingSender
@@ -1209,6 +1222,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			lastMentionId = null
 			activeMembersDialog?.dismiss()
 			activeMembersDialog = null
+			resetMentionSuggest()
 			activeReactionSendersDialog?.dismiss()
 			activeReactionSendersDialog = null
 			activeForwardDialog?.dismiss()
@@ -1462,7 +1476,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
 		val draft = ConnectorDraftStore.getDraft(sourceId, threadId)
 		val reply = ConnectorDraftStore.getReply(sourceId, threadId)
-		super.onRestoreInstanceState(savedInstanceState)
+		withoutMentionSuggest { super.onRestoreInstanceState(savedInstanceState) }
 		layoutManagerState = savedInstanceState.getParcelable(STATE_LAYOUT_MANAGER)
 		if (draft != null && draft != composeText.text?.toString()) {
 			setReplyTarget(reply)
@@ -1531,6 +1545,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	override fun onPause() {
 		composerResumed = false
 		typing?.stop()
+		hideMentionSuggestions()
 		saveDraft()
 		super.onPause()
 	}
@@ -1555,8 +1570,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (draft.isNotEmpty() && (reply != null || composeText.length() > 0)) {
 				setReplyTarget(reply)
 			}
-			composeText.setText(draft)
-			composeText.setSelection(composeText.length())
+			withoutMentionSuggest {
+				hideMentionSuggestions()
+				composeText.setText(draft)
+				composeText.setSelection(composeText.length())
+			}
 		}
 	}
 
@@ -1794,18 +1812,162 @@ class ConnectorConversationActivity : BriarActivity() {
 		canViewRoomMembers()
 
 	/** Types the member's Matrix ID over the composer selection, spaced from adjacent words. */
-	private fun mentionRoomMember(userId: String) {
+	private fun mentionRoomMember(userId: String, replaceRange: IntRange? = null) {
 		val text = composeText.text ?: return
-		val first = composeText.selectionStart
-		val second = composeText.selectionEnd
+		val first = replaceRange?.first ?: composeText.selectionStart
+		val second = replaceRange?.last ?: composeText.selectionEnd
 		val start = if (first < 0 || second < 0) text.length else minOf(first, second)
 		val end = if (first < 0 || second < 0) text.length else maxOf(first, second)
 		val before = if (start > 0 && !text[start - 1].isWhitespace()) " " else ""
 		val after = if (end < text.length && text[end].isWhitespace()) "" else " "
 		val mention = before + userId + after
-		composeText.requestFocus()
-		text.replace(start, end, mention)
-		composeText.setSelection(start + mention.length)
+		withoutMentionSuggest {
+			hideMentionSuggestions()
+			composeText.requestFocus()
+			text.replace(start, end, mention)
+			composeText.setSelection(start + mention.length)
+		}
+	}
+
+	private inline fun withoutMentionSuggest(block: () -> Unit) {
+		mentionSuggestSuppressDepth++
+		try {
+			block()
+		} finally {
+			mentionSuggestSuppressDepth--
+		}
+	}
+
+	private fun createMentionSuggestionsBar(): LinearLayout? {
+		val parent = composeBar.parent as? ViewGroup ?: return null
+		return LinearLayout(this).apply {
+			id = R.id.connectorConversationMentionSuggestions
+			orientation = LinearLayout.VERTICAL
+			setBackgroundResource(R.color.card_background)
+			contentDescription = getString(R.string.connector_mention_suggestions)
+			visibility = View.GONE
+			parent.addView(
+				this,
+				parent.indexOfChild(composeBar),
+				ViewGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT),
+			)
+		}
+	}
+
+	internal fun extractMentionRange(text: CharSequence, selStart: Int, selEnd: Int): IntRange? {
+		if (selStart != selEnd || selStart !in 1..text.length) return null
+		if (selStart < text.length && !text[selStart].isWhitespace()) return null
+		var start = selStart
+		while (start > 0 && !text[start - 1].isWhitespace()) start--
+		val ok = start < selStart && text[start] == '@' && '@' !in text.subSequence(start + 1, selStart)
+		return if (ok) start..selStart else null
+	}
+
+	private fun hideMentionSuggestions() {
+		mentionSuggestionsBar?.removeAllViews()
+		mentionSuggestionsBar?.visibility = View.GONE
+	}
+
+	private fun resetMentionSuggest() {
+		mentionLoadOwner.invalidate()
+		mentionMembersLoading = false
+		mentionRoster = null
+		hideMentionSuggestions()
+	}
+
+	private fun activeMentionRange(): IntRange? = composeText.text
+		?.takeIf {
+			mentionSuggestSuppressDepth == 0 && !isFinishing && !isDestroyed && canMentionMember()
+		}
+		?.let { extractMentionRange(it, composeText.selectionStart, composeText.selectionEnd) }
+
+	private fun updateMentionSuggestions() {
+		val range = activeMentionRange() ?: return hideMentionSuggestions()
+		val prefix = composeText.text?.subSequence(range.first + 1, range.last)?.toString().orEmpty()
+		mentionRoster?.let { (prepared, members) ->
+			if (members.isEmpty()) return hideMentionSuggestions()
+			if (prepared?.isCurrent() == true) return renderMentionSuggestions(members, prefix)
+			resetMentionSuggest()
+		}
+		if (!mentionMembersLoading) loadMentionMembersOnce()
+	}
+
+	private fun loadMentionMembersOnce() {
+		val owner = connector
+		val room = threadId
+		val prepared = (owner as? ConnectorRoomMembers)?.prepareRoomMembers(room) ?: run {
+			mentionRoster = null to emptyList()
+			return hideMentionSuggestions()
+		}
+		val gen = mentionLoadOwner.begin()
+		mentionMembersLoading = true
+		fun finish(members: List<Pair<Member, String>>?) = runOnUiThread {
+			val stale = !mentionLoadOwner.owns(gen) || isFinishing || isDestroyed
+			if (stale || connector !== owner || threadId != room) return@runOnUiThread
+			mentionMembersLoading = false
+			if (!prepared.isCurrent()) return@runOnUiThread resetMentionSuggest()
+			mentionRoster = prepared to (members ?: emptyList())
+			if (members.isNullOrEmpty()) hideMentionSuggestions() else updateMentionSuggestions()
+		}
+		runCatching {
+			ioExecutor.execute {
+				val page = prepared.takeIf { mentionLoadOwner.owns(gen) && it.isCurrent() }
+					?.let { runCatching { it.loadMembers(ROOM_MEMBERS_PAGE_SIZE) }.getOrNull() }
+				val sorted = page?.members
+					?.mapNotNull { m -> canonicalMemberUserId(m.userId)?.let { m to it } }
+					?.sortedWith(
+						compareBy(
+							{ it.first.membership != Membership.JOINED },
+							{ it.first.label.lowercase(Locale.ROOT) },
+							{ it.second },
+						),
+					)?.distinctBy { it.second }
+				finish(sorted)
+			}
+		}.onFailure { finish(null) }
+	}
+
+	private fun renderMentionSuggestions(members: List<Pair<Member, String>>, prefix: String) {
+		val bar = mentionSuggestionsBar ?: return
+		val matches = members.filter { (m, id) ->
+			prefix.isEmpty() ||
+				m.label.startsWith(prefix, ignoreCase = true) ||
+				id.removePrefix("@").startsWith(prefix, ignoreCase = true)
+		}.take(MAX_MENTION_SUGGESTIONS)
+		if (matches.isEmpty()) return hideMentionSuggestions()
+		val counts = members.groupingBy { it.first.label.lowercase(Locale.ROOT) }.eachCount()
+		bar.removeAllViews()
+		val pad = (8 * resources.displayMetrics.density).toInt()
+		val bg = TypedValue()
+		val hasBg = theme.resolveAttribute(android.R.attr.selectableItemBackground, bg, true)
+		for ((m, id) in matches) {
+			val showId = counts.getValue(m.label.lowercase(Locale.ROOT)) > 1 ||
+				(prefix.isNotEmpty() && !m.label.startsWith(prefix, ignoreCase = true))
+			var label = if (m.label != id && showId) {
+				getString(R.string.connector_room_member_with_id, m.label, id)
+			} else {
+				m.label
+			}
+			if (m.membership == Membership.INVITED) {
+				label = getString(R.string.connector_room_member_invited, label)
+			}
+			val row = TextView(this).apply {
+				text = label
+				isSingleLine = true
+				ellipsize = TextUtils.TruncateAt.END
+				gravity = Gravity.CENTER_VERTICAL
+				minHeight = (pad * 5.5f).toInt()
+				setPadding(pad * 2, pad, pad * 2, pad)
+				contentDescription = getString(R.string.connector_mention_suggest_insert, label)
+				if (hasBg) setBackgroundResource(bg.resourceId)
+				setOnClickListener {
+					val range = activeMentionRange().takeIf { mentionRoster?.first?.isCurrent() == true }
+					if (range != null) mentionRoomMember(id, range) else hideMentionSuggestions()
+				}
+			}
+			bar.addView(row, MATCH_PARENT, WRAP_CONTENT)
+		}
+		bar.visibility = View.VISIBLE
 	}
 
 	internal class MemberListView(context: Context) : LinearLayout(context) {
@@ -2365,6 +2527,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		findDatePickerDialog = null
 		activeMembersDialog?.dismiss()
 		activeMembersDialog = null
+		resetMentionSuggest()
 		activeReactionSendersDialog?.dismiss()
 		activeReactionSendersDialog = null
 		activeForwardDialog?.dismiss()
@@ -3406,6 +3569,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		fileButton.visibility = if (canSendFile()) View.VISIBLE else View.GONE
 		val visible = shouldShowComposeBar(enabled, authorized, threadId, textSender)
 		composeBar.visibility = if (visible) View.VISIBLE else View.GONE
+		if (!visible) hideMentionSuggestions()
 		replyBar?.visibility = if (visible && replyTarget != null) View.VISIBLE else View.GONE
 		attachButton.visibility =
 			if (shouldShowAttachButton(
@@ -3857,6 +4021,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun setComposeEnabled(enabled: Boolean) {
 		if (!enabled) typing?.stop()
+		if (!enabled) hideMentionSuggestions()
 		composeText.isEnabled = enabled
 		sendButton.isEnabled = enabled
 		attachButton.isEnabled = enabled
