@@ -945,6 +945,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		adapter.onCopyMessageLinkClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
 		adapter.onRemoveFailedClicked = ::onRemoveFailedClicked
+		adapter.onFindFromSenderClicked =
+			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onFindFromSenderClicked else null
 		imageSender = connector as? ConnectorImageSender
 		fileSender = connector as? ConnectorFileSender
 		readMarker = connector as? ConnectorReadMarker
@@ -1308,6 +1310,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareFileClicked else null
 			adapter.onCopyMessageLinkClicked =
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
+			adapter.onFindFromSenderClicked =
+				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onFindFromSenderClicked else null
 			imageSender = connector as? ConnectorImageSender
 			fileSender = connector as? ConnectorFileSender
 			readMarker = connector as? ConnectorReadMarker
@@ -2287,7 +2291,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			onAction {
 				content.selectedMember?.let {
 					dialog.dismiss()
-					findMessagesFrom(it)
+					findMessagesFrom(it.label)
 				}
 			}
 		}
@@ -3438,10 +3442,16 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	/** Starts a fresh find over loaded messages, using the name that timeline rows show. */
-	private fun findMessagesFrom(member: ConnectorRoomMembers.Member) {
+	private fun findMessagesFrom(label: String) {
 		closeFind()
 		toggleFind()
-		findSender?.setText(member.label)
+		findSender?.setText(label)
+	}
+
+	private fun onFindFromSenderClicked(item: ConnectorConversationMessageItem) {
+		// A menu left open across a room switch must not search the new room.
+		if (item.connectorThreadId != threadId || item.connectorSource != connector?.source) return
+		findMessagesFrom(item.sender ?: return)
 	}
 
 	private fun toggleFind() {

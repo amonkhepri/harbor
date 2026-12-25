@@ -31,6 +31,7 @@ import androidx.appcompat.app.ActionBar
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.view.menu.MenuBuilder
 import androidx.appcompat.view.menu.MenuItemImpl
+import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentController
 import androidx.preference.PreferenceManager
@@ -997,6 +998,76 @@ class ConnectorConversationActivityTest {
 		button.performClick()
 		assertFalse(dialog.isShowing)
 		assertEquals("Bea Lee", sender.text.toString())
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun findFromSenderMessageMenuFillsSenderFilter() {
+		val messages = listOf(
+			matrixMessage("\$first", 1_700_000_000).copy(sender = "Alex"),
+			matrixMessage("\$namesake", 1_700_000_010).copy(sender = "Alex"),
+			matrixMessage("\$other", 1_700_000_020).copy(sender = "Bea"),
+			matrixMessage("\$own", 1_700_000_030, isOutgoing = true).copy(sender = "Me"),
+			matrixMessage("\$gone", 1_700_000_040, type = ConnectorMessageType.DELETED)
+				.copy(sender = "Alex"),
+			matrixMessage("\$nameless", 1_700_000_050).copy(sender = " "),
+		)
+		val connector = SyntheticMatrixReplyConnector({ messages })
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+			.also { it.get().setTheme(R.style.BriarTheme) }
+			.setup().get()
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == messages.size
+		}
+		fun menuFor(messageId: String): PopupMenu? {
+			val index = adapter.currentList.indexOfFirst {
+				(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == messageId
+			}
+			val parent = FrameLayout(activity)
+			val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(index))
+				as ConnectorConversationAdapter.MessageViewHolder
+			parent.addView(holder.itemView)
+			adapter.onBindViewHolder(holder, index)
+			holder.itemView.performLongClick()
+			return holder.latestPopupMenu
+		}
+		val action = ConnectorConversationAdapter.MessageViewHolder.ACTION_FIND_FROM_SENDER
+		for (id in listOf("\$own", "\$gone", "\$nameless")) {
+			assertNull(menuFor(id)?.menu?.findItem(action))
+		}
+
+		val bar = activity.findViewById<View>(R.id.connectorConversationFindBar)
+		val query = activity.findViewById<EditText>(R.id.connectorConversationFindQuery)
+		val sender = activity.findViewById<EditText>(R.id.connectorConversationFindSender)
+		val count = activity.findViewById<TextView>(R.id.connectorConversationFindCount)
+		val menu = menuFor("\$first")!!.menu
+		assertTrue(menu.performIdentifierAction(action, 0))
+		assertEquals(View.VISIBLE, bar.visibility)
+		assertEquals("Alex", sender.text.toString())
+		// Namesakes share a label, and the deleted row is not searchable.
+		val both = activity.getString(R.string.connector_conversation_find_count, 1, 2)
+		assertEquals(both, count.text.toString())
+
+		// An open find bar starts over with only the sender filled in.
+		query.setText("absent")
+		assertTrue(menuFor("\$other")!!.menu.performIdentifierAction(action, 0))
+		assertEquals("Bea", sender.text.toString())
+		assertEquals("", query.text.toString())
+
+		val staleMenu = menuFor("\$first")!!.menu
+		setField(activity, "threadId", "!other:example.org")
+		sender.setText("")
+		assertTrue(staleMenu.performIdentifierAction(action, 0))
+		assertEquals("", sender.text.toString())
 	}
 
 	@Test
