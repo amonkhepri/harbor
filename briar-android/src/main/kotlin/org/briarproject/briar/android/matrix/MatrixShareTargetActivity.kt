@@ -727,7 +727,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		}
 
 		/** An upright, downsampled thumbnail, or null for unusable or too large to send input. */
-		internal fun decodePreview(input: InputStream): Bitmap? {
+		private fun decodePreview(input: InputStream): Bitmap? {
 			val output = ByteArrayOutputStream()
 			val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
 			while (output.size() <= ConnectorImageSender.MAX_IMAGE_BYTES) {

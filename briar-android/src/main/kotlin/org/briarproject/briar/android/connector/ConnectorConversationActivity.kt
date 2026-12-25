@@ -10,6 +10,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -57,6 +58,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.ActionBar
 import androidx.core.content.FileProvider
 import androidx.core.text.BidiFormatter
+import androidx.exifinterface.media.ExifInterface
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
@@ -77,7 +79,6 @@ import org.briarproject.briar.android.connector.ConnectorConversationAvailabilit
 import org.briarproject.briar.android.connector.ConnectorConversationAvailabilityState.SESSION_EXPIRED
 import org.briarproject.briar.android.contact.MATRIX_ROOM_ACTION_PREFIX
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
-import org.briarproject.briar.android.matrix.MatrixShareTargetActivity
 import org.briarproject.briar.android.matrix.signedInUserId
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.android.util.ActivityLaunchers.GetImageAdvanced
@@ -92,9 +93,11 @@ import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorFileSender
 import org.briarproject.briar.api.connector.ConnectorThumbnailLoader
 import org.briarproject.briar.api.matrix.MatrixAuthSession
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.Calendar
 import java.util.Collections
 import java.util.Locale
@@ -5463,6 +5466,7 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 		private const val ARG_URI = "uri"
 		private const val ARG_IS_IMAGE = "isImage"
 		private const val PREVIEW_MAX_HEIGHT_DP = 200
+		internal const val PREVIEW_MAX_DIMENSION = 480
 
 		fun newInstance(threadId: String, roomName: String, uri: Uri, isImage: Boolean) =
 			ConnectorAttachmentConfirmDialogFragment().apply {
@@ -5500,43 +5504,76 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 			}
 			.setNegativeButton(R.string.cancel) { dialog, _ -> dialog.cancel() }
 			.create()
-		if (isImage) showImagePreview(activity, dialog, Uri.parse(args.getString(ARG_URI)))
 		showAttachmentDetails(activity, dialog, Uri.parse(args.getString(ARG_URI)), roomName)
 		return dialog
 	}
 
-	/** Takes no room until decoded off the UI thread; an unusable image leaves only the text. */
-	private fun showImagePreview(
-		activity: ConnectorConversationActivity,
-		dialog: AlertDialog,
-		uri: Uri,
-	) {
+	/** Started once the dialog is shown, so the message view the preview sits under exists. */
+	override fun onStart() {
+		super.onStart()
+		if (!isImage || previewWanted) return
+		val activity = requireActivity() as ConnectorConversationActivity
+		val uri = Uri.parse(requireArguments().getString(ARG_URI))
 		if (uri.scheme != ContentResolver.SCHEME_CONTENT) return
-		val preview = ImageView(activity).apply {
-			id = R.id.connectorAttachConfirmPreview
-			adjustViewBounds = true
-			maxHeight = (PREVIEW_MAX_HEIGHT_DP * resources.displayMetrics.density).toInt()
-			contentDescription = getString(R.string.connector_attach_confirm_preview)
-			visibility = View.GONE
-		}
-		dialog.setView(preview)
+		val dialog = requireDialog()
 		val resolver = activity.contentResolver
 		previewWanted = true
 		try {
 			activity.ioExecutor.execute {
 				if (!previewWanted) return@execute
 				val bitmap = runCatching {
-					resolver.openInputStream(uri)?.use(MatrixShareTargetActivity::decodePreview)
+					resolver.openAssetFileDescriptor(uri, "r")?.use { file ->
+						file.createInputStream().use(::decodePreview)
+					}
 				}.getOrNull() ?: return@execute
-				activity.runOnUiThread {
-					if (!previewWanted) return@runOnUiThread
-					preview.setImageBitmap(bitmap)
-					preview.visibility = View.VISIBLE
-				}
+				activity.runOnUiThread { if (previewWanted) addPreview(dialog, bitmap) }
 			}
 		} catch (_: RuntimeException) {
 			// The text-only confirmation still works.
 		}
+	}
+
+	/** Joins the scrolling message, so the buttons keep their height and nothing is reserved. */
+	private fun addPreview(dialog: Dialog, bitmap: Bitmap) {
+		val message = dialog.findViewById<View>(android.R.id.message) ?: return
+		val content = message.parent as? ViewGroup ?: return
+		val metrics = dialog.context.resources.displayMetrics
+		val preview = ImageView(dialog.context).apply {
+			id = R.id.connectorAttachConfirmPreview
+			adjustViewBounds = true
+			// A share of the window, so the message stays in view on short landscape screens.
+			maxHeight = minOf(
+				(PREVIEW_MAX_HEIGHT_DP * metrics.density).toInt(),
+				metrics.heightPixels / 4,
+			)
+			contentDescription = getString(R.string.connector_attach_confirm_preview)
+			setImageBitmap(bitmap)
+		}
+		content.addView(preview, content.indexOfChild(message) + 1)
+	}
+
+	/** An upright, downsampled thumbnail, or null for unusable or too large to send input. */
+	private fun decodePreview(input: InputStream): Bitmap? {
+		val output = ByteArrayOutputStream()
+		val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+		while (output.size() <= ConnectorImageSender.MAX_IMAGE_BYTES) {
+			val read = input.read(buffer)
+			if (read < 0) break
+			output.write(buffer, 0, read)
+		}
+		val bytes = output.toByteArray()
+		val bitmap = ConnectorThumbnailManager.decodeBoundedBitmap(
+			bytes,
+			PREVIEW_MAX_DIMENSION,
+			PREVIEW_MAX_DIMENSION,
+		) ?: return null
+		val orientation = runCatching {
+			ExifInterface(bytes.inputStream()).getAttributeInt(
+				ExifInterface.TAG_ORIENTATION,
+				ExifInterface.ORIENTATION_NORMAL,
+			)
+		}.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+		return ConnectorImageViewerActivity.orient(bitmap, orientation)
 	}
 
 	override fun onDestroyView() {

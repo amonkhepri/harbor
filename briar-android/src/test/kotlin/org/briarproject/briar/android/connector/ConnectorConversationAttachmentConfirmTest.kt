@@ -3,20 +3,24 @@ package org.briarproject.briar.android.connector
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.DialogInterface
+import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ImageView
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import androidx.exifinterface.media.ExifInterface
 import org.briarproject.briar.R
-import org.briarproject.briar.android.matrix.MatrixShareTargetActivity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -32,7 +36,7 @@ import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.shadows.ShadowLooper
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
+import java.io.FileNotFoundException
 import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
@@ -43,6 +47,8 @@ class ConnectorConversationAttachmentConfirmTest {
 	private val harness = AttachmentConfirmHarness()
 	private val uri = Uri.parse("content://details/1")
 	private val details = DetailsProvider().also {
+		val info = ProviderInfo().apply { authority = "details" }
+		it.attachInfo(RuntimeEnvironment.getApplication(), info)
 		ShadowContentResolver.registerProviderInternal("details", it)
 	}
 
@@ -131,13 +137,12 @@ class ConnectorConversationAttachmentConfirmTest {
 		val activity = open()
 
 		pick(activity, "onImagePicked", uri)
-		assertEquals(View.GONE, preview(activity).visibility)
-		assertEquals(0, opened)
+		assertNull(preview(activity))
+		assertEquals(0, details.opened)
 		io.runAll()
 
-		assertEquals(View.VISIBLE, preview(activity).visibility)
 		val bitmap = bitmap(activity)
-		val limit = MatrixShareTargetActivity.PREVIEW_MAX_DIMENSION
+		val limit = ConnectorAttachmentConfirmDialogFragment.PREVIEW_MAX_DIMENSION
 		assertTrue(bitmap.width in 1..limit && bitmap.height in 1..limit)
 		assertEquals(expected(R.string.connector_attach_confirm_image_details), message(activity))
 		assertEquals(0, connector.imageSends)
@@ -164,19 +169,19 @@ class ConnectorConversationAttachmentConfirmTest {
 	}
 
 	@Test fun unreadableImagesKeepTheTextAndCanStillBeConfirmed() = with(harness) {
-		val sources = listOf<() -> InputStream>(
-			{ byteArrayOf(1, 2, 3, 4).inputStream() },
+		val sources = listOf<() -> ByteArray>(
+			{ byteArrayOf(1, 2, 3, 4) },
 			{ throw SecurityException("synthetic") },
 		)
 		for (source in sources) {
-			shadowOf(RuntimeEnvironment.getApplication().contentResolver)
-				.registerInputStream(uri, Replayable(source))
+			details.image = source
 			val activity = open()
 
 			pick(activity, "onImagePicked", uri)
 
-			assertEquals(View.GONE, preview(activity).visibility)
-			assertNull(preview(activity).drawable)
+			assertNull(preview(activity))
+			val panel = dialog(activity)!!.findViewById<View>(androidx.appcompat.R.id.customPanel)
+			assertTrue(panel == null || panel.visibility == View.GONE)
 			assertEquals(
 				expected(R.string.connector_attach_confirm_image_details),
 				message(activity),
@@ -190,14 +195,12 @@ class ConnectorConversationAttachmentConfirmTest {
 		serve(encoded(20, 10, Bitmap.CompressFormat.PNG))
 		val activity = open()
 		pick(activity, "onImagePicked", uri)
-		val stale = preview(activity)
 
 		recreate(activity)
 		io.runAll()
 
-		assertNull(stale.drawable)
-		assertEquals(1, opened)
-		assertEquals(View.VISIBLE, preview(activity).visibility)
+		assertEquals(1, details.opened)
+		assertNotNull(preview(activity))
 	}
 
 	@Test fun cancelledImageIsNeitherReadNorSent() = with(harness) {
@@ -210,20 +213,38 @@ class ConnectorConversationAttachmentConfirmTest {
 		io.runAll()
 
 		assertNull(dialog(activity))
-		assertEquals(0, opened)
+		assertEquals(0, details.opened)
 		assertEquals(0, connector.imageSends)
 	}
 
-	private var opened = 0
+	@Test
+	@Config(qualifiers = "w640dp-h320dp-land")
+	fun shortLandscapeKeepsTheMessageAndButtonsInView() = with(harness) {
+		serve(encoded(500, 2000, Bitmap.CompressFormat.PNG))
+		val activity = open()
+
+		pick(activity, "onImagePicked", uri)
+
+		val metrics = activity.get().resources.displayMetrics
+		val window = dialog(activity)!!.window!!.decorView
+		window.measure(
+			View.MeasureSpec.makeMeasureSpec(metrics.widthPixels, View.MeasureSpec.AT_MOST),
+			View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, View.MeasureSpec.AT_MOST),
+		)
+		window.layout(0, 0, window.measuredWidth, window.measuredHeight)
+		val preview = preview(activity)!!
+		assertTrue(preview.height in 1..metrics.heightPixels / 4)
+		val content = preview.parent as View
+		assertTrue(content.height <= (content.parent as View).height)
+		val send = dialog(activity)!!.getButton(DialogInterface.BUTTON_POSITIVE)
+		assertTrue(send.height > 0 && send.height >= send.measuredHeight)
+		val visible = Rect(0, 0, send.width, send.height)
+		(window as ViewGroup).offsetDescendantRectToMyCoords(send, visible)
+		assertTrue(visible.bottom <= metrics.heightPixels)
+	}
 
 	private fun serve(bytes: ByteArray) {
-		shadowOf(RuntimeEnvironment.getApplication().contentResolver).registerInputStream(
-			uri,
-			Replayable {
-				opened++
-				bytes.inputStream()
-			},
-		)
+		details.image = { bytes }
 	}
 
 	private fun encoded(width: Int, height: Int, format: Bitmap.CompressFormat): ByteArray {
@@ -233,10 +254,10 @@ class ConnectorConversationAttachmentConfirmTest {
 	}
 
 	private fun preview(on: ActivityController<ConnectorConversationActivity>) =
-		harness.dialog(on)!!.findViewById<ImageView>(R.id.connectorAttachConfirmPreview)!!
+		harness.dialog(on)!!.findViewById<ImageView>(R.id.connectorAttachConfirmPreview)
 
 	private fun bitmap(on: ActivityController<ConnectorConversationActivity>) =
-		(preview(on).drawable as BitmapDrawable).bitmap
+		(preview(on)!!.drawable as BitmapDrawable).bitmap
 
 	private fun AttachmentConfirmHarness.pickDocument(
 		on: org.robolectric.android.controller.ActivityController<ConnectorConversationActivity>,
@@ -272,6 +293,8 @@ class ConnectorConversationAttachmentConfirmTest {
 
 	private class DetailsProvider : ContentProvider() {
 		var queries = 0
+		var opened = 0
+		var image: (() -> ByteArray)? = null
 		var answer: () -> Cursor? = { detailsCursor("report.pdf", 2048L) }
 
 		override fun query(
@@ -283,6 +306,13 @@ class ConnectorConversationAttachmentConfirmTest {
 		): Cursor? {
 			queries++
 			return answer()
+		}
+
+		override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+			val bytes = image?.invoke() ?: throw FileNotFoundException("synthetic")
+			opened++
+			val file = File.createTempFile("picked", null).apply { writeBytes(bytes) }
+			return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
 		}
 
 		override fun onCreate() = true
