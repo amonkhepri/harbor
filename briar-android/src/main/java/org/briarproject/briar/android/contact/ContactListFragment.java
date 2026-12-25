@@ -40,6 +40,7 @@ import javax.inject.Inject;
 
 import androidx.annotation.UiThread;
 import androidx.appcompat.app.AlertDialog;
+import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import io.github.kobakei.materialfabspeeddial.FabSpeedDial;
@@ -151,8 +152,15 @@ public class ContactListFragment extends BaseFragment
 					if (hasPending) showSnackBar();
 					else dismissSnackBar();
 				});
+		observeConnectorMuteFeedback(getViewLifecycleOwner());
 
 		return contentView;
+	}
+
+	void observeConnectorMuteFeedback(LifecycleOwner owner) {
+		viewModel.getConnectorMuteFeedback().observeEvent(owner, res -> {
+			if (getView() != null) Snackbar.make(getView(), res, Snackbar.LENGTH_LONG).show();
+		});
 	}
 
 	@Override
@@ -225,6 +233,17 @@ public class ContactListFragment extends BaseFragment
 						Snackbar.LENGTH_LONG).show();
 			}
 		});
+	}
+
+	@Override
+	public boolean canToggleConnectorThreadMute(ConnectorInboxThreadItem item) {
+		return viewModel != null && viewModel.canToggleMute(item);
+	}
+
+	@Override
+	public void onToggleConnectorThreadMute(ConnectorInboxThreadItem item) {
+		if (viewModel == null) return;
+		viewModel.toggleThreadMute(item);
 	}
 
 	@Nullable

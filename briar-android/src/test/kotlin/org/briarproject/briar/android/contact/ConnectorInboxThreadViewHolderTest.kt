@@ -418,6 +418,35 @@ class ConnectorInboxThreadViewHolderTest {
 			assertFalse(view.isLongClickable)
 			assertFalse(view.performLongClick())
 		}
+
+		val toggled = mutableListOf<Boolean?>()
+		var canMute = true
+		fun bindMute(item: ConnectorInboxThreadItem) =
+			holder.bind(item, { _, _ -> clicks++ }, null, { false }, { toggled.add(it.isMuted) }) {
+				canMute
+			}
+		bindMute(room.copy(isMuted = null))
+		assertTrue(view.performLongClick())
+		assertEquals(1, holder.copyMenu!!.menu.size())
+		for ((muted, label) in listOf(false to "Mute", true to "Unmute")) {
+			bindMute(room.copy(isMuted = muted))
+			assertTrue(view.performLongClick())
+			val muteMenu = holder.copyMenu!!.menu
+			assertEquals(2, muteMenu.size())
+			assertEquals(label, muteMenu.getItem(1).title.toString())
+			assertTrue(muteMenu.performIdentifierAction(muteMenu.getItem(1).itemId, 0))
+		}
+		assertEquals(listOf(false, true), toggled)
+		canMute = false
+		assertTrue(view.performLongClick())
+		assertEquals(1, holder.copyMenu!!.menu.size())
+		canMute = true
+		var dismissed = false
+		bindMute(room.copy(isMuted = false))
+		assertTrue(view.performLongClick())
+		holder.copyMenu!!.setOnDismissListener { dismissed = true }
+		bindMute(room.copy(isMuted = true))
+		assertTrue(dismissed)
 	}
 
 	@After

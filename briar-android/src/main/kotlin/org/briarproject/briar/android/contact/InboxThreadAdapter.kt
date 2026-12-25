@@ -91,6 +91,8 @@ class InboxThreadAdapter(private val listener: OnInboxThreadClickListener) :
 				connectorClickListener,
 				listener::onMarkConnectorThreadUnread,
 				listener::canMarkConnectorThreadUnread,
+				listener::onToggleConnectorThreadMute,
+				listener::canToggleConnectorThreadMute,
 			)
 		}
 	}

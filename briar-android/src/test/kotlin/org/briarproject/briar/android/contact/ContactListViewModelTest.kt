@@ -32,6 +32,7 @@ import org.briarproject.briar.matrix.MatrixStoreConfiguration
 import org.briarproject.briar.matrix.MatrixStoreConfigurationProvider
 import org.briarproject.briar.matrix.DirectMatrixClientSessionDelegateFactory
 import org.briarproject.briar.matrix.ReflectiveMatrixHomeserverDiscoveryClient
+import org.briarproject.briar.R
 import org.briarproject.briar.android.AndroidExecutorTestImpl
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
@@ -46,6 +47,8 @@ import org.matrix.rustcomponents.sdk.EventOrTransactionId
 import org.matrix.rustcomponents.sdk.FakeTimelineEventSpec
 import org.matrix.rustcomponents.sdk.NotificationSettings
 import org.matrix.rustcomponents.sdk.RoomNotificationMode
+import org.matrix.rustcomponents.sdk.RoomNotificationMode.ALL_MESSAGES
+import org.matrix.rustcomponents.sdk.RoomNotificationMode.MUTE
 import org.matrix.rustcomponents.sdk.TimelineDiff
 import org.matrix.rustcomponents.sdk.TimelineItem
 import org.mockito.Mockito.RETURNS_DEFAULTS
@@ -353,6 +356,103 @@ class ContactListViewModelTest {
 		ui.runNext()
 		io.runNext()
 		verify(c, times(2)).getRecentThreads(20)
+	}
+
+	@Test
+	fun `mute toggle updates both directions hides unknown and fences session`() {
+		val fixture = MatrixInboxFixture()
+		val s = fixture.session().apply { start() }
+		fun signIn() {
+			s.submitHomeserver("matrix.invalid")
+			s.submitCredentials("fixture-user", "fixture-password")
+		}
+		signIn()
+		val c = fixture.connector(s)
+		FakeMatrixSdkState.roomsToReturn = listOf(
+			FakeRoomSpec("!r:e", "Room", unreadMessagesCount = 2uL, isDirect = false),
+			FakeRoomSpec("!i:e", membership = org.matrix.rustcomponents.sdk.Membership.INVITED),
+		)
+		NotificationSettings.modes["!r:e"] = ALL_MESSAGES
+		val io = QueuedIoExecutor()
+		val vm =
+			createViewModel(c, matrixAuthSession = s, ioExecutor = io, androidExecutor = immediateUi())
+		val fails = mutableListOf<Int>().also { vm.connectorMuteFeedback.observeEventForever(it::add) }
+		vm.loadConnectorThreads()
+		io.runNext()
+		fun row() = vm.connectorThreadItems.value!!.first { !it.isInvited }
+		val joined = row() as GenericConnectorInboxThreadItem
+		val invite = vm.connectorThreadItems.value!!.first { it.isInvited }
+		val tg = GenericConnectorInboxThreadItem(connectorThread())
+		for (bad in listOf(joined.copy(isMuted = null), invite, tg)) {
+			assertEquals(false, vm.canToggleMute(bad))
+			vm.toggleThreadMute(bad)
+		}
+		assertEquals(0, io.size)
+		assertEquals(true, vm.canToggleMute(joined))
+		vm.toggleThreadMute(joined)
+		assertEquals(false, vm.canToggleMute(joined))
+		vm.toggleThreadMute(joined)
+		assertEquals(1, io.size)
+		for ((muted, mode) in listOf(true to MUTE, false to ALL_MESSAGES)) {
+			if (!muted) vm.toggleThreadMute(row())
+			io.runNext()
+			assertEquals(mode, NotificationSettings.modes["!r:e"])
+			assertEquals(muted, row().isMuted)
+			assertEquals(2, row().unreadCount)
+			io.runNext()
+		}
+		vm.toggleThreadMute(row())
+		s.logout()
+		clearOpenedStoresGuard()
+		signIn()
+		assertEquals(true, vm.canToggleMute(row()))
+		io.runNext()
+		assertEquals(ALL_MESSAGES, NotificationSettings.modes["!r:e"])
+		assertEquals(emptyList<Int>(), fails)
+		s.close()
+	}
+
+	@Test
+	fun `mute toggle reports failures default-off and ignores stale completion`() {
+		var reject = true
+		var prepNull = true
+		var cur = true
+		var out: () -> Boolean? = { null }
+		val io = QueuedIoExecutor()
+		val ui = QueuedIoExecutor()
+		val exec = Executor { if (reject) throw RuntimeException() else io.execute(it) }
+		val room = connectorThread(ConnectorSources.MATRIX, "!r:e")
+		val c = notificationsConnector(listOf(room)) {
+			if (prepNull) null else preparedMuted({ cur }, { out() }) { false }
+		}
+		val ae = AndroidExecutorTestImpl(ui)
+		val s = readyMatrixSession()
+		val vm = createViewModel(c, matrixAuthSession = s, ioExecutor = exec, androidExecutor = ae)
+		val fails = mutableListOf<Int>().also { vm.connectorMuteFeedback.observeEventForever(it::add) }
+		val item = GenericConnectorInboxThreadItem(room, isMuted = false)
+		`when`(c.isEnabled()).thenReturn(false)
+		assertEquals(false, vm.canToggleMute(item))
+		vm.toggleThreadMute(item)
+		`when`(c.isEnabled()).thenReturn(true)
+		vm.toggleThreadMute(item)
+		prepNull = false
+		vm.toggleThreadMute(item)
+		reject = false
+		for (fail in listOf<() -> Boolean?>({ null }, { error("boom") }, { false })) {
+			out = fail
+			vm.toggleThreadMute(item)
+			io.runNext()
+			ui.runNext()
+		}
+		assertEquals(List(5) { R.string.connector_room_notifications_failed }, fails)
+		out = { true }
+		vm.toggleThreadMute(item)
+		io.runNext()
+		cur = false
+		ui.runNext()
+		assertEquals(5, fails.size)
+		cur = true
+		assertEquals(true, vm.canToggleMute(item))
 	}
 
 	@Test
@@ -1214,10 +1314,14 @@ class ContactListViewModelTest {
 		`when`(c.getRecentThreads(20)).thenReturn(threads)
 	}
 
-	private fun preparedMuted(read: () -> Boolean?) = object : PreparedNotifications {
-		override fun isCurrent() = true
+	private fun preparedMuted(
+		current: () -> Boolean = { true },
+		write: (Boolean) -> Boolean? = { null },
+		read: () -> Boolean?,
+	) = object : PreparedNotifications {
+		override fun isCurrent() = current()
 		override fun readMuted() = read()
-		override fun setMuted(muted: Boolean): Boolean? = null
+		override fun setMuted(muted: Boolean): Boolean? = write(muted)
 	}
 
 	private fun connector(source: ConnectorSource, thread: ConnectorThread) =

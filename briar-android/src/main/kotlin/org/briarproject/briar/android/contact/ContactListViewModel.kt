@@ -4,6 +4,9 @@ import android.app.Application
 import androidx.annotation.UiThread
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
+import org.briarproject.briar.R
+import org.briarproject.briar.android.viewmodel.LiveEvent
+import org.briarproject.briar.android.viewmodel.MutableLiveEvent
 import org.briarproject.bramble.api.connection.ConnectionRegistry
 import org.briarproject.bramble.api.contact.ContactManager
 import org.briarproject.bramble.api.contact.event.PendingContactAddedEvent
@@ -70,6 +73,7 @@ internal class ContactListViewModel @Inject constructor(
 	private val _connectorAvailabilityStates =
 		MutableLiveData<Map<ConnectorSource, ConnectorInboxAvailabilityState>>(emptyMap())
 	private val _sourceFilter = MutableLiveData<InboxSourceFilter>(InboxSourceFilter.All)
+	private val _connectorMuteFeedback = MutableLiveEvent<Int>()
 
 	val hasPendingContacts: LiveData<Boolean> = _hasPendingContacts
 	val connectorThreadItems: LiveData<List<ConnectorInboxThreadItem>> = _connectorThreadItems
@@ -77,6 +81,7 @@ internal class ContactListViewModel @Inject constructor(
 		LiveData<Map<ConnectorSource, ConnectorInboxAvailabilityState>> =
 		_connectorAvailabilityStates
 	val sourceFilter: LiveData<InboxSourceFilter> = _sourceFilter
+	val connectorMuteFeedback: LiveEvent<Int> = _connectorMuteFeedback
 
 	private val matrixNotifications = MatrixActiveNotifications(application) {
 		androidExecutor.runOnUiThread(Runnable(it))
@@ -109,6 +114,7 @@ internal class ContactListViewModel @Inject constructor(
 		super.onCleared()
 		bumpLoadGeneration(clearMatrixFence = true)
 		pendingMarkUnread.clear()
+		pendingMuteToggle.clear()
 		roomObservers.close()
 		matrixNotifications.close()
 	}
@@ -122,12 +128,17 @@ internal class ContactListViewModel @Inject constructor(
 
 	private var acceptingInvitation = false
 	private val pendingMarkUnread = HashMap<String, () -> Boolean>()
+	private val pendingMuteToggle = HashMap<String, () -> Boolean>()
 
 	private fun isMatrixActive(c: ReadOnlyConnector): Boolean =
 		!roomObservers.isClosed && c.isEnabled() && !c.isSessionExpired() && c.isAuthorized()
 
 	private fun matrixUnreadMarker(): ReadOnlyConnector? = connectorRegistry.connectors.firstOrNull {
 		it.source == ConnectorSources.MATRIX && it is ConnectorUnreadMarker && isMatrixActive(it)
+	}
+
+	private fun matrixNotifications(): ReadOnlyConnector? = connectorRegistry.connectors.firstOrNull {
+		it.source == ConnectorSources.MATRIX && it is ConnectorRoomNotifications && isMatrixActive(it)
 	}
 
 	private fun isMarkUnreadEligible(item: ConnectorInboxThreadItem): Boolean = !item.isInvited &&
@@ -175,6 +186,68 @@ internal class ContactListViewModel @Inject constructor(
 			if (pendingMarkUnread[roomId] === isCurrent) pendingMarkUnread.remove(roomId)
 			if (isCurrent()) onComplete.accept(false)
 		}
+	}
+
+	fun canToggleMute(item: ConnectorInboxThreadItem): Boolean = !item.isInvited &&
+		item.connectorSource == ConnectorSources.MATRIX &&
+		item.connectorThreadId.isNotBlank() &&
+		item.isMuted != null &&
+		pendingMuteToggle[item.connectorThreadId]?.invoke() != true &&
+		matrixNotifications() != null
+
+	fun toggleThreadMute(item: ConnectorInboxThreadItem) {
+		val connector = if (canToggleMute(item)) matrixNotifications() else null
+		connector ?: return
+		val targetMuted = !(item.isMuted ?: return)
+		val roomId = item.connectorThreadId
+		val fence = sessionFence(ConnectorSources.MATRIX)
+		val sameSession = { isMatrixActive(connector) && sessionFence(ConnectorSources.MATRIX) === fence }
+		fun fail() = _connectorMuteFeedback.setEvent(R.string.connector_room_notifications_failed)
+		val prepared = try {
+			(connector as ConnectorRoomNotifications).prepareRoomNotifications(roomId)
+		} catch (_: RuntimeException) {
+			null
+		} ?: return if (sameSession()) fail() else Unit
+		val isCurrent = { sameSession() && prepared.isCurrent() }
+		if (!isCurrent()) return
+		pendingMuteToggle[roomId] = isCurrent
+		try {
+			ioExecutor.execute {
+				val confirmed = try {
+					if (isCurrent()) prepared.setMuted(targetMuted)?.takeIf { isCurrent() } else null
+				} catch (_: RuntimeException) {
+					null
+				}
+				androidExecutor.runOnUiThread {
+					if (pendingMuteToggle[roomId] === isCurrent) pendingMuteToggle.remove(roomId)
+					if (!isCurrent()) return@runOnUiThread
+					if (confirmed != null) {
+						if (confirmed) MatrixPostedNotifications.cancel(roomId)
+						val changed = applyConfirmedMuteState(roomId, confirmed)
+						if (confirmed == targetMuted || changed) refreshAfterRemoteActivity()
+					}
+					if (confirmed != targetMuted) fail()
+				}
+			}
+		} catch (_: RuntimeException) {
+			if (pendingMuteToggle[roomId] === isCurrent) pendingMuteToggle.remove(roomId)
+			if (isCurrent()) fail()
+		}
+	}
+
+	@UiThread
+	private fun applyConfirmedMuteState(roomId: String, confirmed: Boolean): Boolean {
+		val current = _connectorThreadItems.value.orEmpty()
+		val updated = current.map { item ->
+			val match = item is GenericConnectorInboxThreadItem &&
+				!item.isInvited &&
+				item.connectorSource == ConnectorSources.MATRIX &&
+				item.connectorThreadId == roomId
+			if (match) (item as GenericConnectorInboxThreadItem).copy(isMuted = confirmed) else item
+		}
+		if (updated == current) return false
+		_connectorThreadItems.value = updated
+		return true
 	}
 
 	private class MatrixPreparedAccept(

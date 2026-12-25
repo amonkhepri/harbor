@@ -11,4 +11,8 @@ interface OnInboxThreadClickListener {
 	fun canMarkConnectorThreadUnread(item: ConnectorInboxThreadItem): Boolean = false
 
 	fun onMarkConnectorThreadUnread(item: ConnectorInboxThreadItem) = Unit
+
+	fun canToggleConnectorThreadMute(item: ConnectorInboxThreadItem): Boolean = false
+
+	fun onToggleConnectorThreadMute(item: ConnectorInboxThreadItem) = Unit
 }
