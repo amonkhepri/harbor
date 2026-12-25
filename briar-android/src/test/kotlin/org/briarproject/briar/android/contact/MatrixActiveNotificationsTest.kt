@@ -563,6 +563,191 @@ class MatrixActiveNotificationsTest {
 		}
 	}
 
+	private fun contactsNotificationManager(app: Application): NotificationManager =
+		app.getSystemService(NotificationManager::class.java).apply {
+			createNotificationChannel(
+				NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
+			)
+		}
+
+	private fun invitation(
+		id: String,
+		title: String = "Secret Room $id",
+		preview: String = "Alice invited you",
+	) = ConnectorThread(
+		ConnectorSources.MATRIX,
+		id,
+		title,
+		0,
+		preview,
+		false,
+		ConnectorMessageType.TEXT,
+		isInvited = true,
+	)
+
+	private fun invitations(vararg ids: String) = ids.map { invitation(it) }
+
+	@Test fun newInvitationAlertsOnceWithoutRoomOrSenderNamesAndTapOpensHarbor() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = contactsNotificationManager(app)
+		var scheduled = 0
+		val notifier = MatrixActiveNotifications(app) {
+			scheduled++
+			it()
+		}
+		val activityController = Robolectric.buildActivity(Activity::class.java).setup()
+		notifier.onActivityResumed(activityController.get())
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		val session = Any()
+		val initial = invitation("!inv-initial:example.org", "Existing Secret", "Bob invited you")
+		val incoming = invitation("!inv-new:example.org", "Secret Board Room", "Alice invited you")
+		try {
+			notifier.update(connector, session, listOf(initial)) { true }
+			assertEquals(0, manager.activeNotifications.size)
+			assertEquals(0, scheduled)
+
+			notifier.update(connector, session, listOf(initial, incoming)) { true }
+			assertEquals(1, scheduled)
+			val active = manager.activeNotifications
+			assertEquals(1, active.size)
+			assertEquals("matrix-invite:!inv-new:example.org", active.single().tag)
+			val notification = active.single().notification
+			assertEquals(
+				app.getString(R.string.app_name),
+				notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString(),
+			)
+			assertEquals(
+				"New Matrix room invitation.",
+				notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString(),
+			)
+			val serializedExtras = notification.extras.toString()
+			assertFalse(serializedExtras.contains("Secret Board Room"))
+			assertFalse(serializedExtras.contains("Alice"))
+			assertFalse(serializedExtras.contains("!inv-new:example.org"))
+
+			// Repeat refresh must not re-alert.
+			notifier.update(connector, session, listOf(initial, incoming)) { true }
+			assertEquals(1, scheduled)
+			assertEquals(1, manager.activeNotifications.size)
+
+			// Tapping opens Harbor's inbox without exposing room or sender details.
+			activityController.stop()
+			notification.contentIntent.send()
+			val started = Shadows.shadowOf(app).nextStartedActivity
+			assertNotNull(started)
+			assertEquals(NavDrawerActivity::class.java.name, started.component?.className)
+			assertEquals(MATRIX_INVITATION_ACTION, started.action)
+			assertEquals(NavDrawerActivity.CONTACT_URI, started.data)
+			assertEquals(
+				Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+				started.flags and (Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+			)
+			assertEquals(null, started.extras)
+		} finally {
+			notifier.close()
+			MatrixPostedNotifications.cancelAll()
+		}
+	}
+
+	@Test fun acceptedOrDeclinedInvitationCancelsOnlyItsPostedAlert() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = contactsNotificationManager(app)
+		val notifier = MatrixActiveNotifications(app) { it() }
+		notifier.onActivityResumed(Robolectric.buildActivity(Activity::class.java).setup().get())
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		Mockito.`when`(connector.getRecentMessageReadResult("inv-accept", 50))
+			.thenReturn(Success(listOf(message("initial"))))
+		val unrelated = Notification.Builder(app, "contacts")
+			.setSmallIcon(R.drawable.notification_private_message)
+			.build()
+		manager.notify(7, unrelated)
+		manager.notify("matrix-invite:earlier", 0, unrelated)
+		val session = Any()
+		fun tags() = manager.activeNotifications.map { it.tag }.toSet()
+		try {
+			notifier.update(connector, session, emptyList()) { true }
+			notifier.update(connector, session, invitations("inv-accept", "inv-decline", "inv-keep")) {
+				true
+			}
+			assertEquals(
+				setOf(
+					null,
+					"matrix-invite:earlier",
+					"matrix-invite:inv-accept",
+					"matrix-invite:inv-decline",
+					"matrix-invite:inv-keep",
+				),
+				tags(),
+			)
+
+			val acceptedRoom = invitation("inv-accept").copy(isInvited = false)
+			notifier.update(connector, session, listOf(acceptedRoom, invitation("inv-keep"))) { true }
+			assertEquals(setOf(null, "matrix-invite:earlier", "matrix-invite:inv-keep"), tags())
+		} finally {
+			notifier.close()
+			MatrixPostedNotifications.cancelAll()
+		}
+	}
+
+	@Test fun invitationAlertsRespectSessionChangeSignOutAndDeniedPermission() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = contactsNotificationManager(app)
+		val notifier = MatrixActiveNotifications(app) { it() }
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		notifier.onActivityResumed(activity)
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		val session1 = Any()
+		val session2 = Any()
+		fun tags() = manager.activeNotifications.map { it.tag }.toSet()
+		try {
+			notifier.update(connector, session1, emptyList()) { true }
+			notifier.update(connector, session1, invitations("inv-a")) { true }
+			assertEquals(setOf("matrix-invite:inv-a"), tags())
+
+			// Sign-out cancels posted invite alerts.
+			MatrixPostedNotifications.cancelAll()
+			assertEquals(emptySet<String?>(), tags())
+
+			notifier.update(connector, session1, invitations("inv-a", "inv-b")) { true }
+			assertEquals(setOf("matrix-invite:inv-b"), tags())
+
+			// Stale refresh must not clear or mutate the active session's state.
+			notifier.update(connector, session2, emptyList()) { false }
+			assertEquals(setOf("matrix-invite:inv-b"), tags())
+
+			// Session change cancels prior invite alerts and keeps the first snapshot silent.
+			notifier.update(connector, session2, invitations("inv-b", "inv-c")) { true }
+			assertEquals(emptySet<String?>(), tags())
+
+			// Inactive app and denied permission suppress alerts without retroactive spam.
+			notifier.onActivityPaused(activity)
+			notifier.update(connector, session2, invitations("inv-b", "inv-c", "inv-inactive")) { true }
+			assertEquals(emptySet<String?>(), tags())
+
+			notifier.onActivityResumed(activity)
+			Shadows.shadowOf(manager).setNotificationsEnabled(false)
+			notifier.update(connector, session2, invitations("inv-b", "inv-c", "inv-denied")) { true }
+			assertEquals(emptySet<String?>(), tags())
+
+			Shadows.shadowOf(manager).setNotificationsEnabled(true)
+			notifier.update(connector, session2, invitations("inv-b", "inv-c", "inv-denied")) { true }
+			assertEquals(emptySet<String?>(), tags())
+
+			notifier.update(
+				connector,
+				session2,
+				invitations("inv-b", "inv-c", "inv-denied", "inv-ok"),
+			) { true }
+			assertEquals(setOf("matrix-invite:inv-ok"), tags())
+		} finally {
+			notifier.close()
+			MatrixPostedNotifications.cancelAll()
+		}
+	}
+
 	@Test fun conversationActivityFallbackToInboxSafelyNavigates() {
 		val app = RuntimeEnvironment.getApplication()
 		org.briarproject.briar.android.Localizer.initialize(app.getSharedPreferences("test", 0))

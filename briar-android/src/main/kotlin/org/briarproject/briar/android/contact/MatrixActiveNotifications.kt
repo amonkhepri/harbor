@@ -11,6 +11,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.TaskStackBuilder
 import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
+import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.android.util.BriarNotificationBuilder
 import org.briarproject.briar.api.android.AndroidNotificationManager.CONTACT_CHANNEL_ID
 import org.briarproject.briar.api.connector.ConnectorMessage
@@ -60,12 +61,38 @@ internal class MatrixNotificationBaseline {
 	}
 }
 
+/** Initial invitation snapshots and repeated refreshes never alert. */
+internal class MatrixInvitationBaseline {
+	internal data class Update(val newInvitations: List<String>, val sessionChanged: Boolean)
+
+	private var initialized = false
+	private var fence: Any? = null
+	private val seen = HashSet<String>()
+
+	@Synchronized
+	fun update(session: Any?, invitations: Set<String>): Update {
+		val sessionChanged = initialized && fence !== session
+		if (!initialized || sessionChanged) {
+			initialized = true
+			fence = session
+			seen.clear()
+			seen.addAll(invitations)
+			return Update(emptyList(), sessionChanged)
+		}
+		val added = invitations.filter { it !in seen }
+		seen.retainAll(invitations)
+		seen.addAll(added)
+		return Update(added, false)
+	}
+}
+
 /** Uses the inbox's existing event-driven refreshes; owns no sync loop or background service. */
 internal class MatrixActiveNotifications(
 	private val app: Application,
 	private val onUiThread: (() -> Unit) -> Unit,
 ) : Application.ActivityLifecycleCallbacks {
 	private val baseline = MatrixNotificationBaseline()
+	private val invitationBaseline = MatrixInvitationBaseline()
 	private var resumed: Activity? = null
 
 	@Volatile private var closed = false
@@ -82,7 +109,23 @@ internal class MatrixActiveNotifications(
 		isCurrent: () -> Boolean,
 	) {
 		if (closed || connector.source != ConnectorSources.MATRIX || !isCurrent()) return
-		val rooms = threads.filterNot { it.isInvited }
+		val (invitations, rooms) = threads.partition { it.isInvited }
+		val invitedIds = invitations.mapTo(LinkedHashSet()) { it.threadId }
+		val inviteUpdate = synchronized(invitationBaseline) {
+			if (closed || !isCurrent()) return
+			invitationBaseline.update(fence, invitedIds)
+		}
+		if (closed || !isCurrent()) return
+		MatrixPostedNotifications.cancelInvites(
+			keep = if (inviteUpdate.sessionChanged) emptySet() else invitedIds,
+		)
+		if (inviteUpdate.newInvitations.isNotEmpty()) {
+			onUiThread {
+				if (!closed && isCurrent()) {
+					inviteUpdate.newInvitations.forEach(::postInvite)
+				}
+			}
+		}
 		synchronized(baseline) {
 			if (closed || !isCurrent()) return
 			baseline.retain(rooms.mapTo(HashSet()) { it.threadId })
@@ -140,6 +183,19 @@ internal class MatrixActiveNotifications(
 		MatrixPostedNotifications.post(app, room.threadId, notification)
 	}
 
+	private fun postInvite(roomId: String) {
+		if (resumed == null) return
+		val manager = NotificationManagerCompat.from(app)
+		if (!manager.areNotificationsEnabled()) return
+		val notification = BriarNotificationBuilder(app, CONTACT_CHANNEL_ID)
+			.setSmallIcon(R.drawable.notification_private_message)
+			.setContentTitle(app.getString(R.string.app_name))
+			.setContentText(app.getString(R.string.matrix_room_invitation_notification_text))
+			.setContentIntent(createMatrixInvitationPendingIntent(app))
+			.build()
+		MatrixPostedNotifications.postInvite(app, roomId, notification)
+	}
+
 	fun close() {
 		closed = true
 		resumed = null
@@ -164,20 +220,32 @@ internal class MatrixActiveNotifications(
  * the inbox-scoped notifier: tapping an alert rebuilds the task and closes that notifier.
  */
 internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbacks {
+	private const val ROOM_TAG_PREFIX = "matrix:"
+	private const val INVITE_TAG_PREFIX = "matrix-invite:"
+
 	private var app: Application? = null
-	private val rooms = HashSet<String>()
+	private val tags = HashSet<String>()
 
 	@Synchronized
 	fun post(application: Application, room: String, notification: Notification) {
+		postTag(application, "$ROOM_TAG_PREFIX$room", notification)
+	}
+
+	@Synchronized
+	fun postInvite(application: Application, room: String, notification: Notification) {
+		postTag(application, "$INVITE_TAG_PREFIX$room", notification)
+	}
+
+	private fun postTag(application: Application, tag: String, notification: Notification) {
 		if (app !== application) {
 			app?.unregisterActivityLifecycleCallbacks(this)
 			application.registerActivityLifecycleCallbacks(this)
 			app = application
-			rooms.clear()
+			tags.clear()
 		}
 		try {
-			NotificationManagerCompat.from(application).notify(tag(room), 0, notification)
-			rooms.add(room)
+			NotificationManagerCompat.from(application).notify(tag, 0, notification)
+			tags.add(tag)
 		} catch (e: SecurityException) {
 			// Permission can be revoked between the check and notify().
 		}
@@ -185,16 +253,24 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 
 	@Synchronized
 	fun cancelAll() {
-		rooms.toList().forEach(::cancel)
+		tags.toList().forEach(::cancelTag)
 	}
 
 	@Synchronized
 	fun cancel(room: String) {
-		val application = app ?: return
-		if (rooms.remove(room)) NotificationManagerCompat.from(application).cancel(tag(room), 0)
+		cancelTag("$ROOM_TAG_PREFIX$room")
 	}
 
-	private fun tag(room: String) = "matrix:$room"
+	@Synchronized
+	fun cancelInvites(keep: Set<String> = emptySet()) {
+		val kept = keep.mapTo(HashSet()) { "$INVITE_TAG_PREFIX$it" }
+		tags.filter { it.startsWith(INVITE_TAG_PREFIX) && it !in kept }.forEach(::cancelTag)
+	}
+
+	private fun cancelTag(tag: String) {
+		val application = app ?: return
+		if (tags.remove(tag)) NotificationManagerCompat.from(application).cancel(tag, 0)
+	}
 
 	override fun onActivityResumed(activity: Activity) {
 		if (activity !is ConnectorConversationActivity) return
@@ -204,7 +280,10 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		) {
 			return
 		}
-		intent.getStringExtra(ConnectorConversationActivity.THREAD_ID)?.let(::cancel)
+		intent.getStringExtra(ConnectorConversationActivity.THREAD_ID)?.let {
+			cancelTag("$ROOM_TAG_PREFIX$it")
+			cancelTag("$INVITE_TAG_PREFIX$it")
+		}
 	}
 
 	override fun onActivityPaused(activity: Activity) = Unit
@@ -216,6 +295,26 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 }
 
 internal const val MATRIX_ROOM_ACTION_PREFIX = "matrix-room:"
+internal const val MATRIX_INVITATION_ACTION = "matrix-invite"
+
+internal fun createMatrixInvitationNotificationIntent(context: Context): Intent =
+	Intent(context, NavDrawerActivity::class.java).apply {
+		action = MATRIX_INVITATION_ACTION
+		flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+		data = NavDrawerActivity.CONTACT_URI
+	}
+
+internal fun createMatrixInvitationPendingIntent(context: Context): PendingIntent {
+	val intent = createMatrixInvitationNotificationIntent(context)
+	return checkNotNull(
+		PendingIntent.getActivity(
+			context,
+			MATRIX_INVITATION_ACTION.hashCode(),
+			intent,
+			PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+		),
+	)
+}
 
 internal fun createMatrixRoomNotificationIntent(
 	context: Context,
