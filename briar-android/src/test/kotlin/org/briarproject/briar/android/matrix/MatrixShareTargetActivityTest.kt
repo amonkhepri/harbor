@@ -1816,7 +1816,7 @@ class MatrixShareTargetActivityTest {
 		val own = "content://${application.packageName}.connector.fileprovider/a.pdf"
 		assertTrue(show(fileShare(Uri.parse(own))).isFinishing)
 		assertTrue(show(fileShare(Uri.parse("content://0@${own.substring(10)}"))).isFinishing)
-		assertTrue(show(fileShare(imageUri(), "text/html")).isFinishing)
+		assertTrue(show(fileShare(imageUri(), "message/rfc822")).isFinishing)
 		for (type in listOf("application/pdf", "video/mp4", "audio/ogg")) {
 			assertTrue(show(fileShare(Uri.parse(own), type)).isFinishing)
 			val multiple = fileShare(imageUri(), type).setAction(Intent.ACTION_SEND_MULTIPLE)
@@ -1827,7 +1827,15 @@ class MatrixShareTargetActivityTest {
 	}
 
 	@Test fun fileTargetIsOfferedOnlyWhenTheConnectorIsBuiltIn() {
-		for (type in listOf("application/pdf", "video/mp4", "audio/ogg")) {
+		val types = listOf(
+			"application/pdf",
+			"video/mp4",
+			"audio/ogg",
+			"text/plain",
+			"text/csv",
+			"text/x-vcard",
+		)
+		for (type in types) {
 			val handlers = application.packageManager.queryIntentActivities(
 				Intent(Intent.ACTION_SEND).setType(type).setPackage(application.packageName),
 				0,
@@ -1943,6 +1951,70 @@ class MatrixShareTargetActivityTest {
 		assertEquals(2, connector.sentFiles.size)
 		assertEquals(1, connector.sentFiles.distinct().size)
 		assertTrue(activity.isFinishing)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun textFilesWithoutUsableTextAreSentOnlyAfterConfirmation() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val shared = mapOf(
+			"text/plain" to "text/plain",
+			"text/csv" to "text/csv",
+			"text/x-vcard" to "text/x-vcard",
+			"text/*" to "application/octet-stream",
+		)
+		for ((type, sentType) in shared) {
+			for (text in listOf(null, " ")) {
+				connector.sentFiles.clear()
+				val uri = imageUri()
+				val intent = fileShare(uri, type).putExtra(Intent.EXTRA_TEXT, text)
+				val activity = launchImage(uri, intent = intent).get()
+				shadowOf(rooms(activity)).performItemClick(0)
+				assertTrue(type, connector.sentFiles.isEmpty())
+
+				confirmSelectedRoom(activity)
+
+				assertEquals(sentType, connector.sentFiles.single().mimeType)
+				assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"))
+			}
+		}
+	}
+
+	@Test fun usableTextWinsOverAStreamForEveryTextType() {
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		for (type in listOf("text/plain", "text/csv")) {
+			ConnectorDraftStore.clearAll()
+			val intent = fileShare(imageUri(), type).putExtra(Intent.EXTRA_TEXT, "synthetic text")
+			val activity = show(intent)
+			shadowOf(rooms(activity)).performItemClick(0)
+			confirmSelectedRoom(activity)
+
+			assertEquals(
+				"synthetic text",
+				ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"),
+			)
+			assertTrue(connector.sentFiles.isEmpty())
+		}
+	}
+
+	@Test fun textStreamRefusesNonContentAndOwnProviderUris() {
+		val own = "content://${application.packageName}.connector.fileprovider/a.txt"
+		for (uri in listOf("file:///synthetic/a.txt", own)) {
+			val intent = fileShare(Uri.parse(uri), "text/plain")
+			assertTrue(uri, show(intent).isFinishing)
+		}
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun unreadableTextStreamShowsFailure() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val activity = launchFile(imageUri { throw SecurityException("synthetic") }, "text/csv")
+		chooseRoomAndSend(activity)
+
+		assertTrue(connector.sentFiles.isEmpty())
+		assertNotNull(activity.getImageDialog())
+		assertFalse(activity.isFinishing)
 	}
 
 	@Test fun pickerPromptPromisesADraftOnlyForTextAlsoAfterFiltering() {

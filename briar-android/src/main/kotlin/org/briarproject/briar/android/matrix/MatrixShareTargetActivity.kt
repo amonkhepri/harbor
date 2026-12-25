@@ -55,15 +55,16 @@ import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 
 /**
- * Share target for plain text, single images and single files. For text (MX-089, MX-205, MX-214, MX-232) the user
+ * Share target for text, single images and single files. For text (MX-089, MX-205, MX-214, MX-232) the user
  * picks a Matrix room, may edit a copy while confirming, and that copy becomes the room's draft;
  * text is never sent from here. A shared single link is preceded by the subject, if usable, which
  * is how browsers pass the page title (MX-336).
  * An image (MX-267) is sent once, only after the user confirms the
  * room, which opens only if the send succeeds; after a failure each Retry tap sends it once more.
  * The confirmation previews the image (MX-306) when it can be decoded.
- * A single file of an application (MX-307), video or audio (MX-359) type is confirmed, sent and retried
- * the same way, within the connector's file size limit and under a neutral name.
+ * A single file of an application (MX-307), video, audio (MX-359) or text (MX-360) type is
+ * confirmed, sent and retried the same way, within the connector's file size limit and under a
+ * neutral name. A text share that also carries usable text is drafted as text instead.
  * Up to [MAX_IMAGES] images shared at once (MX-335) are confirmed once and sent in order without a
  * preview or Retry; failures are counted and reported.
  * The share intent is never modified.
@@ -766,7 +767,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		internal const val ROOM_LIMIT = 100
 		internal const val MAX_IMAGES = 5
 		private const val EDITOR_MAX_LINES = 6
-		private val FILE_TYPE_PREFIXES = listOf("application/", "video/", "audio/")
+		private val FILE_TYPE_PREFIXES = listOf("application/", "video/", "audio/", "text/")
 		internal const val MAX_TITLE_LENGTH = 300
 		private val SINGLE_LINK = Regex("https?://[^\\s/?#]\\S*", RegexOption.IGNORE_CASE)
 
@@ -840,11 +841,13 @@ class MatrixShareTargetActivity : BriarActivity() {
 		}
 
 		/**
-		 * The shared plain text, with the page title above a lone link, or null when the intent is
-		 * not a usable `text/plain` share.
+		 * The shared text, with the page title above a lone link, or null when the intent is not a
+		 * share of a text type with usable text.
 		 */
 		fun sharedText(intent: Intent?): String? {
-			if (intent?.action != Intent.ACTION_SEND || intent.type != "text/plain") return null
+			if (intent?.action != Intent.ACTION_SEND || intent.type?.startsWith("text/") != true) {
+				return null
+			}
 			val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
 				?.takeIf { it.isNotBlank() } ?: return null
 			val link = text.trim()
