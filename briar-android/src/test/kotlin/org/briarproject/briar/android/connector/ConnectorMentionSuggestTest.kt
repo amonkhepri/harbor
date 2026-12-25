@@ -1,9 +1,12 @@
 package org.briarproject.briar.android.connector
 
 import android.os.Bundle
+import android.text.TextUtils
 import android.view.View
+import android.view.View.MeasureSpec
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.R
@@ -22,6 +25,8 @@ import org.briarproject.briar.api.connector.ConnectorSources.MATRIX_ID
 import org.briarproject.briar.api.connector.ConnectorTextSender
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,7 +45,8 @@ class ConnectorMentionSuggestTest {
 	private val alice = page(m("@alice:ex.org", "Alice"))
 	private lateinit var activity: ConnectorConversationActivity
 	private lateinit var composer: EditText
-	private lateinit var bar: LinearLayout
+	private lateinit var bar: ScrollView
+	private lateinit var list: LinearLayout
 
 	@Before
 	fun reset() {
@@ -72,7 +78,7 @@ class ConnectorMentionSuggestTest {
 		assertHidden()
 		assertEquals(0, connector.sends)
 		type("@jd", clear = true)
-		assertEquals(listOf("Jane Doe (@jdoe:ex.org)"), labels())
+		assertEquals(listOf("Jane Doe\n@jdoe:ex.org"), labels())
 		type("z")
 		assertHidden()
 		composer.setText("hi  there")
@@ -86,13 +92,78 @@ class ConnectorMentionSuggestTest {
 	}
 
 	@Test
-	fun duplicateNamesShowMatrixIds() {
-		launch(FakeMentionConnector("!r1:e" to page(m("@a2:e", "Alice"), m("@a1:e", "Alice"))))
+	fun duplicateNamesShowUnellipsizedMatrixIds() {
+		val longName = "Alice Elizabeth Montgomery-Smythe"
+		launch(
+			FakeMentionConnector(
+				"!r1:e" to page(m("@a2:e", longName), m("@a1:e", longName), m("@al_bare:e")),
+			),
+		)
 		type("hi @al")
-		assertEquals(listOf("Alice (@a1:e)", "Alice (@a2:e)"), labels())
-		tap(1)
+		assertEquals(listOf("@al_bare:e", "$longName\n@a1:e", "$longName\n@a2:e"), labels())
+		assertNull(rowLine(0, 0).ellipsize)
+		assertEquals(TextUtils.TruncateAt.END, rowLine(1, 0).ellipsize)
+		assertNull(rowLine(1, 1).ellipsize)
+		assertNull(rowLine(2, 1).ellipsize)
+		tap(2)
 		assertEquals("hi @a2:e ", composer.text.toString())
 		assertHidden()
+	}
+
+	@Test
+	fun cursorMoveRefreshesOrHidesAndStaleRowClickIsRejected() {
+		val connector = FakeMentionConnector(
+			"!r1:e" to page(m("@alice:ex.org", "Alice"), m("@bob:ex.org", "Bob")),
+		).also(::launch)
+		type("@bo and @al")
+		assertEquals(listOf("Alice"), labels())
+		val staleAliceRow = list.getChildAt(0)
+		composer.setSelection(3)
+		assertEquals(listOf("Bob"), labels())
+		staleAliceRow.performClick()
+		assertEquals("@bo and @al", composer.text.toString())
+		tap(0)
+		assertEquals("@bob:ex.org and @al", composer.text.toString())
+		assertHidden()
+		composer.setSelection(composer.length())
+		assertEquals(listOf("Alice"), labels())
+		composer.setSelection(14)
+		assertHidden()
+		composer.setSelection(composer.length())
+		assertEquals(listOf("Alice"), labels())
+		composer.setSelection(16, composer.length())
+		assertHidden()
+		composer.setSelection(composer.length())
+		assertEquals(listOf("Alice"), labels())
+		assertEquals(1, connector.loads)
+	}
+
+	@Test
+	fun shortWindowScrollsSuggestionsWithoutPushingComposerOffScreen() {
+		val members = page(
+			m("@a:e", "Alice"),
+			m("@b:e", "Bob"),
+			m("@c:e", "Carol"),
+			m("@d:e", "Dave"),
+			m("@e:e", "Erin"),
+			m("@f:e", "Frank"),
+		)
+		launch(FakeMentionConnector("!r1:e" to members))
+		activity.findViewById<View>(R.id.connectorConversationReplyBar).visibility = View.VISIBLE
+		type("@")
+		assertEquals(5, list.childCount)
+		val root = activity.findViewById<View>(android.R.id.content)
+		root.measure(
+			MeasureSpec.makeMeasureSpec(320, MeasureSpec.EXACTLY),
+			MeasureSpec.makeMeasureSpec(200, MeasureSpec.EXACTLY),
+		)
+		root.layout(0, 0, 320, 200)
+		val composeBar = activity.findViewById<View>(R.id.connectorConversationComposeBar)
+		assertTrue(composeBar.height > 0)
+		assertTrue(composeBar.bottom <= root.height)
+		assertTrue(bar.height <= (bar.parent as View).height)
+		assertTrue(list.measuredHeight > bar.height)
+		assertTrue(bar.canScrollVertically(1))
 	}
 
 	@Test
@@ -139,6 +210,7 @@ class ConnectorMentionSuggestTest {
 		val saved = Bundle().also { first.saveInstanceState(it).pause().stop().destroy() }
 		launch(connector, state = saved)
 		assertEquals("hi @al", composer.text.toString())
+		composer.setSelection(composer.length())
 		assertHidden()
 		assertEquals(0, connector.loads)
 		type("i")
@@ -160,7 +232,7 @@ class ConnectorMentionSuggestTest {
 		assertEquals(0, tg.loads)
 	}
 
-	private fun tap(index: Int) = bar.getChildAt(index).performClick()
+	private fun tap(index: Int) = list.getChildAt(index).performClick()
 	private fun assertHidden() = assertEquals(View.GONE, bar.visibility)
 	private fun type(s: String, clear: Boolean = false) {
 		if (clear) composer.setText("")
@@ -169,7 +241,12 @@ class ConnectorMentionSuggestTest {
 	}
 	private fun m(id: String, name: String? = null) = Member(id, name, Membership.JOINED)
 	private fun page(vararg members: Member) = MemberPage(members.toList())
-	private fun labels() = List(bar.childCount) { (bar.getChildAt(it) as TextView).text.toString() }
+	private fun rowLine(row: Int, line: Int) =
+		(list.getChildAt(row) as LinearLayout).getChildAt(line) as TextView
+	private fun labels() = List(list.childCount) { i ->
+		val row = list.getChildAt(i) as LinearLayout
+		(0 until row.childCount).joinToString("\n") { (row.getChildAt(it) as TextView).text }
+	}
 
 	private fun launch(
 		connector: ReadOnlyConnector,
@@ -187,6 +264,7 @@ class ConnectorMentionSuggestTest {
 			shadowOf(activity.mainLooper).idle()
 			composer = activity.findViewById(R.id.connectorConversationComposeText)
 			bar = activity.findViewById(R.id.connectorConversationMentionSuggestions)
+			list = bar.getChildAt(0) as LinearLayout
 		}
 	}
 

@@ -18,7 +18,11 @@ import android.os.Parcelable
 import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import android.text.Editable
+import android.text.Selection
+import android.text.SpanWatcher
+import android.text.Spannable
 import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
@@ -785,11 +789,25 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal var activeDownloadNoticeDialog: AlertDialog? = null
 	private var roomAlias: String? = null
 	private lateinit var composeBar: View
-	private var mentionSuggestionsBar: LinearLayout? = null
+	private var mentionSuggestionsScroll: ScrollView? = null
+	private var mentionSuggestionsList: LinearLayout? = null
 	private var mentionSuggestSuppressDepth = 0
 	private val mentionLoadOwner = ConnectorConversationLoadOwner()
 	private var mentionMembersLoading = false
 	private var mentionRoster: Pair<PreparedMembers?, List<Pair<Member, String>>>? = null
+	private val mentionSelectionWatcher = object : SpanWatcher {
+		override fun onSpanAdded(text: Spannable, what: Any, start: Int, end: Int) =
+			onMentionSelectionSpan(text, what)
+		override fun onSpanRemoved(text: Spannable, what: Any, start: Int, end: Int) = Unit
+		override fun onSpanChanged(
+			text: Spannable,
+			what: Any,
+			ostart: Int,
+			oend: Int,
+			nstart: Int,
+			nend: Int,
+		) = onMentionSelectionSpan(text, what)
+	}
 	private lateinit var composeText: EditText
 	private var typing: ConnectorTypingController? = null
 	private var composerResumed = false
@@ -1038,14 +1056,16 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 
 		composeBar = findViewById(R.id.connectorConversationComposeBar)
-		mentionSuggestionsBar = createMentionSuggestionsBar()
+		createMentionSuggestionsBar()
 		composeText = findViewById(R.id.connectorConversationComposeText)
 		composeText.hint = getString(R.string.connector_conversation_compose_hint, sourceName)
 		restoreDraft(state)
+		ensureMentionSelectionWatcher(composeText.text)
 		composeText.addTextChangedListener(object : TextWatcher {
 			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
 			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
 			override fun afterTextChanged(s: Editable?) {
+				ensureMentionSelectionWatcher(s)
 				if (!sendInFlight) {
 					saveDraft()
 				}
@@ -1838,19 +1858,40 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	private fun createMentionSuggestionsBar(): LinearLayout? {
-		val parent = composeBar.parent as? ViewGroup ?: return null
-		return LinearLayout(this).apply {
+	private fun createMentionSuggestionsBar() {
+		val container = list.parent as? FrameLayout ?: return
+		val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+		val scroll = ScrollView(this).apply {
 			id = R.id.connectorConversationMentionSuggestions
-			orientation = LinearLayout.VERTICAL
 			setBackgroundResource(R.color.card_background)
 			contentDescription = getString(R.string.connector_mention_suggestions)
+			isClickable = true
+			elevation = 16 * resources.displayMetrics.density
 			visibility = View.GONE
-			parent.addView(
-				this,
-				parent.indexOfChild(composeBar),
-				ViewGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT),
-			)
+			addView(rows, MATCH_PARENT, WRAP_CONTENT)
+			container.addView(this, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+		}
+		mentionSuggestionsScroll = scroll
+		mentionSuggestionsList = rows
+	}
+
+	private fun ensureMentionSelectionWatcher(text: Editable?) {
+		text ?: return
+		if (text.getSpanStart(mentionSelectionWatcher) != 0 ||
+			text.getSpanEnd(mentionSelectionWatcher) != text.length
+		) {
+			text.setSpan(mentionSelectionWatcher, 0, text.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+		}
+	}
+
+	private fun onMentionSelectionSpan(text: Spannable, what: Any) {
+		if (text !== composeText.text) return
+		if (what !== Selection.SELECTION_START && what !== Selection.SELECTION_END) return
+		if (text.getSpanFlags(what) and Spanned.SPAN_INTERMEDIATE != 0) return
+		if (mentionSuggestSuppressDepth == 0 &&
+			(mentionSuggestionsScroll?.visibility == View.VISIBLE || mentionRoster != null)
+		) {
+			updateMentionSuggestions(allowLoad = false)
 		}
 	}
 
@@ -1864,8 +1905,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun hideMentionSuggestions() {
-		mentionSuggestionsBar?.removeAllViews()
-		mentionSuggestionsBar?.visibility = View.GONE
+		mentionSuggestionsList?.removeAllViews()
+		mentionSuggestionsScroll?.visibility = View.GONE
 	}
 
 	private fun resetMentionSuggest() {
@@ -1881,15 +1922,15 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		?.let { extractMentionRange(it, composeText.selectionStart, composeText.selectionEnd) }
 
-	private fun updateMentionSuggestions() {
+	private fun updateMentionSuggestions(allowLoad: Boolean = true) {
 		val range = activeMentionRange() ?: return hideMentionSuggestions()
 		val prefix = composeText.text?.subSequence(range.first + 1, range.last)?.toString().orEmpty()
 		mentionRoster?.let { (prepared, members) ->
 			if (members.isEmpty()) return hideMentionSuggestions()
-			if (prepared?.isCurrent() == true) return renderMentionSuggestions(members, prefix)
+			if (prepared?.isCurrent() == true) return renderMentionSuggestions(members, range, prefix)
 			resetMentionSuggest()
 		}
-		if (!mentionMembersLoading) loadMentionMembersOnce()
+		if (allowLoad && !mentionMembersLoading) loadMentionMembersOnce()
 	}
 
 	private fun loadMentionMembersOnce() {
@@ -1907,7 +1948,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			mentionMembersLoading = false
 			if (!prepared.isCurrent()) return@runOnUiThread resetMentionSuggest()
 			mentionRoster = prepared to (members ?: emptyList())
-			if (members.isNullOrEmpty()) hideMentionSuggestions() else updateMentionSuggestions()
+			if (members.isNullOrEmpty()) {
+				hideMentionSuggestions()
+			} else {
+				updateMentionSuggestions(allowLoad = false)
+			}
 		}
 		runCatching {
 			ioExecutor.execute {
@@ -1927,8 +1972,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		}.onFailure { finish(null) }
 	}
 
-	private fun renderMentionSuggestions(members: List<Pair<Member, String>>, prefix: String) {
-		val bar = mentionSuggestionsBar ?: return
+	private fun renderMentionSuggestions(
+		members: List<Pair<Member, String>>,
+		renderedRange: IntRange,
+		prefix: String,
+	) {
+		val scroll = mentionSuggestionsScroll ?: return
+		val listView = mentionSuggestionsList ?: return
 		val matches = members.filter { (m, id) ->
 			prefix.isEmpty() ||
 				m.label.startsWith(prefix, ignoreCase = true) ||
@@ -1936,38 +1986,86 @@ class ConnectorConversationActivity : BriarActivity() {
 		}.take(MAX_MENTION_SUGGESTIONS)
 		if (matches.isEmpty()) return hideMentionSuggestions()
 		val counts = members.groupingBy { it.first.label.lowercase(Locale.ROOT) }.eachCount()
-		bar.removeAllViews()
+		listView.removeAllViews()
 		val pad = (8 * resources.displayMetrics.density).toInt()
 		val bg = TypedValue()
 		val hasBg = theme.resolveAttribute(android.R.attr.selectableItemBackground, bg, true)
+		val secondaryColor = obtainStyledAttributes(intArrayOf(android.R.attr.textColorSecondary)).let {
+			try {
+				it.getColorStateList(0)
+			} finally {
+				it.recycle()
+			}
+		}
 		for ((m, id) in matches) {
 			val showId = counts.getValue(m.label.lowercase(Locale.ROOT)) > 1 ||
 				(prefix.isNotEmpty() && !m.label.startsWith(prefix, ignoreCase = true))
-			var label = if (m.label != id && showId) {
+			val separateId = m.label != id && showId
+			val baseLabel = if (separateId) {
 				getString(R.string.connector_room_member_with_id, m.label, id)
 			} else {
 				m.label
 			}
-			if (m.membership == Membership.INVITED) {
-				label = getString(R.string.connector_room_member_invited, label)
+			val accessible = if (m.membership == Membership.INVITED) {
+				getString(R.string.connector_room_member_invited, baseLabel)
+			} else {
+				baseLabel
 			}
-			val row = TextView(this).apply {
-				text = label
-				isSingleLine = true
-				ellipsize = TextUtils.TruncateAt.END
+			val primaryText = if (m.membership == Membership.INVITED && !separateId) {
+				getString(R.string.connector_room_member_invited, m.label)
+			} else {
+				m.label
+			}
+			val secondaryText = when {
+				!separateId -> null
+				m.membership == Membership.INVITED -> getString(R.string.connector_room_member_invited, id)
+				else -> id
+			}
+			val row = LinearLayout(this).apply {
+				orientation = LinearLayout.VERTICAL
 				gravity = Gravity.CENTER_VERTICAL
-				minHeight = (pad * 5.5f).toInt()
+				minimumHeight = (pad * 5.5f).toInt()
 				setPadding(pad * 2, pad, pad * 2, pad)
-				contentDescription = getString(R.string.connector_mention_suggest_insert, label)
+				contentDescription = getString(R.string.connector_mention_suggest_insert, accessible)
 				if (hasBg) setBackgroundResource(bg.resourceId)
+				addView(
+					TextView(context).apply {
+						text = primaryText
+						if (m.label != id) {
+							isSingleLine = true
+							ellipsize = TextUtils.TruncateAt.END
+						}
+					},
+					MATCH_PARENT,
+					WRAP_CONTENT,
+				)
+				if (secondaryText != null) {
+					addView(
+						TextView(context).apply {
+							text = secondaryText
+							textSize = 12f
+							secondaryColor?.let(::setTextColor)
+						},
+						MATCH_PARENT,
+						WRAP_CONTENT,
+					)
+				}
 				setOnClickListener {
 					val range = activeMentionRange().takeIf { mentionRoster?.first?.isCurrent() == true }
-					if (range != null) mentionRoomMember(id, range) else hideMentionSuggestions()
+					val currentPrefix = range?.let {
+						composeText.text?.subSequence(it.first + 1, it.last)?.toString()
+					}
+					if (range == renderedRange && currentPrefix == prefix) {
+						mentionRoomMember(id, range)
+					} else {
+						updateMentionSuggestions(allowLoad = false)
+					}
 				}
 			}
-			bar.addView(row, MATCH_PARENT, WRAP_CONTENT)
+			listView.addView(row, MATCH_PARENT, WRAP_CONTENT)
 		}
-		bar.visibility = View.VISIBLE
+		scroll.visibility = View.VISIBLE
+		scroll.scrollTo(0, 0)
 	}
 
 	internal class MemberListView(context: Context) : LinearLayout(context) {
