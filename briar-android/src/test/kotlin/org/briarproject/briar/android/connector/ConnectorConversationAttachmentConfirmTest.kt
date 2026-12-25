@@ -378,11 +378,8 @@ class ConnectorConversationAttachmentConfirmTest {
 		val context = RuntimeEnvironment.getApplication()
 		val size = Formatter.formatFileSize(context, sizeBytes)
 		val limit = context.getString(R.string.connector_attach_limit_mib, 10L)
-		return if (name != null) {
-			context.getString(res, name, size, limit)
-		} else {
-			context.getString(res, size, limit)
-		}
+		return name?.let { context.getString(res, it, size, limit) }
+			?: context.getString(res, size, limit)
 	}
 
 	private fun queuedExecutor(): QueuedExecutor {
