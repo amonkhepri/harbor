@@ -57,7 +57,9 @@ import org.briarproject.briar.api.connector.ConnectorThread
 /**
  * Share target for plain text, single images and single files. For text (MX-089, MX-205, MX-214, MX-232) the user
  * picks a Matrix room, may edit a copy while confirming, and that copy becomes the room's draft;
- * text is never sent from here. An image (MX-267) is sent once, only after the user confirms the
+ * text is never sent from here. A shared single link is preceded by the subject, if usable, which
+ * is how browsers pass the page title (MX-336).
+ * An image (MX-267) is sent once, only after the user confirms the
  * room, which opens only if the send succeeds; after a failure each Retry tap sends it once more.
  * The confirmation previews the image (MX-306) when it can be decoded.
  * A single file of an application type (MX-307) is confirmed, sent and retried the same way, within the
@@ -764,6 +766,9 @@ class MatrixShareTargetActivity : BriarActivity() {
 		internal const val ROOM_LIMIT = 100
 		internal const val MAX_IMAGES = 5
 		private const val EDITOR_MAX_LINES = 6
+		internal const val MAX_TITLE_LENGTH = 300
+		private val SINGLE_LINK = Regex("https?://[^\\s/?#]\\S*", RegexOption.IGNORE_CASE)
+		private val LINE_BREAK = Regex("\\R")
 		internal const val PREVIEW_MAX_DIMENSION = 480
 		private const val PREVIEW_MAX_HEIGHT_DP = 200
 		private val SERVER_NAME_PATTERN =
@@ -831,10 +836,30 @@ class MatrixShareTargetActivity : BriarActivity() {
 			return true
 		}
 
-		/** The shared plain text, or null when the intent is not a usable `text/plain` share. */
+		/**
+		 * The shared plain text, with the page title above a lone link, or null when the intent is
+		 * not a usable `text/plain` share.
+		 */
 		fun sharedText(intent: Intent?): String? {
 			if (intent?.action != Intent.ACTION_SEND || intent.type != "text/plain") return null
-			return intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }
+			val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+				?.takeIf { it.isNotBlank() } ?: return null
+			val link = text.trim()
+			if (!SINGLE_LINK.matches(link)) return text
+			val title = linkTitle(intent, link) ?: return text
+			return "$title\n$link"
+		}
+
+		/** A short one-line subject that adds something to [link]; anything else is ignored. */
+		private fun linkTitle(intent: Intent, link: String): String? {
+			val title = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()?.trim()
+				?: return null
+			val usable = title.length <= MAX_TITLE_LENGTH &&
+				!isBlankOrInvisible(title) &&
+				!LINE_BREAK.containsMatchIn(title)
+			// A subject that is or quotes the link would only repeat it.
+			val repeats = title.equals(link, ignoreCase = true) || title.contains(link)
+			return title.takeIf { usable && !repeats }
 		}
 	}
 }

@@ -635,6 +635,55 @@ class MatrixShareTargetActivityTest {
 		assertEquals("https://example.org", confirmText(rotated).text.toString())
 	}
 
+	private fun titledShare(subject: String?, text: String = "https://example.org/page") =
+		share(text).putExtra(Intent.EXTRA_SUBJECT, subject)
+
+	@Test fun pageTitleIsPrefilledAboveALoneLinkOnly() {
+		val link = "https://example.org/page"
+		fun shared(subject: String?, text: String = link) =
+			MatrixShareTargetActivity.sharedText(titledShare(subject, text))
+
+		assertEquals("Synthetic page\n$link", shared(" Synthetic page ", " $link\n"))
+		val longest = "a".repeat(MatrixShareTargetActivity.MAX_TITLE_LENGTH)
+		assertEquals("$longest\n$link", shared(longest))
+		val ignored = listOf(
+			null,
+			" ",
+			"\u200B",
+			link,
+			link.uppercase(),
+			"Page $link",
+			longest + "a",
+			"Two\nlines",
+			"Two\u2028lines",
+		)
+		ignored.forEach { assertEquals(link, shared(it)) }
+		listOf("plain words", "See $link", "$link $link", "$link\n$link", "https://").forEach {
+			assertEquals(it, shared("Synthetic page", it))
+		}
+	}
+
+	@Test fun titledLinkIsEditableSurvivesRotationAndBecomesTheDraft() {
+		connector.threads = listOf(room("!a:example.org", "Room"))
+		val intent = titledShare("Synthetic page")
+		val prefilled = "Synthetic page\nhttps://example.org/page"
+		val first = show(intent)
+		shadowOf(rooms(first)).performItemClick(0)
+		assertEquals(prefilled, confirmText(first).text.toString())
+
+		val untouched = show(intent, savedInstanceState = saveSelection(first))
+		assertEquals(prefilled, confirmText(untouched).text.toString())
+		confirmText(untouched).setText("$prefilled edited")
+
+		val restored = show(intent, savedInstanceState = saveSelection(untouched))
+		assertEquals("$prefilled edited", confirmText(restored).text.toString())
+		confirmSelectedRoom(restored)
+		assertEquals(
+			"$prefilled edited",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"),
+		)
+	}
+
 	@Test fun sharedTextIsAppendedToAnExistingDraft() {
 		connector.threads = listOf(room("!a:example.org", "Room A"))
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
