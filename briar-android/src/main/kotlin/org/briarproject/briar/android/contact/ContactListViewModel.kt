@@ -105,6 +105,16 @@ internal class ContactListViewModel @Inject constructor(
 
 	private var acceptingInvitation = false
 
+	private class MatrixPreparedAccept(
+		val roomId: String,
+		private val delegate: ConnectorRoomInvitationAccepter.PreparedAccept,
+	) : ConnectorRoomInvitationAccepter.PreparedAccept by delegate
+
+	private class MatrixPreparedDecline(
+		val roomId: String,
+		private val delegate: ConnectorRoomInvitationDecliner.PreparedDecline,
+	) : ConnectorRoomInvitationDecliner.PreparedDecline by delegate
+
 	fun prepareAcceptInvitation(
 		item: ConnectorInboxThreadItem,
 	): ConnectorRoomInvitationAccepter.PreparedAccept? {
@@ -112,7 +122,12 @@ internal class ContactListViewModel @Inject constructor(
 		val connector = connectorRegistry.connectors.firstOrNull {
 			it.source == item.connectorSource && it.isEnabled() && it.isAuthorized()
 		} as? ConnectorRoomInvitationAccepter ?: return null
-		return connector.prepareAcceptInvitation(item.connectorThreadId)
+		val prepared = connector.prepareAcceptInvitation(item.connectorThreadId) ?: return null
+		return if (item.connectorSource == ConnectorSources.MATRIX) {
+			MatrixPreparedAccept(item.connectorThreadId, prepared)
+		} else {
+			prepared
+		}
 	}
 
 	/** Owned by the retained ViewModel so rotation cannot enqueue another join. */
@@ -131,8 +146,14 @@ internal class ContactListViewModel @Inject constructor(
 				}
 				androidExecutor.runOnUiThread {
 					acceptingInvitation = false
-					if (success && prepared.isCurrent()) refreshAfterRemoteActivity()
-					onComplete.accept(success && prepared.isCurrent())
+					val current = success && prepared.isCurrent()
+					if (current) {
+						if (prepared is MatrixPreparedAccept) {
+							MatrixPostedNotifications.cancelInvite(prepared.roomId)
+						}
+						refreshAfterRemoteActivity()
+					}
+					onComplete.accept(current)
 				}
 			}
 		} catch (_: RuntimeException) {
@@ -148,7 +169,12 @@ internal class ContactListViewModel @Inject constructor(
 		val connector = connectorRegistry.connectors.firstOrNull {
 			it.source == item.connectorSource && it.isEnabled() && it.isAuthorized()
 		} as? ConnectorRoomInvitationDecliner ?: return null
-		return connector.prepareDeclineInvitation(item.connectorThreadId)
+		val prepared = connector.prepareDeclineInvitation(item.connectorThreadId) ?: return null
+		return if (item.connectorSource == ConnectorSources.MATRIX) {
+			MatrixPreparedDecline(item.connectorThreadId, prepared)
+		} else {
+			prepared
+		}
 	}
 
 	/** Owned by the retained ViewModel so rotation cannot enqueue another membership change. */
@@ -167,8 +193,14 @@ internal class ContactListViewModel @Inject constructor(
 				}
 				androidExecutor.runOnUiThread {
 					acceptingInvitation = false
-					if (success && prepared.isCurrent()) refreshAfterRemoteActivity()
-					onComplete.accept(success && prepared.isCurrent())
+					val current = success && prepared.isCurrent()
+					if (current) {
+						if (prepared is MatrixPreparedDecline) {
+							MatrixPostedNotifications.cancelInvite(prepared.roomId)
+						}
+						refreshAfterRemoteActivity()
+					}
+					onComplete.accept(current)
 				}
 			}
 		} catch (_: RuntimeException) {

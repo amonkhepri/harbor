@@ -79,8 +79,8 @@ internal class MatrixInvitationBaseline {
 			seen.addAll(invitations)
 			return Update(emptyList(), sessionChanged)
 		}
+		// Invitation snapshots are capped and omit failed reads, so keep seen IDs for the session.
 		val added = invitations.filter { it !in seen }
-		seen.retainAll(invitations)
 		seen.addAll(added)
 		return Update(added, false)
 	}
@@ -116,9 +116,11 @@ internal class MatrixActiveNotifications(
 			invitationBaseline.update(fence, invitedIds)
 		}
 		if (closed || !isCurrent()) return
-		MatrixPostedNotifications.cancelInvites(
-			keep = if (inviteUpdate.sessionChanged) emptySet() else invitedIds,
-		)
+		if (inviteUpdate.sessionChanged) {
+			MatrixPostedNotifications.cancelInvites()
+		} else {
+			rooms.forEach { MatrixPostedNotifications.cancelInvite(it.threadId) }
+		}
 		if (inviteUpdate.newInvitations.isNotEmpty()) {
 			onUiThread {
 				if (!closed && isCurrent()) {
@@ -262,9 +264,13 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	}
 
 	@Synchronized
-	fun cancelInvites(keep: Set<String> = emptySet()) {
-		val kept = keep.mapTo(HashSet()) { "$INVITE_TAG_PREFIX$it" }
-		tags.filter { it.startsWith(INVITE_TAG_PREFIX) && it !in kept }.forEach(::cancelTag)
+	fun cancelInvite(room: String) {
+		cancelTag("$INVITE_TAG_PREFIX$room")
+	}
+
+	@Synchronized
+	fun cancelInvites() {
+		tags.filter { it.startsWith(INVITE_TAG_PREFIX) }.forEach(::cancelTag)
 	}
 
 	private fun cancelTag(tag: String) {
