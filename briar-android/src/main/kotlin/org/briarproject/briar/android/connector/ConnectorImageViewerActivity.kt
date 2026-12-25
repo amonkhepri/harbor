@@ -1,7 +1,9 @@
 package org.briarproject.briar.android.connector
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -16,11 +18,15 @@ import android.view.View
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.preference.PreferenceManager
 import com.github.chrisbanes.photoview.PhotoView
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.BuildConfig
@@ -35,7 +41,8 @@ import javax.inject.Inject
 
 /**
  * Shows a downloaded connector image full screen (MX-056). The image file is owned by the
- * conversation's attachment staging directory; this screen only reads it and never persists it.
+ * conversation's attachment staging directory; this screen only reads it, and copies it elsewhere
+ * only to a document the user picks (MX-275).
  */
 class ConnectorImageViewerActivity : BriarActivity() {
 
@@ -43,6 +50,11 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		internal const val EXTRA_IMAGE_PATH = "connector.IMAGE_PATH"
 		internal const val MAX_IMAGE_DIMENSION = 2048
 		private const val STATE_QUARTER_TURNS = "connector.QUARTER_TURNS"
+		private const val PREF_LIGHT_BACKDROP = "connector.LIGHT_BACKDROP"
+
+		/** The downloader stages each attachment as `<random UUID>_<name>`. */
+		private val STAGING_PREFIX =
+			Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_")
 
 		internal fun intent(context: Context, file: File): Intent =
 			Intent(context, ConnectorImageViewerActivity::class.java)
@@ -134,6 +146,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 					bounds.outWidth,
 					bounds.outHeight,
 					bounds.outMimeType,
+					fileSize = file.length().takeIf { it > 0 },
 				)
 			} catch (e: IOException) {
 				null
@@ -158,19 +171,33 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	}
 	private var loaded: ImageState.Loaded? = null
 
+	/** The default preferences are cleared when the account is deleted. */
+	private val preferences by lazy { PreferenceManager.getDefaultSharedPreferences(this) }
+	internal val lightBackdrop: Boolean
+		get() = preferences.getBoolean(PREF_LIGHT_BACKDROP, false)
+	private val saveFile by lazy { ViewModelProvider(this)[ConnectorSaveFileState::class.java] }
+	private val saveLauncher =
+		registerForActivityResult(StartActivityForResult(), ::onSaveDocumentResult)
+	internal var saveResolver: ContentResolver? = null
+
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		super.onCreateOptionsMenu(menu)
 		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) {
 			menu.addImageFit(loaded) { findViewById<PhotoView>(R.id.connectorImageView).fitImage() }
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
-			menu.addImageBackdrop(loaded, viewer.lightBackdrop) {
-				viewer.lightBackdrop = !viewer.lightBackdrop
-				findViewById<View>(R.id.connectorImageRoot).showBackdrop(viewer.lightBackdrop)
-				invalidateOptionsMenu()
-			}
+			menu.addImageBackdrop(loaded, lightBackdrop, ::toggleBackdrop)
 			menu.addImageDetails(this, loaded)
+			menu.addImageShare(viewer.image.value as? ImageState.Loaded, ::shareImage)
+			menu.addImageSave(viewer.image.value, stagedSource(), ::saveCopy)
 		}
 		return true
+	}
+
+	internal fun toggleBackdrop() {
+		val light = !lightBackdrop
+		preferences.edit().putBoolean(PREF_LIGHT_BACKDROP, light).apply()
+		findViewById<View>(R.id.connectorImageRoot).showBackdrop(light)
+		invalidateOptionsMenu()
 	}
 
 	override fun onCreate(state: Bundle?) {
@@ -183,7 +210,11 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		setContentView(R.layout.activity_connector_image_viewer)
 		// The overlay theme has no window action bar, so supply the toolbar for title and up.
 		setUpCustomToolbar(false)
-		findViewById<View>(R.id.connectorImageRoot).showBackdrop(viewer.lightBackdrop)
+		title = ConnectorFileMetadataFormatter.sanitizeFileName(
+			stagedSource()?.let(::attachmentName),
+			getString(R.string.connector_message_photo),
+		)
+		findViewById<View>(R.id.connectorImageRoot).showBackdrop(lightBackdrop)
 		val photoView: PhotoView = findViewById(R.id.connectorImageView)
 		val progress: ProgressBar = findViewById(R.id.connectorImageProgress)
 		val error: TextView = findViewById(R.id.connectorImageError)
@@ -194,9 +225,95 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			photoView.showImage(loaded?.bitmap)
 			invalidateOptionsMenu()
 		}
-		val file = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
+		saveFile.result.observe(this, ::onSaveResult)
+		val file = stagedSource()
 		viewer.restoredQuarterTurns = state?.getInt(STATE_QUARTER_TURNS) ?: 0
 		viewer.load(file, ioExecutor)
+	}
+
+	private fun stagedSource() = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
+
+	private fun attachmentName(staged: File) = staged.name.replaceFirst(STAGING_PREFIX, "")
+
+	/** Shares the staged file as downloaded, without the viewer's rotation. */
+	internal fun shareImage(mimeType: String?) {
+		val source = stagedSource()?.takeIf { it.isFile }
+			?: return showShareError(R.string.connector_downloaded_file_unavailable)
+		val type = ConnectorCachedFileCopy.mimeType(mimeType, source.name)
+		val extension = source.extension.lowercase(Locale.ROOT)
+		runCatching {
+			ioExecutor.execute {
+				// Refuse what the timeline's Share refuses; this reads the file.
+				val executable =
+					ConnectorConversationActivity.isExecutable(source, type, extension)
+				runOnUiThread {
+					if (isFinishing || isDestroyed) return@runOnUiThread
+					if (executable) {
+						showShareError(R.string.error_start_activity)
+					} else {
+						sendImage(source, type)
+					}
+				}
+			}
+		}.onFailure { showShareError(R.string.error_start_activity) }
+	}
+
+	private fun sendImage(source: File, type: String) {
+		if (!source.isFile) return showShareError(R.string.connector_downloaded_file_unavailable)
+		try {
+			val authority = "${applicationContext.packageName}.connector.fileprovider"
+			val uri = FileProvider.getUriForFile(this, authority, source)
+			val send = Intent(Intent.ACTION_SEND).setType(type)
+				.putExtra(Intent.EXTRA_STREAM, uri)
+				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			send.clipData = ClipData.newRawUri(null, uri)
+			val chooser = Intent.createChooser(send, null)
+				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			startActivity(chooser)
+		} catch (e: ActivityNotFoundException) {
+			showShareError(R.string.error_start_activity)
+		} catch (e: IllegalArgumentException) {
+			showShareError(R.string.error_start_activity)
+		} catch (e: SecurityException) {
+			showShareError(R.string.error_start_activity)
+		}
+	}
+
+	private fun showShareError(message: Int) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+	internal fun saveCopy(mimeType: String?) {
+		val source = stagedSource()?.takeIf { it.isFile }
+			?: return onSaveResult(ConnectorCachedFileCopy.Result.MISSING_SOURCE)
+		if (!saveFile.beginPick("", source, null)) return
+		val mime = ConnectorCachedFileCopy.mimeType(mimeType, source.name)
+		val name = ConnectorCachedFileCopy.suggestedName(attachmentName(source), mime)
+		val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+			.setType(mime).putExtra(Intent.EXTRA_TITLE, name)
+		runCatching { saveLauncher.launch(intent) }.onFailure {
+			saveFile.finish(ConnectorCachedFileCopy.Result.FAILED, ConnectorSaveFileState.Phase.PICKING)
+		}
+	}
+
+	internal fun onSaveDocumentResult(result: ActivityResult) {
+		val uri = result.data?.data?.takeIf { result.resultCode == RESULT_OK }
+		// A recreated process has lost the pending pick, but the intent still names the source.
+		if (!saveFile.isBusy) stagedSource()?.let { saveFile.beginPick("", it, null) }
+		val request = saveFile.beginCopy(uri != null) ?: return
+		val resolver = saveResolver ?: contentResolver
+		runCatching {
+			ConnectorCachedFileCopy.copy(request.source, uri!!, resolver, ioExecutor, saveFile::deliver)
+		}.onFailure { saveFile.deliver(ConnectorCachedFileCopy.Result.FAILED) }
+	}
+
+	internal fun onSaveResult(result: ConnectorCachedFileCopy.Result?) {
+		val message = when (result) {
+			ConnectorCachedFileCopy.Result.SAVED -> R.string.connector_file_saved
+			ConnectorCachedFileCopy.Result.MISSING_SOURCE -> R.string.connector_file_save_missing
+			ConnectorCachedFileCopy.Result.FAILED -> R.string.connector_file_save_failed
+			null -> return
+		}
+		Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+		saveFile.acknowledge()
 	}
 
 	override fun onSaveInstanceState(outState: Bundle) {
@@ -265,6 +382,24 @@ internal fun Menu.addImageBackdrop(
 	}
 }
 
+internal fun Menu.addImageShare(image: ImageState.Loaded?, onShare: (String?) -> Unit) {
+	if (image == null) return
+	add(R.string.share_button).setOnMenuItemClickListener {
+		onShare(image.mimeType)
+		true
+	}
+}
+
+/** An image that failed to decode can still be saved, as long as its staged file exists. */
+internal fun Menu.addImageSave(state: ImageState?, source: File?, onSave: (String?) -> Unit) {
+	val image = state as? ImageState.Loaded
+	if (image == null && (state !is ImageState.Failed || source?.isFile != true)) return
+	add(R.string.connector_file_save_copy).setOnMenuItemClickListener {
+		onSave(image?.mimeType)
+		true
+	}
+}
+
 internal fun Menu.addImageDetails(
 	context: Context,
 	image: ImageState.Loaded?,
@@ -280,6 +415,9 @@ internal fun Menu.addImageDetails(
 		if (image.quarterTurns != 0) {
 			val degrees = image.quarterTurns * 90
 			info += "\n" + context.getString(R.string.matrix_image_info_rotation, degrees)
+		}
+		ConnectorFileMetadataFormatter.formatFileSize(context, image.fileSize)?.let {
+			info += "\n" + context.getString(R.string.matrix_image_info_size, it)
 		}
 		AlertDialog.Builder(context)
 			.setTitle(R.string.matrix_image_details)
@@ -309,6 +447,7 @@ internal sealed class ImageState {
 		val height: Int,
 		val mimeType: String?,
 		val quarterTurns: Int = 0,
+		val fileSize: Long? = null,
 	) : ImageState()
 }
 
@@ -319,9 +458,6 @@ internal class ConnectorImageViewerState(
 	) -> ImageState.Loaded? = { ConnectorImageViewerActivity.decodeImage(it) },
 ) : ViewModel() {
 	val image = MutableLiveData<ImageState>()
-
-	/** Kept for this viewer only, across recreation; never written to settings. */
-	var lightBackdrop = false
 
 	/** Session rotation from saved state, applied when a new viewer decodes the image. */
 	var restoredQuarterTurns = 0

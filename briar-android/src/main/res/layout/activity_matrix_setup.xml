@@ -92,6 +92,7 @@
 			android:layout_height="wrap_content"
 			android:hint="@string/matrix_room_identifier"
 			android:inputType="textNoSuggestions"
+			android:imeOptions="actionGo"
 			android:saveEnabled="false"
 			android:singleLine="true"
 			android:visibility="gone" />
@@ -122,6 +123,7 @@
 			android:id="@+id/matrixVerificationData"
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
+			android:accessibilityLiveRegion="polite"
 			android:visibility="gone" />
 		<LinearLayout
 			android:id="@+id/matrixVerificationActions"

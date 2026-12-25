@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
@@ -30,6 +31,7 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
+import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -42,6 +44,22 @@ import java.util.concurrent.Executor
 import javax.inject.Inject
 
 class MatrixSetupActivity : BriarActivity() {
+	companion object {
+		internal const val EXTRA_DIRECT_CHAT_USER_ID = "directChatUserId"
+
+		private const val EXTRA_ROOM_IDENTIFIER = "roomIdentifier"
+
+		/** Opens setup with a room or user [identifier] typed in, without acting on it. */
+		internal fun identifierIntent(context: Context, identifier: String): Intent =
+			Intent(context, MatrixSetupActivity::class.java)
+				.putExtra(EXTRA_ROOM_IDENTIFIER, identifier)
+
+		/** Opens setup with [userId] typed in; joining still takes a tap and a confirmation. */
+		internal fun directChatIntent(context: Context, userId: String): Intent =
+			Intent(context, MatrixSetupActivity::class.java)
+				.putExtra(EXTRA_DIRECT_CHAT_USER_ID, userId)
+	}
+
 	@Inject lateinit var matrixAuthSession: MatrixAuthSession
 
 	@Inject @IoExecutor
@@ -128,6 +146,12 @@ class MatrixSetupActivity : BriarActivity() {
 				roomIdentifier.error = null
 			}
 		})
+		intent?.getStringExtra(EXTRA_DIRECT_CHAT_USER_ID)
+			?.takeIf(::isDirectChatUserId)
+			?.let(roomIdentifier::setText)
+		intent?.getStringExtra(EXTRA_ROOM_IDENTIFIER)
+			?.takeIf { isRoomJoinDestination(it) || isDirectChatUserId(it) }
+			?.let(roomIdentifier::setText)
 		joinRoom = findViewById(R.id.matrixJoinRoom)
 		joinRoom.setOnClickListener { handleJoinRoomClick() }
 		deviceTrust = findViewById(R.id.matrixDeviceTrust)
@@ -156,16 +180,17 @@ class MatrixSetupActivity : BriarActivity() {
 				else -> Unit
 			}
 		}
-		val submitFromKeyboard = OnEditorActionListener { _, actionId, _ ->
+		fun clickFromKeyboard(button: Button) = OnEditorActionListener { _, actionId, _ ->
 			val isSubmit = actionId == EditorInfo.IME_ACTION_GO ||
 				actionId == EditorInfo.IME_ACTION_DONE
-			if (isSubmit && submit.visibility == View.VISIBLE && submit.isEnabled) {
-				submit.performClick()
+			if (isSubmit && button.visibility == View.VISIBLE && button.isEnabled) {
+				button.performClick()
 			}
 			isSubmit
 		}
-		homeserver.setOnEditorActionListener(submitFromKeyboard)
-		password.setOnEditorActionListener(submitFromKeyboard)
+		homeserver.setOnEditorActionListener(clickFromKeyboard(submit))
+		password.setOnEditorActionListener(clickFromKeyboard(submit))
+		roomIdentifier.setOnEditorActionListener(clickFromKeyboard(joinRoom))
 		signOut.setOnClickListener {
 			if (model.state.value?.busy == true) return@setOnClickListener
 			MatrixSignOutDialogFragment().show(supportFragmentManager, MatrixSignOutDialogFragment.TAG)
@@ -337,7 +362,7 @@ class MatrixSetupActivity : BriarActivity() {
 			is MatrixVerificationState.Requesting, is MatrixVerificationState.AwaitingPeer -> {
 				verifyDevice.visibility = View.GONE
 				verificationData.visibility = View.VISIBLE
-				verificationData.setText(R.string.matrix_verification_waiting)
+				showVerificationText(getString(R.string.matrix_verification_waiting))
 				verificationActions.visibility = View.GONE
 				cancelVerification.visibility = View.VISIBLE
 				cancelVerification.isEnabled = !state.busy
@@ -345,9 +370,10 @@ class MatrixSetupActivity : BriarActivity() {
 			is MatrixVerificationState.Comparing -> {
 				verifyDevice.visibility = View.GONE
 				verificationData.visibility = View.VISIBLE
-				verificationData.text = vState.emojis.joinToString("  ") {
-					"${it.symbol} ${it.description}"
+				val list = vState.emojis.withIndex().joinToString("\n") { (index, emoji) ->
+					"${index + 1}. ${emoji.symbol} ${emoji.description}"
 				}
+				showVerificationText(list)
 				verificationActions.visibility = View.VISIBLE
 				confirmVerification.isEnabled = !state.busy && vState.emojis.isNotEmpty()
 				declineVerification.isEnabled = !state.busy
@@ -357,7 +383,7 @@ class MatrixSetupActivity : BriarActivity() {
 			is MatrixVerificationState.Verified -> {
 				verifyDevice.visibility = View.GONE
 				verificationData.visibility = View.VISIBLE
-				verificationData.setText(R.string.matrix_verification_success)
+				showVerificationText(getString(R.string.matrix_verification_success))
 				verificationActions.visibility = View.GONE
 				cancelVerification.visibility = View.GONE
 			}
@@ -373,7 +399,7 @@ class MatrixSetupActivity : BriarActivity() {
 					MatrixVerificationState.TimedOut -> R.string.matrix_verification_timed_out
 					else -> R.string.matrix_verification_cancelled
 				}
-				verificationData.setText(res)
+				showVerificationText(getString(res))
 				verificationActions.visibility = View.GONE
 				cancelVerification.visibility = View.GONE
 			}
@@ -383,6 +409,11 @@ class MatrixSetupActivity : BriarActivity() {
 			(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
 				.hideSoftInputFromWindow(password.windowToken, 0)
 		}
+	}
+
+	/** Setting equal text again would make screen readers repeat this live region. */
+	private fun showVerificationText(text: String) {
+		if (verificationData.text.toString() != text) verificationData.text = text
 	}
 
 	override fun onStop() {
@@ -473,7 +504,13 @@ class MatrixSignOutDialogFragment : DialogFragment() {
 		val activity = requireActivity() as MatrixSetupActivity
 		return AlertDialog.Builder(activity)
 			.setTitle(R.string.matrix_sign_out)
-			.setMessage(R.string.matrix_sign_out_confirmation)
+			.setMessage(
+				if (ConnectorDraftStore.hasDrafts(ConnectorSources.MATRIX_ID)) {
+					R.string.matrix_sign_out_confirmation_drafts
+				} else {
+					R.string.matrix_sign_out_confirmation
+				},
+			)
 			.setNegativeButton(R.string.cancel) { _, _ -> activity.confirmSignOut(false) }
 			.setPositiveButton(R.string.matrix_sign_out) { _, _ -> activity.confirmSignOut(true) }
 			.create()

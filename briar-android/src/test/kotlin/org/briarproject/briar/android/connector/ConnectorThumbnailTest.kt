@@ -1,5 +1,6 @@
 package org.briarproject.briar.android.connector
 
+import android.app.Application
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
@@ -26,7 +27,7 @@ import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [28], application = Application::class)
 class ConnectorThumbnailTest {
 
 	private val directExecutor = Executor { it.run() }

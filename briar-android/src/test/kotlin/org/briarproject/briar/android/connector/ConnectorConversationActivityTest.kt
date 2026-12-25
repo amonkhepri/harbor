@@ -10,8 +10,11 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
 import android.os.Looper
+import android.text.Editable
 import android.text.Spanned
+import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
+import android.text.style.URLSpan
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -30,6 +33,7 @@ import androidx.appcompat.view.menu.MenuBuilder
 import androidx.appcompat.view.menu.MenuItemImpl
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentController
+import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.savedstate.SavedStateRegistryController
 import org.briarproject.briar.R
@@ -37,6 +41,7 @@ import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.util.UiUtils.formatDate
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorDecryptionRetry
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
@@ -46,6 +51,7 @@ import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorReplySender
+import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.MemberPage
@@ -62,6 +68,7 @@ import org.briarproject.bramble.BrambleAppComponent
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.android.AndroidComponent
 import org.briarproject.briar.android.BriarApplication
+import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.RETURNS_DEEP_STUBS
@@ -86,8 +93,10 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
+import org.robolectric.util.ReflectionHelpers.callInstanceMethod
 import org.robolectric.util.ReflectionHelpers.getField
 import org.robolectric.util.ReflectionHelpers.setField
 import java.io.File
@@ -131,6 +140,100 @@ class ConnectorConversationActivityTest {
 		fragments.dispatchStart()
 		fragments.dispatchResume()
 		return activity
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun leaveDialogNamesRoomAcrossRecreationAndKeepsButtonBehaviour() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val connector = mock(
+			ReadOnlyConnector::class.java,
+			withSettings().extraInterfaces(ConnectorRoomLeaver::class.java),
+		)
+		`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		`when`(connector.isEnabled()).thenReturn(true)
+		`when`(connector.isAuthorized()).thenReturn(true)
+		var leaves = 0
+		`when`((connector as ConnectorRoomLeaver).prepareLeave("!room:example.org"))
+			.thenReturn(object : ConnectorRoomLeaver.PreparedLeave {
+				override fun isCurrent() = true
+				override fun leave(): Boolean {
+					leaves++
+					return true
+				}
+			})
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+
+		for ((title, expected) in listOf(
+			" Synthetic\n\u202Eroom " to "Synthetic room",
+			null to "!room:example.org",
+			"   " to "!room:example.org",
+			"\u200B\u2066\u0000" to "!room:example.org",
+		)) {
+			val intent = Intent(app, ConnectorConversationActivity::class.java)
+				.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+				.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+				.putExtra(ConnectorConversationActivity.THREAD_TITLE, title)
+			val controller =
+				Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+			controller.get().setTheme(R.style.BriarTheme)
+			controller.setup()
+			fun dialog(): AlertDialog {
+				ShadowLooper.idleMainLooper()
+				val fragment = controller.get().supportFragmentManager
+					.findFragmentByTag(ConnectorLeaveRoomDialogFragment.TAG)
+				return (fragment as ConnectorLeaveRoomDialogFragment).requireDialog() as AlertDialog
+			}
+			fun assertNamed(dialog: AlertDialog) = assertEquals(
+				"Leave $expected? You may not be able to rejoin without an invite.",
+				dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+			)
+			fun open() = controller.get()
+				.onOptionsItemSelected(RoboMenuItem(R.id.action_leave_connector_room))
+			val before = leaves
+
+			open()
+			assertNamed(dialog())
+			controller.recreate()
+			assertNamed(dialog())
+			dialog().getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+			ShadowLooper.idleMainLooper()
+			assertEquals(before, leaves)
+			assertFalse(controller.get().isFinishing)
+
+			open()
+			dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+			ShadowLooper.idleMainLooper()
+			assertEquals(before + 1, leaves)
+			assertTrue(controller.get().isFinishing)
+			controller.pause().stop().destroy()
+		}
+
+		// A room delivered to the open screen is named instead of the launch room.
+		val launch = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!other:example.org")
+			.putExtra(ConnectorConversationActivity.THREAD_TITLE, "Other room")
+		val controller =
+			Robolectric.buildActivity(ConnectorConversationActivity::class.java, launch)
+		controller.get().setTheme(R.style.BriarTheme)
+		controller.setup().newIntent(
+			Intent(launch)
+				.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+				.putExtra(ConnectorConversationActivity.THREAD_TITLE, "Next room"),
+		)
+		controller.get().onOptionsItemSelected(RoboMenuItem(R.id.action_leave_connector_room))
+		ShadowLooper.idleMainLooper()
+		val fragment = controller.get().supportFragmentManager
+			.findFragmentByTag(ConnectorLeaveRoomDialogFragment.TAG)
+		val dialog = (fragment as ConnectorLeaveRoomDialogFragment).requireDialog()
+		assertEquals(
+			"Leave Next room? You may not be able to rejoin without an invite.",
+			dialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
 	}
 
 	@Test
@@ -796,6 +899,189 @@ class ConnectorConversationActivityTest {
 
 	@Test
 	@Config(application = LifecycleApplication::class)
+	fun findsLoadedMessagesFromSelectedRoomMember() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val messages = listOf(
+			matrixMessage("\$a1", 1_700_000_010).copy(sender = "Alex"),
+			matrixMessage("\$a2", 1_700_000_020).copy(sender = "Alex"),
+			matrixMessage("\$b", 1_700_000_030).copy(sender = "B\u200Cea\u00A0 \u200FLee"),
+			matrixMessage("\$n", 1_700_000_040).copy(sender = "@noname:example.org"),
+		)
+		var sessionCurrent = true
+		val page = MemberPage(
+			listOf(
+				Member("@a:one.example", "Alex", JOINED),
+				Member("@a:two.example", "Alex", JOINED),
+				Member("@bea:example.org", "Bea Lee", JOINED),
+				Member("@noname:example.org", null, JOINED),
+				Member("@quiet:example.org", "Quiet", JOINED),
+			),
+		)
+		val connector = object : ReadOnlyConnector, ConnectorRoomMembers {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(messages)
+
+			override fun prepareRoomMembers(threadId: String) =
+				object : ConnectorRoomMembers.PreparedMembers {
+					override fun isCurrent() = sessionCurrent
+					override fun loadMembers(limit: Int) = page
+				}
+		}
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+		val controller = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+		val activity = controller.get()
+		activity.setTheme(R.style.BriarTheme)
+		controller.create().start().resume().visible()
+		awaitAdapterRows(getField(activity, "adapter")) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == messages.size
+		}
+		val bar = activity.findViewById<View>(R.id.connectorConversationFindBar)
+		val query = activity.findViewById<EditText>(R.id.connectorConversationFindQuery)
+		val sender = activity.findViewById<EditText>(R.id.connectorConversationFindSender)
+		val linksOnly = activity.findViewById<CheckBox>(R.id.connectorConversationFindLinksOnly)
+		val count = activity.findViewById<TextView>(R.id.connectorConversationFindCount)
+		fun select(userId: String): Pair<AlertDialog, Button> {
+			activity.showRoomMembers()
+			shadowOf(activity.mainLooper).idle()
+			val dialog = activity.activeMembersDialog!!
+			val content = ConnectorConversationActivity.MemberListView.findIn(dialog)!!
+			assertFalse(content.findMessages.isEnabled)
+			content.memberRows.findViewWithTag<View>(userId).performClick()
+			return dialog to content.findMessages
+		}
+		fun find(userId: String) {
+			val (dialog, button) = select(userId)
+			button.performClick()
+			shadowOf(activity.mainLooper).idle()
+			assertFalse(dialog.isShowing)
+			assertEquals(View.VISIBLE, bar.visibility)
+		}
+		fun matches(total: Int) = activity.getString(R.string.connector_conversation_find_count, 1, total)
+
+		find("@a:two.example")
+		assertEquals("Alex", sender.text.toString())
+		assertEquals(matches(2), count.text.toString())
+
+		query.setText("absent")
+		linksOnly.isChecked = true
+		find("@noname:example.org")
+		assertEquals("@noname:example.org", sender.text.toString())
+		assertEquals("", query.text.toString())
+		assertFalse(linksOnly.isChecked)
+		assertEquals(matches(1), count.text.toString())
+
+		find("@quiet:example.org")
+		assertEquals("Quiet", sender.text.toString())
+		assertEquals(
+			activity.getString(R.string.connector_conversation_find_no_matches),
+			count.text.toString(),
+		)
+
+		// The roster name is sanitized, while the timeline row keeps the raw profile name.
+		find("@bea:example.org")
+		assertEquals("Bea Lee", sender.text.toString())
+		assertEquals(matches(1), count.text.toString())
+
+		val (dialog, button) = select("@a:one.example")
+		sessionCurrent = false
+		button.performClick()
+		assertFalse(dialog.isShowing)
+		assertEquals("Bea Lee", sender.text.toString())
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun clearFiltersResetsEveryFindInputWithOneSearchAndKeepsBarOpen() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val messages = listOf(matrixMessage("\$m", 1_700_000_000, "release notes"))
+		val connector = SyntheticMatrixReplyConnector({ messages })
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+			.also { it.get().setTheme(R.style.BriarTheme) }
+			.setup().get()
+		awaitAdapterRows(getField(activity, "adapter")) { rows ->
+			rows.any { it is ConnectorConversationRow.Message }
+		}
+		activity.onOptionsItemSelected(RoboMenuItem(R.id.action_find_connector_conversation))
+		val bar = activity.findViewById<View>(R.id.connectorConversationFindBar)
+		val clear = activity.findViewById<Button>(R.id.connectorConversationFindClear)
+		val count = activity.findViewById<TextView>(R.id.connectorConversationFindCount)
+		val texts = listOf(
+			R.id.connectorConversationFindQuery,
+			R.id.connectorConversationFindSender,
+			R.id.connectorConversationFindAttachmentSuffix,
+		).map { activity.findViewById<EditText>(it) }
+		val boxes = listOf(
+			R.id.connectorConversationFindWholeWord,
+			R.id.connectorConversationFindMatchCase,
+			R.id.connectorConversationFindAcrossLines,
+			R.id.connectorConversationFindLinksOnly,
+			R.id.connectorConversationFindOutgoingOnly,
+		).map { activity.findViewById<CheckBox>(it) }
+		fun pickDate() {
+			val dialog = activity.showFindDatePicker(isEnd = false)!!
+			dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+			ShadowLooper.idleMainLooper()
+		}
+		fun assertCleared() {
+			assertTrue(texts.all { it.text.isEmpty() })
+			assertTrue(boxes.none { it.isChecked })
+			assertFalse(getField<ConnectorSearchDateRange>(activity, "findDateRange").isActive)
+			assertFalse(getField<ConnectorConversationSearchState>(activity, "searchState").isActive)
+			assertEquals("", count.text.toString())
+			assertFalse(clear.isEnabled)
+			assertEquals(View.VISIBLE, bar.visibility)
+			assertTrue(texts.first().isFocused)
+		}
+
+		assertFalse(clear.isEnabled)
+		val setters = texts.map { { it.setText("release") } } +
+			boxes.map { { it.isChecked = true } } + { pickDate() }
+		for (set in setters) {
+			set()
+			assertTrue(clear.isEnabled)
+			clear.performClick()
+			assertCleared()
+		}
+
+		setters.forEach { it() }
+		var countWrites = 0
+		count.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				countWrites++
+			}
+		})
+		clear.performClick()
+		assertCleared()
+		assertEquals(1, countWrites)
+
+		texts.first().setText("release")
+		assertEquals("1/1", count.text.toString())
+		activity.onBackPressedDispatcher.onBackPressed()
+		assertEquals(View.GONE, bar.visibility)
+		assertFalse(clear.isEnabled)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
 	fun backClosesFindBarBeforeLeavingConversation() {
 		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
 		val connector = SyntheticMatrixReplyConnector({ emptyList() })
@@ -958,6 +1244,33 @@ class ConnectorConversationActivityTest {
 			}
 		}
 
+		val next = activity.findViewById<ImageButton>(R.id.connectorConversationFindNext)
+		val previous = activity.findViewById<ImageButton>(R.id.connectorConversationFindPrevious)
+		fun notice(step: () -> Unit): String? {
+			ShadowToast.reset()
+			step()
+			return ShadowToast.getTextOfLatestToast()
+		}
+		val toFirst = activity.getString(R.string.connector_find_wrapped_to_first)
+		val toLast = activity.getString(R.string.connector_find_wrapped_to_last)
+		for (text in listOf("absent", "beta")) {
+			query.setText(text)
+			assertNull(notice { next.performClick() })
+			assertNull(notice { previous.performClick() })
+			assertNull(notice { query.onEditorAction(EditorInfo.IME_ACTION_SEARCH) })
+		}
+		assertNull(notice { query.setText("alpha") })
+		assertEquals(toLast, notice { previous.performClick() })
+		assertEquals(toFirst, notice { next.performClick() })
+		assertNull(notice { next.performClick() })
+		assertNull(notice { next.performClick() })
+		assertEquals(toFirst, notice { query.onEditorAction(EditorInfo.IME_ACTION_SEARCH) })
+		previous.performClick()
+		assertEquals(toFirst, notice { enter(KeyEvent.KEYCODE_ENTER) })
+		previous.performClick()
+		// Narrowing the results re-selects a match without counting as a wrap.
+		assertNull(notice { query.setText("alpha t") })
+
 		query.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
 		val before = selected()
 		compose.setText("draft")
@@ -965,6 +1278,23 @@ class ConnectorConversationActivityTest {
 		assertEquals(before, selected())
 		assertEquals("draft", compose.text.toString())
 		assertTrue(connector.sentTexts.isEmpty())
+
+		val countView = activity.findViewById<TextView>(R.id.connectorConversationFindCount)
+		var countWrites = 0
+		countView.addTextChangedListener(object : TextWatcher {
+			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+			override fun afterTextChanged(s: Editable?) {
+				countWrites++
+			}
+		})
+		query.setText("absent")
+		callInstanceMethod<Unit>(activity, "updateFindUi")
+		assertEquals(
+			app.getString(R.string.connector_conversation_find_no_matches),
+			countView.text.toString(),
+		)
+		assertEquals(1, countWrites)
 	}
 
 	@Test
@@ -1553,6 +1883,60 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	@Config(sdk = [28])
+	fun matrixRoomTopicLinksAreInspectedAndCopyKeepsTheIdentifier() {
+		val activity = attachActivityForDialogs()
+		activity.supportActionBar
+		val header = activity.findViewById<View>(androidx.appcompat.R.id.action_bar)
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		fun clipText() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+		val connector = mock(ReadOnlyConnector::class.java)
+		`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		setField(activity, "connector", connector)
+		setField(activity, "threadId", "!room:example.org")
+		val url = "https://example.org/rules"
+		val alias = "#https://alias.example.org:example.org"
+
+		activity.bindRoomDetails("Read $url today", alias)
+		assertTrue(header.performClick())
+		val dialog = getField<AlertDialog>(activity, "roomDetailsDialog")
+		val view = dialog.findViewById<TextView>(android.R.id.message)!!
+		fun links() = (view.text as? Spanned)
+			?.getSpans(0, view.text.length, URLSpan::class.java).orEmpty()
+		val expected = "Canonical alias: $alias\nRoom ID: !room:example.org\n\nRead $url today"
+		assertEquals(expected, view.text.toString())
+		assertEquals(listOf(url), links().map { it.url })
+		assertEquals(expected.lastIndexOf(url), (view.text as Spanned).getSpanStart(links()[0]))
+
+		links()[0].onClick(view)
+		activity.supportFragmentManager.executePendingTransactions()
+		assertTrue(activity.supportFragmentManager.fragments.any { it is LinkDialogFragment })
+		assertNull(shadowOf(activity).nextStartedActivity)
+
+		assertTrue((links()[0] as ConnectorMessageLinks.WebUrlSpan).onLongClick(view))
+		val inspect = getField<AlertDialog>(activity, "roomLinkDialog")
+		assertEquals(url, inspect.findViewById<TextView>(android.R.id.message)!!.text.toString())
+		assertNull(shadowOf(activity).nextStartedActivity)
+		inspect.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(url, clipText())
+
+		dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(alias, clipText())
+
+		assertTrue(header.performClick())
+		val rebound = getField<AlertDialog>(activity, "roomDetailsDialog")
+		val plain = rebound.findViewById<TextView>(android.R.id.message)!!
+		activity.bindRoomDetails("No links here", null)
+		assertEquals("Room ID: !room:example.org\n\nNo links here", plain.text.toString())
+		assertNull(plain.movementMethod)
+		rebound.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals("!room:example.org", clipText())
+	}
+
+	@Test
 	fun finishingActivityIgnoresRoomHeaderClick() {
 		val activity = attachActivityForDialogs()
 		activity.supportActionBar
@@ -1872,6 +2256,110 @@ class ConnectorConversationActivityTest {
 	}
 
 	@Test
+	fun thrownMatrixDownloadFailsCleansUpAndRetriesWhileCancelledStaysIdle() {
+		val fetched = mutableListOf<String>()
+		val delegate = fakeMatrixDownloader(fetched)
+		val stagingDirs = mutableListOf<File>()
+		var throwing = true
+		val downloader = object :
+			ReadOnlyConnector by delegate,
+			ConnectorFileDownloader {
+			override fun downloadFile(
+				threadId: String,
+				messageId: String,
+				attachment: ConnectorAttachmentMetadata,
+				destinationDir: File,
+				isCancelled: () -> Boolean,
+			): ConnectorFileDownloader.DownloadResult {
+				stagingDirs.add(destinationDir)
+				destinationDir.mkdirs()
+				File(destinationDir, "partial.bin").writeText("part")
+				if (throwing) throw IllegalStateException("synthetic")
+				return (delegate as ConnectorFileDownloader).downloadFile(
+					threadId,
+					messageId,
+					attachment,
+					destinationDir,
+					isCancelled,
+				)
+			}
+		}
+		val item = matrixFileItem("\$thrown", "notes.txt", 512L)
+		val activity = attachActivityForDownloads(downloader, listOf(item))
+		fun state() = getField<ConnectorConversationMessageListState>(activity, "messageState")
+			.messages.single().downloadState
+
+		activity.onFileClicked(item)
+		ShadowLooper.idleMainLooper()
+		assertEquals(ConnectorDownloadState.FAILED, state())
+		assertFalse(stagingDirs.single().exists())
+		assertTrue(activity.ownedDownloadDirs.isEmpty())
+
+		throwing = false
+		activity.onFileClicked(item)
+		ShadowLooper.idleMainLooper()
+		assertEquals(ConnectorDownloadState.DOWNLOADED, state())
+		activity.clearOwnedDownloads()
+
+		throwing = true
+		val queued = mutableListOf<Runnable>()
+		activity.ioExecutor = Executor { queued.add(it) }
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = listOf(item)))
+		activity.onFileClicked(item)
+		activity.onFileClicked(item)
+		queued.single().run()
+		ShadowLooper.idleMainLooper()
+		assertEquals(ConnectorDownloadState.IDLE, state())
+		assertFalse(stagingDirs.last().exists())
+		assertTrue(activity.ownedDownloadDirs.isEmpty())
+	}
+
+	@Test
+	fun thrownDecryptionRetryReportsUnavailableOnceAndStaysQuietAfterLeavingRoom() {
+		var calls = 0
+		val delegate = fakeMatrixDownloader(mutableListOf())
+		val retry = object : ReadOnlyConnector by delegate, ConnectorDecryptionRetry {
+			override fun retryDecryption(threadId: String, sessionId: String): Boolean {
+				calls++
+				throw IllegalStateException("synthetic")
+			}
+		}
+		val activity = attachActivityForDownloads(retry, emptyList())
+		activity.javaClass.getDeclaredMethod("configureDecryptionRetry").apply {
+			isAccessible = true
+		}.invoke(activity)
+		val click = checkNotNull(
+			getField<ConnectorConversationAdapter>(activity, "adapter").onDecryptClicked,
+		)
+		val item = matrixFileItem(
+			"\$locked",
+			null,
+			null,
+			type = ConnectorMessageType.UNDECRYPTABLE,
+		).copy(decryptionSessionId = "session")
+		val queued = mutableListOf<Runnable>()
+		activity.ioExecutor = Executor { queued.add(it) }
+		ShadowToast.reset()
+
+		click(item)
+		queued.removeAt(0).run()
+		ShadowLooper.idleMainLooper()
+		assertEquals(1, ShadowToast.shownToastCount())
+		assertEquals(
+			activity.getString(R.string.connector_decrypt_unavailable),
+			ShadowToast.getTextOfLatestToast(),
+		)
+
+		ShadowToast.reset()
+		click(item)
+		setField(activity, "threadId", "!other:example.org")
+		queued.removeAt(0).run()
+		ShadowLooper.idleMainLooper()
+		assertEquals(2, calls)
+		assertEquals(0, ShadowToast.shownToastCount())
+	}
+
+	@Test
 	fun unknownAndNonPositiveSizeMatrixFilesShowNoticeWithoutDownloadOrFetch() {
 		val fetched = mutableListOf<String>()
 		val unknown = matrixFileItem("\$unknown", "../secret/\u202ereport\n.pdf", null)
@@ -2098,6 +2586,73 @@ class ConnectorConversationActivityTest {
 		assertTrue(item.invoke())
 		assertFalse(adapter.showExactTimes)
 		assertFalse(item.isChecked)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun exactTimesChoiceSurvivesReopenAndRoomSwitchUntilToggledOff() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val connector = object : ReadOnlyConnector {
+			override val source = ConnectorSources.MATRIX
+			override fun isEnabled() = true
+			override fun isAuthorized() = true
+			override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+			override fun getRecentMessageReadResult(threadId: String, limit: Int) =
+				ConnectorMessageReadResult.Success(emptyList())
+		}
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		fun intent(room: String) = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, room)
+		fun open(room: String) = Robolectric
+			.buildActivity(ConnectorConversationActivity::class.java, intent(room))
+			.also {
+				it.get().setTheme(R.style.BriarTheme)
+				it.create().start().resume().visible()
+			}
+		fun shown(activity: ConnectorConversationActivity) =
+			getField<ConnectorConversationAdapter>(activity, "adapter").showExactTimes
+		fun toggle(activity: ConnectorConversationActivity) {
+			val menu = MenuBuilder(activity)
+			activity.onCreateOptionsMenu(menu)
+			val title = activity.getString(R.string.connector_show_exact_times)
+			val item = (0 until menu.size()).map { menu.getItem(it) }.single { it.title == title }
+			assertTrue((item as MenuItemImpl).invoke())
+		}
+
+		val first = open("!first:example.org")
+		assertFalse(shown(first.get()))
+		toggle(first.get())
+		val stored = PreferenceManager.getDefaultSharedPreferences(app)
+		assertEquals(mapOf("connector.EXACT_TIMES" to true), stored.all)
+		assertTrue(first.get().getPreferences(Context.MODE_PRIVATE).all.isEmpty())
+		first.pause().stop().destroy()
+
+		val reopened = open("!first:example.org")
+		assertTrue(shown(reopened.get()))
+		reopened.newIntent(intent("!second:example.org"))
+		assertTrue(shown(reopened.get()))
+		reopened.pause().stop().destroy()
+
+		val other = open("!second:example.org")
+		assertTrue(shown(other.get()))
+		toggle(other.get())
+		assertEquals(mapOf("connector.EXACT_TIMES" to false), stored.all)
+		other.pause().stop().destroy()
+
+		val afterToggleOff = open("!first:example.org")
+		assertFalse(shown(afterToggleOff.get()))
+		toggle(afterToggleOff.get())
+		assertTrue(shown(afterToggleOff.get()))
+		afterToggleOff.pause().stop().destroy()
+
+		assertTrue(stored.edit().clear().commit())
+		val afterClear = open("!first:example.org")
+		assertFalse(shown(afterClear.get()))
+		afterClear.pause().stop().destroy()
 	}
 
 	@Test
@@ -3171,6 +3726,7 @@ class ConnectorConversationActivityTest {
 	) : ReadOnlyConnector,
 		ConnectorRoomNotifications {
 		var prepareReturnsNull = false
+		var failReads = false
 		var nextWriteOverride: ((Boolean) -> Boolean?)? = null
 		var readCalls = 0
 		var writeCalls = 0
@@ -3190,6 +3746,7 @@ class ConnectorConversationActivityTest {
 				override fun isCurrent() = sessionCurrent && authorized
 				override fun readMuted(): Boolean? {
 					readCalls++
+					check(!failReads) { "synthetic read failure" }
 					return muted
 				}
 
@@ -3316,6 +3873,103 @@ class ConnectorConversationActivityTest {
 
 		val (reopenedAgain, menuAgain, itemAgain) = openQuickMuteActivity(connector, executor)
 		assertQuickMuteMenu(reopenedAgain, menuAgain, itemAgain, muteLabel)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun headerShowsMutedOnlyForConfirmedMuteAcrossEntryPointsAndRoomSwitch() {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		val connector = FakeQuickMuteConnector(muted = true)
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		fun intent(room: String) = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, room)
+		val controller = Robolectric.buildActivity(
+			ConnectorConversationActivity::class.java,
+			intent("!room:example.org"),
+		)
+		val activity = controller.get()
+		activity.setTheme(R.style.BriarTheme)
+		controller.create().start().resume().visible()
+		ShadowLooper.idleMainLooper()
+		val muted = activity.getString(R.string.connector_room_muted_header)
+		fun assertHeader(expected: String?) {
+			ShadowLooper.idleMainLooper()
+			assertEquals(expected, activity.supportActionBar!!.subtitle?.toString())
+		}
+		assertHeader(muted)
+
+		// Quick menu entry point: unmute, then mute.
+		activity.toggleQuickRoomMute()
+		assertHeader(null)
+		activity.toggleQuickRoomMute()
+		assertHeader(muted)
+
+		// Notifications dialog entry point: unmute, then mute.
+		val item = RoboMenuItem(R.id.action_connector_notifications)
+		assertTrue(activity.onOptionsItemSelected(item))
+		ShadowLooper.idleMainLooper()
+		val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+		val button = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+		button.performClick()
+		assertHeader(null)
+		button.performClick()
+		assertHeader(muted)
+		dialog.dismiss()
+
+		// A dialog write that finishes after dismissal still updates the header.
+		val pending = ArrayDeque<Runnable>()
+		val queued = Executor { pending.addLast(it) }
+		fun runNext() {
+			pending.removeFirst().run()
+			ShadowLooper.idleMainLooper()
+		}
+		fun writeFromDialogThenDismiss() {
+			activity.ioExecutor = Executor { it.run() }
+			assertTrue(activity.onOptionsItemSelected(item))
+			ShadowLooper.idleMainLooper()
+			val latest = ShadowDialog.getLatestDialog() as AlertDialog
+			activity.ioExecutor = queued
+			latest.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+			latest.dismiss()
+		}
+		writeFromDialogThenDismiss()
+		runNext()
+		assertHeader(null)
+		writeFromDialogThenDismiss()
+		runNext()
+		assertHeader(muted)
+
+		// A late dialog result must not replace a newer quick-menu operation.
+		writeFromDialogThenDismiss()
+		val late = pending.removeFirst()
+		activity.toggleQuickRoomMute()
+		runNext()
+		assertHeader(null)
+		activity.toggleQuickRoomMute()
+		runNext()
+		assertHeader(muted)
+		late.run()
+		assertHeader(muted)
+		activity.ioExecutor = Executor { it.run() }
+
+		// A room switch drops the previous label; unknown and failed reads show nothing.
+		connector.muted = null
+		controller.newIntent(intent("!unknown:example.org"))
+		assertHeader(null)
+		connector.muted = true
+		controller.newIntent(intent("!muted:example.org"))
+		assertHeader(muted)
+		connector.failReads = true
+		controller.newIntent(intent("!failed:example.org"))
+		assertHeader(null)
+		connector.failReads = false
+		connector.muted = false
+		controller.newIntent(intent("!open:example.org"))
+		assertHeader(null)
 	}
 
 	@Test

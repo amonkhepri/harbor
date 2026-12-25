@@ -4,10 +4,15 @@ import android.app.Application
 import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
+import android.view.KeyEvent
 import android.widget.TextView
 import androidx.activity.result.ActivityResult
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import org.briarproject.briar.R
+import org.briarproject.briar.android.connector.ConnectorConversationAdapter.MessageViewHolder.Companion.ACTION_SHARE_FILE
+import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorSources
+import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert
 import org.junit.Before
 import org.junit.Rule
@@ -106,6 +111,180 @@ class ConnectorSaveFileTest {
 		Assert.assertArrayEquals("hello".toByteArray(), out.toByteArray())
 		assertSnackbar(a3, R.string.connector_file_saved)
 		Assert.assertFalse(file.parentFile!!.exists())
+	}
+
+	@Test fun shareSendsProviderUriWithReadGrant() {
+		val a = buildActivity(ConnectorSaveFileState())
+		val (file, item) = seed(a, "report.pdf")
+		for (type in listOf(ConnectorMessageType.FILE, ConnectorMessageType.PHOTO)) {
+			val row = item.copy(type = type)
+			field("messageState").set(a, ConnectorConversationMessageListState(listOf(row)))
+			val holder = bind(a, row)
+			holder.itemView.performLongClick()
+			val menu = holder.latestPopupMenu!!.menu
+			Assert.assertEquals(
+				a.getString(R.string.connector_conversation_share_file),
+				menu.findItem(ACTION_SHARE_FILE).title,
+			)
+			menu.performIdentifierAction(ACTION_SHARE_FILE, 0)
+			while (work.isNotEmpty()) work.removeAt(0).run()
+
+			val chooser = shadowOf(a).nextStartedActivity
+			Assert.assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+			val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+			Assert.assertEquals(Intent.ACTION_SEND, send.action)
+			Assert.assertEquals("application/pdf", send.type)
+			val stream = send.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)!!
+			Assert.assertEquals("content", stream.scheme)
+			Assert.assertEquals("${a.packageName}.connector.fileprovider", stream.authority)
+			Assert.assertEquals(stream, send.clipData!!.getItemAt(0).uri)
+			val grant = Intent.FLAG_GRANT_READ_URI_PERMISSION
+			Assert.assertEquals(grant, send.flags and grant)
+			Assert.assertEquals(grant, chooser.flags and grant)
+		}
+		Assert.assertTrue(file.exists())
+		a.clearOwnedDownloads()
+	}
+
+	@Test fun shareRefusesExecutableAndMissingFiles() {
+		val a = buildActivity(ConnectorSaveFileState())
+		val (file, item) = seed(a, "report.pdf")
+		fun share(row: ConnectorConversationMessageItem) {
+			field("messageState").set(a, ConnectorConversationMessageListState(listOf(row)))
+			a.onShareFileClicked(row)
+			while (work.isNotEmpty()) work.removeAt(0).run()
+			Assert.assertNull(shadowOf(a).nextStartedActivity)
+		}
+
+		val apk = "application/vnd.android.package-archive"
+		share(item.copy(attachment = item.attachment!!.copy(mimeType = apk)))
+		// Disguised content is caught by the same byte sniffing that Open uses.
+		file.writeBytes(byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+		share(item)
+		Assert.assertTrue(file.delete())
+		share(item)
+		assertSnackbar(a, R.string.connector_downloaded_file_unavailable)
+		val state = field("messageState").get(a) as ConnectorConversationMessageListState
+		Assert.assertEquals(ConnectorDownloadState.IDLE, state.messages.single().downloadState)
+		a.clearOwnedDownloads()
+	}
+
+	@Test fun downloadedFilesListSavesACopyAfterRecheckingTheEntry() {
+		val a = buildActivity(ConnectorSaveFileState())
+		val (file, item) = seed(a, "report.pdf")
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		Mockito.`when`(connector.isEnabled()).thenReturn(true)
+		field("connector").set(a, connector)
+		fun chooseSave(beforeChoice: () -> Unit = {}) {
+			shadowOf(a).clearNextStartedActivities()
+			a.showDownloadedFiles()
+			shadowOf(android.os.Looper.getMainLooper()).idle()
+			val dialog = a.activeDownloadedFilesDialog!!
+			val row = dialog.listView!!.getChildAt(0) as android.view.ViewGroup
+			val save = row.getChildAt(1) as android.widget.Button
+			Assert.assertEquals(a.getString(R.string.connector_file_save_copy), save.text)
+			beforeChoice()
+			save.performClick()
+			shadowOf(android.os.Looper.getMainLooper()).idle()
+			Assert.assertFalse(dialog.isShowing)
+		}
+		fun started() = shadowOf(a).nextStartedActivityForResult
+
+		chooseSave()
+		Assert.assertEquals(Intent.ACTION_CREATE_DOCUMENT, started()!!.intent.action)
+		a.onSaveDocumentResult(ok)
+		while (work.isNotEmpty()) work.removeAt(0).run()
+		Assert.assertArrayEquals("hello".toByteArray(), out.toByteArray())
+		assertSnackbar(a, R.string.connector_file_saved)
+
+		a.saveFileSnackbar = null
+		chooseSave()
+		Assert.assertNotNull(started())
+		a.onSaveDocumentResult(cancel)
+		Assert.assertTrue(work.isEmpty())
+		Assert.assertNull(a.saveFileSnackbar)
+		Assert.assertFalse(a.saveFile.isBusy)
+
+		chooseSave { field("threadId").set(a, "!other:example.org") }
+		Assert.assertNull(started())
+		field("threadId").set(a, item.connectorThreadId)
+
+		chooseSave { field("connector").set(a, Mockito.mock(ReadOnlyConnector::class.java)) }
+		Assert.assertNull(started())
+		field("connector").set(a, connector)
+
+		chooseSave { Assert.assertTrue(file.delete()) }
+		Assert.assertNull(started())
+		Assert.assertEquals(
+			a.getString(R.string.connector_downloaded_file_unavailable),
+			org.robolectric.shadows.ShadowToast.getTextOfLatestToast(),
+		)
+		val state = field("messageState").get(a) as ConnectorConversationMessageListState
+		Assert.assertEquals(ConnectorDownloadState.IDLE, state.messages.single().downloadState)
+		a.clearOwnedDownloads()
+	}
+
+	@Test fun downloadedFilesRowTargetsAreReachableWithDpad() {
+		val a = buildActivity(ConnectorSaveFileState())
+		seed(a, "report.pdf")
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		Mockito.`when`(connector.isEnabled()).thenReturn(true)
+		field("connector").set(a, connector)
+		val looper = shadowOf(android.os.Looper.getMainLooper())
+		fun press(vararg keys: Int) {
+			val dialog = a.activeDownloadedFilesDialog!!
+			for (key in keys) {
+				dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+				dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+				looper.idle()
+			}
+		}
+		fun showWithLabelFocused(): android.view.ViewGroup {
+			a.showDownloadedFiles()
+			looper.idle()
+			val list = a.activeDownloadedFilesDialog!!.listView!!
+			val row = list.getChildAt(0) as android.view.ViewGroup
+			androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+				.setInTouchMode(false)
+			Assert.assertTrue(row.getChildAt(0).requestFocus())
+			return row
+		}
+
+		val row = showWithLabelFocused()
+		press(KeyEvent.KEYCODE_DPAD_RIGHT)
+		Assert.assertTrue(row.getChildAt(1).isFocused)
+		press(KeyEvent.KEYCODE_DPAD_CENTER)
+		Assert.assertEquals(
+			Intent.ACTION_CREATE_DOCUMENT,
+			shadowOf(a).nextStartedActivityForResult!!.intent.action,
+		)
+		a.onSaveDocumentResult(cancel)
+
+		shadowOf(a).clearNextStartedActivities()
+		showWithLabelFocused()
+		press(KeyEvent.KEYCODE_DPAD_CENTER)
+		Assert.assertNull(a.activeDownloadedFilesDialog)
+		Assert.assertNull(shadowOf(a).nextStartedActivityForResult)
+		Assert.assertEquals("opening was queued", 1, work.size)
+		a.clearOwnedDownloads()
+	}
+
+	private fun bind(
+		a: ConnectorConversationActivity,
+		item: ConnectorConversationMessageItem,
+	): ConnectorConversationAdapter.MessageViewHolder {
+		val adapter = ConnectorConversationAdapter(onCopyClicked = {})
+		adapter.onShareFileClicked = a::onShareFileClicked
+		val parent = android.widget.FrameLayout(a)
+		val holder = adapter.onCreateViewHolder(parent, 0)
+			as ConnectorConversationAdapter.MessageViewHolder
+		parent.addView(holder.itemView)
+		holder.onShareFileClicked = a::onShareFileClicked
+		holder.onSaveCopyClicked = a::onSaveCopyClicked
+		holder.bind(item)
+		return holder
 	}
 
 	private fun buildActivity(state: ConnectorSaveFileState): ConnectorConversationActivity {

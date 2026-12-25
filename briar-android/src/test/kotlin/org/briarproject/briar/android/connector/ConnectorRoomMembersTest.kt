@@ -2,11 +2,15 @@ package org.briarproject.briar.android.connector
 
 import android.app.Application
 import android.content.DialogInterface
+import android.content.Intent
+import android.os.Bundle
 import android.view.View
+import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.view.menu.MenuBuilder
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
@@ -15,19 +19,29 @@ import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.INVI
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership.JOINED
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorSources
+import org.briarproject.briar.api.connector.ConnectorTextSender
 import org.briarproject.briar.api.connector.ConnectorThread
+import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.api.connector.ReadOnlyConnector
+import org.briarproject.briar.api.matrix.MatrixAuthSession
+import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
+import org.briarproject.briar.api.matrix.MatrixAuthSession.Snapshot
+import org.briarproject.briar.api.matrix.MatrixAuthState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -38,6 +52,7 @@ class ConnectorRoomMembersTest {
 	@Before
 	fun setUp() {
 		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!room:example.org", null)
 	}
 
 	@Test
@@ -264,6 +279,197 @@ class ConnectorRoomMembersTest {
 	}
 
 	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun recreationReopensFilteredMembersOnlyWhileOpenAndSessionCurrent() {
+		val page = MemberPage(
+			listOf(
+				Member("@alice:example.org", "Alice", JOINED),
+				Member("@bob:example.org", "Bob", JOINED),
+			),
+		)
+		val connector = FakeMembersConnector(pages = ArrayDeque(List(3) { page }))
+		fun open(state: Bundle? = null) = openActivity(connector, state)
+		fun recreate(
+			from: ActivityController<ConnectorConversationActivity>,
+		): ActivityController<ConnectorConversationActivity> {
+			val saved = Bundle()
+			from.saveInstanceState(saved).pause().stop().destroy()
+			return open(saved)
+		}
+
+		val first = open()
+		first.get().showRoomMembers()
+		shadowOf(first.get().mainLooper).idle()
+		val original = first.get().activeMembersDialog!!
+		ConnectorConversationActivity.MemberListView.findIn(original)!!.filter.setText("bo")
+
+		val second = recreate(first)
+		val reopened = second.get().activeMembersDialog!!
+		assertFalse(original.isShowing)
+		assertTrue(reopened.isShowing)
+		assertEquals(2, connector.loadCalls)
+		val content = ConnectorConversationActivity.MemberListView.findIn(reopened)!!
+		assertEquals("bo", content.filter.text.toString())
+		assertTrue(content.renderedText().contains("@bob:example.org"))
+		assertFalse(content.renderedText().contains("Alice"))
+		content.filter.setText("")
+		assertTrue(content.renderedText().contains("Alice"))
+
+		reopened.dismiss()
+		shadowOf(second.get().mainLooper).idle()
+		val third = recreate(second)
+		assertNull(third.get().activeMembersDialog)
+
+		third.get().showRoomMembers()
+		shadowOf(third.get().mainLooper).idle()
+		connector.current = false
+		assertNull(recreate(third).get().activeMembersDialog)
+		assertEquals(3, connector.loadCalls)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun mentionInsertsCanonicalIdAtComposerCursorWithoutSending() {
+		val connector = MentionConnector(membersPages(4))
+		val activity = openActivity(connector).get()
+		val composer = activity.findViewById<EditText>(R.id.connectorConversationComposeText)
+
+		fun mention(text: String, start: Int, end: Int = start): String {
+			composer.setText(text)
+			composer.setSelection(start, end)
+			val dialog = showMembersAndSelect(activity, "Alice")
+			val button = ConnectorConversationActivity.MemberListView.findIn(dialog)!!.mention
+			assertEquals(View.VISIBLE, button.visibility)
+			assertTrue(button.isEnabled)
+			button.performClick()
+			shadowOf(activity.mainLooper).idle()
+			assertFalse(dialog.isShowing)
+			return composer.text.toString()
+		}
+
+		assertEquals("@alice:example.org ", mention("", 0))
+		assertEquals("@alice:example.org ".length, composer.selectionStart)
+		assertEquals("hi @alice:example.org there", mention("hi there", 2))
+		assertEquals("hi @alice:example.org ".length - 1, composer.selectionStart)
+		assertEquals("ask @alice:example.org ", mention("ask ", 4))
+		assertEquals("ask @alice:example.org now", mention("ask bob now", 7, 4))
+		assertEquals(0, connector.sends)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun mentionIsDisabledForInvalidIdsAndHiddenWithoutComposer() {
+		val connector = MentionConnector(membersPages(2))
+		val activity = openActivity(connector).get()
+		val invalid = showMembersAndSelect(activity, "Mallory")
+		val button = ConnectorConversationActivity.MemberListView.findIn(invalid)!!.mention
+		assertEquals(View.VISIBLE, button.visibility)
+		assertFalse(button.isEnabled)
+		invalid.dismiss()
+
+		activity.findViewById<View>(R.id.connectorConversationComposeBar).visibility = View.GONE
+		val dialog = showMembersAndSelect(activity, "Alice")
+		val hidden = ConnectorConversationActivity.MemberListView.findIn(dialog)!!.mention
+		assertEquals(View.GONE, hidden.visibility)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun mentionDoesNothingWhenComposerBecomesUnavailable() {
+		val activity = openActivity(MentionConnector(membersPages(1))).get()
+		val composer = activity.findViewById<EditText>(R.id.connectorConversationComposeText)
+		val dialog = showMembersAndSelect(activity, "Alice")
+		composer.isEnabled = false
+		ConnectorConversationActivity.MemberListView.findIn(dialog)!!.mention.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals("", composer.text.toString())
+		assertTrue(dialog.isShowing)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun directChatOpensSetupWithCanonicalIdOnlyForOtherValidMembers() {
+		val page = MemberPage(
+			listOf(
+				Member("@alice:example.org", "Alice", JOINED),
+				Member("@me:example.org", "Me", JOINED),
+				Member("not-an-id", "Mallory", JOINED),
+			),
+		)
+		val activity = openActivity(MentionConnector(ArrayDeque(List(3) { page }))).get()
+		activity.matrixAuthSession = mock(MatrixAuthSession::class.java)
+		`when`(activity.matrixAuthSession.getSnapshot()).thenReturn(
+			Snapshot(MatrixAuthState.READY, RecoverableErrorDetail.NONE, userId = "@me:example.org"),
+		)
+		for (label in listOf("Me", "Mallory")) {
+			val dialog = showMembersAndSelect(activity, label)
+			val button = ConnectorConversationActivity.MemberListView.findIn(dialog)!!.directChat
+			assertEquals(View.VISIBLE, button.visibility)
+			assertFalse(button.isEnabled)
+			dialog.dismiss()
+		}
+
+		val dialog = showMembersAndSelect(activity, "Alice")
+		val button = ConnectorConversationActivity.MemberListView.findIn(dialog)!!.directChat
+		assertTrue(button.isEnabled)
+		assertNull(shadowOf(activity).nextStartedActivity)
+		button.performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertFalse(dialog.isShowing)
+		val started = shadowOf(activity).nextStartedActivity
+		assertEquals(MatrixSetupActivity::class.java.name, started.component!!.className)
+		assertEquals(
+			"@alice:example.org",
+			started.getStringExtra(MatrixSetupActivity.EXTRA_DIRECT_CHAT_USER_ID),
+		)
+	}
+
+	private fun membersPages(count: Int): ArrayDeque<MemberPage?> {
+		val page = MemberPage(
+			listOf(
+				Member("@alice:example.org", "Alice", JOINED),
+				Member("not-an-id", "Mallory", JOINED),
+			),
+		)
+		return ArrayDeque(List(count) { page })
+	}
+
+	private fun openActivity(
+		connector: ReadOnlyConnector,
+		state: Bundle? = null,
+	): ActivityController<ConnectorConversationActivity> {
+		val app = RuntimeEnvironment.getApplication()
+			as ConnectorConversationActivityTest.LifecycleApplication
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+		return Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent).also {
+			it.get().setTheme(R.style.BriarTheme)
+			it.create(state).start().resume().visible()
+			shadowOf(it.get().mainLooper).idle()
+		}
+	}
+
+	private fun showMembersAndSelect(
+		activity: ConnectorConversationActivity,
+		label: String,
+	): androidx.appcompat.app.AlertDialog {
+		activity.showRoomMembers()
+		shadowOf(activity.mainLooper).idle()
+		val dialog = activity.activeMembersDialog!!
+		val rows = ConnectorConversationActivity.MemberListView.findIn(dialog)!!.memberRows
+		(0 until rows.childCount)
+			.map { rows.getChildAt(it) as TextView }
+			.first { it.text.toString() == label }
+			.performClick()
+		return dialog
+	}
+
+	@Test
 	fun rejectedInitialNotificationsReadIsRetryable() {
 		val connector = FakeMembersConnector()
 		var reject = true
@@ -416,6 +622,21 @@ class ConnectorRoomMembersTest {
 		override fun prepareRoomNotifications(
 			threadId: String,
 		): ConnectorRoomNotifications.PreparedNotifications = notifications
+	}
+
+	private class MentionConnector(pages: ArrayDeque<MemberPage?>) :
+		ReadOnlyConnector by FakeMembersConnector(pages = pages),
+		ConnectorRoomMembers,
+		ConnectorTextSender {
+		private val members = FakeMembersConnector(pages = pages)
+		var sends = 0
+
+		override fun prepareRoomMembers(threadId: String) = members.prepareRoomMembers(threadId)
+
+		override fun sendText(threadId: String, text: String): Boolean {
+			sends++
+			return true
+		}
 	}
 
 	private class FakeNotifications : ConnectorRoomNotifications.PreparedNotifications {

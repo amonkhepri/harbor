@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_share_existing_draft_confirm_message">Add shared text after the unsent draft in %1$s?</string>
+</resources>

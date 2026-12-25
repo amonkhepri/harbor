@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<item name="matrixShareImagePreview" type="id" />
+	<string name="matrix_share_image_preview">Image to be sent</string>
+</resources>

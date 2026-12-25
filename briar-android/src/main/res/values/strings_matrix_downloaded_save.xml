@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_downloaded_save_description">Save copy of %1$s</string>
+</resources>

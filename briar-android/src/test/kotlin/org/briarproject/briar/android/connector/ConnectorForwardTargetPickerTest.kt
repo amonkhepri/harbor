@@ -2,6 +2,8 @@ package org.briarproject.briar.android.connector
 
 import android.app.Application
 import android.content.DialogInterface
+import android.content.Intent
+import android.os.Bundle
 import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -9,9 +11,11 @@ import android.widget.ListView
 import android.widget.Spinner
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
+import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.view.BriarRecyclerView
+import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSource
@@ -27,9 +31,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito.`when`
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowLooper
@@ -196,6 +202,39 @@ class ConnectorForwardTargetPickerTest {
 	}
 
 	@Test
+	fun rowsMarkKnownRoomKindsWithoutChangingFilteringOrSelection() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		val targets = listOf(
+			createThread("!a:example.org", "General", isDirect = true),
+			createThread("!b:example.org", "General", isDirect = false),
+			createThread("!c:example.org", "Unsorted"),
+		)
+		var selected: ConnectorThread? = null
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(activity, targets, {
+			selected =
+				it
+		})
+		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		fun shown() = (0 until list.adapter.count).map { list.adapter.getItem(it) }
+		val direct = "General (!a:example.org) · Direct"
+		val group = "General (!b:example.org) · Group"
+		assertEquals(listOf(direct, group, "Unsorted"), shown())
+
+		for (suffix in listOf("Direct", "Group", "·")) {
+			search.setText(suffix)
+			assertFalse(suffix, list.adapter.isEnabled(0))
+		}
+		search.setText("general (!a:example.org)")
+		assertEquals(listOf(direct), shown())
+		search.setText("!b:")
+		assertEquals(listOf(group), shown())
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
+		assertEquals("!b:example.org", selected?.threadId)
+	}
+
+	@Test
 	fun testServerFilterNarrowsDuplicateTitlesAndCombinesWithText() {
 		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
 		activity.setTheme(R.style.BriarTheme)
@@ -258,6 +297,77 @@ class ConnectorForwardTargetPickerTest {
 		)
 		assertNull(picker.findViewById<Spinner>(R.id.connectorForwardServerFilter))
 		assertEquals(3, picker.findViewById<ListView>(android.R.id.list)!!.adapter.count)
+	}
+
+	@Test
+	fun kindFilterCombinesWithServerAndTextFilters() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		var selected: ConnectorThread? = null
+		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+			activity,
+			listOf(
+				createThread("!a:alpha.example", "Team", isDirect = true),
+				createThread("!b:alpha.example", "Club", isDirect = false),
+				createThread("!c:beta.example", "Team", isDirect = false),
+				createThread("!d:alpha.example", "Unsorted"),
+			),
+			{ selected = it },
+		)
+		val kind = picker.findViewById<Spinner>(R.id.connectorForwardKindFilter)!!
+		val server = picker.findViewById<Spinner>(R.id.connectorForwardServerFilter)!!
+		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		assertEquals(
+			listOf("All rooms", "Direct chats", "Group rooms"),
+			(0 until kind.adapter.count).map { kind.adapter.getItem(it) },
+		)
+		fun choose(spinner: Spinner, position: Int) {
+			spinner.setSelection(position)
+			ShadowLooper.idleMainLooper()
+		}
+
+		fun shown() = (0 until list.adapter.count).map { list.adapter.getItem(it) }
+		val direct = "Team (!a:alpha.example) · Direct"
+		val alphaGroup = "Club · Group"
+		val betaGroup = "Team (!c:beta.example) · Group"
+
+		assertEquals(listOf(direct, alphaGroup, betaGroup, "Unsorted"), shown())
+		choose(kind, 1)
+		assertEquals(listOf(direct), shown())
+		choose(kind, 2)
+		assertEquals(listOf(alphaGroup, betaGroup), shown())
+		search.setText("team")
+		assertEquals(listOf(betaGroup), shown())
+		choose(server, 1)
+		assertFalse(list.adapter.isEnabled(0))
+		choose(kind, 1)
+		assertEquals(listOf(direct), shown())
+		search.setText("")
+		choose(kind, 0)
+		assertEquals(listOf(direct, alphaGroup, "Unsorted"), shown())
+		choose(kind, 2)
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
+		assertEquals("!b:alpha.example", selected?.threadId)
+	}
+
+	@Test
+	fun singleKnownKindHasNoKindFilter() {
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		for (isDirect in listOf(true, false, null)) {
+			val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
+				activity,
+				listOf(
+					createThread("!a:example.org", "Known", isDirect = isDirect),
+					createThread("!b:example.org", "Unknown"),
+				),
+				{},
+			)
+			assertNull(picker.findViewById<Spinner>(R.id.connectorForwardKindFilter))
+			assertEquals(2, picker.findViewById<ListView>(android.R.id.list)!!.adapter.count)
+			picker.dismiss()
+		}
 	}
 
 	@Test
@@ -577,11 +687,160 @@ class ConnectorForwardTargetPickerTest {
 		assertNull(activity.getActiveForwardDialog())
 	}
 
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun recreationReopensOnlyThePickerWithItsQueryAndSendsNothing() {
+		var lookups = 0
+		val connector = FakeMatrixConnector(
+			threadsProvider = {
+				lookups++
+				listOf(createThread(targetRoomId, "Target"), createThread("!o:example.org", "Other"))
+			},
+		)
+		val source = syntheticSource()
+		connector.messages = listOf(source)
+		installComponent(connector, Executor { it.run() })
+
+		val first = open()
+		first.get().onForwardMessageClicked(createMessageItem("Synthetic body"))
+		ShadowLooper.idleMainLooper()
+		search(first).setText("targ")
+
+		val second = recreate(first)
+		assertEquals("targ", search(second).text.toString())
+		val picker = second.get().getActiveForwardDialog()!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		assertEquals(1, list.adapter.count)
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
+		ShadowLooper.idleMainLooper()
+		val confirm = second.get().getActiveForwardDialog()!!
+		assertNull(confirm.findViewById<EditText>(android.R.id.input))
+
+		val third = recreate(second)
+		assertFalse(confirm.isShowing)
+		assertEquals("targ", search(third).text.toString())
+		assertEquals(3, lookups)
+
+		val cancelled = third.get().getActiveForwardDialog()!!
+		cancelled.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		ShadowLooper.idleMainLooper()
+		val fourth = recreate(third)
+		assertNull(fourth.get().getActiveForwardDialog())
+
+		fourth.get().onForwardMessageClicked(createMessageItem("Synthetic body"))
+		ShadowLooper.idleMainLooper()
+		connector.messages = emptyList()
+		val fifth = recreate(fourth)
+		assertNull(fifth.get().getActiveForwardDialog())
+		connector.messages = listOf(source)
+		assertNull(recreate(fifth).get().getActiveForwardDialog())
+		assertEquals(4, lookups)
+		assertEquals(0, connector.sendAttempts)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun rotatingDuringTheRestoredLookupKeepsThePickerAndQuery() {
+		var lookups = 0
+		var targets = listOf(createThread(targetRoomId, "Target"))
+		val connector = FakeMatrixConnector(
+			threadsProvider = {
+				lookups++
+				targets
+			},
+		)
+		connector.messages = listOf(syntheticSource())
+		val queued = mutableListOf<Runnable>()
+		installComponent(connector, Executor { queued.add(it) })
+
+		// Runs what is queued now, leaving anything those tasks queue for the next call.
+		fun runQueued() {
+			val tasks = queued.toList()
+			queued.clear()
+			tasks.forEach { it.run() }
+			ShadowLooper.idleMainLooper()
+		}
+
+		val first = open()
+		runQueued()
+		first.get().onForwardMessageClicked(createMessageItem("Synthetic body"))
+		runQueued()
+		search(first).setText("targ")
+
+		val second = recreate(first)
+		runQueued()
+		assertNull(second.get().getActiveForwardDialog())
+		val third = recreate(second)
+		runQueued()
+		runQueued()
+		assertEquals("targ", search(third).text.toString())
+		// The first lookup and the third activity's; the abandoned one also ran but showed nothing.
+		assertEquals(3, lookups)
+
+		// A lookup that ends without targets is finished and is not repeated.
+		targets = emptyList()
+		val fourth = recreate(third)
+		runQueued()
+		runQueued()
+		assertNull(fourth.get().getActiveForwardDialog())
+		recreate(fourth)
+		runQueued()
+		runQueued()
+		assertEquals(4, lookups)
+		assertEquals(0, connector.sendAttempts)
+	}
+
+	private fun syntheticSource() = ConnectorMessage(
+		source = ConnectorSources.MATRIX,
+		threadId = sourceRoomId,
+		messageId = "$1",
+		dateSeconds = 1000,
+		isOutgoing = false,
+		text = "Synthetic body",
+		sourceMessageOrder = 1L,
+		type = ConnectorMessageType.TEXT,
+	)
+
+	private fun installComponent(connector: ReadOnlyConnector, executor: Executor) {
+		val app = RuntimeEnvironment.getApplication()
+			as ConnectorConversationActivityTest.LifecycleApplication
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(executor)
+	}
+
+	private fun open(state: Bundle? = null): ActivityController<ConnectorConversationActivity> {
+		val intent = Intent(
+			RuntimeEnvironment.getApplication(),
+			ConnectorConversationActivity::class.java,
+		)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, sourceRoomId)
+		return Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent).also {
+			it.get().setTheme(R.style.BriarTheme)
+			it.create(state).start().resume().visible()
+			ShadowLooper.idleMainLooper()
+		}
+	}
+
+	private fun recreate(
+		from: ActivityController<ConnectorConversationActivity>,
+	): ActivityController<ConnectorConversationActivity> {
+		val saved = Bundle()
+		from.saveInstanceState(saved).pause().stop().destroy()
+		return open(saved)
+	}
+
+	private fun search(from: ActivityController<ConnectorConversationActivity>) =
+		from.get().getActiveForwardDialog()!!.findViewById<EditText>(android.R.id.input)!!
+
 	private fun createThread(
 		id: String,
 		title: String,
 		isInvited: Boolean = false,
 		source: ConnectorSource = ConnectorSources.MATRIX,
+		isDirect: Boolean? = null,
 	) = ConnectorThread(
 		source,
 		id,
@@ -591,6 +850,7 @@ class ConnectorForwardTargetPickerTest {
 		false,
 		ConnectorMessageType.TEXT,
 		isInvited = isInvited,
+		isDirect = isDirect,
 	)
 
 	private fun createMessageItem(text: String) = ConnectorConversationMessageItem(
@@ -647,10 +907,11 @@ class ConnectorForwardTargetPickerTest {
 		override fun isEnabled(): Boolean = true
 		override fun isAuthorized(): Boolean = true
 		var sendAttempts = 0
+		var messages = emptyList<ConnectorMessage>()
 		val sentMessages = mutableListOf<Pair<String, String>>()
 		override fun getRecentThreads(limit: Int): List<ConnectorThread> = threadsProvider()
 		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
-			ConnectorMessageReadResult.Success(emptyList())
+			ConnectorMessageReadResult.Success(messages)
 		override fun sendText(threadId: String, text: String): Boolean {
 			sendAttempts++
 			if (throwOnSend) throw RuntimeException("Simulated error")

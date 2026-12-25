@@ -14,6 +14,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import org.briarproject.briar.R;
+import org.briarproject.briar.android.connector.ConnectorMessageLinks;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
 
@@ -86,6 +87,9 @@ public class LinkDialogFragment extends DialogFragment {
 			}
 			getDialog().dismiss();
 		});
+
+		ConnectorMessageLinks.bindOpenInHarbor(this,
+				v.findViewById(R.id.openInHarborButton), url);
 
 		Button cancelButton = v.findViewById(R.id.cancelButton);
 		cancelButton.setOnClickListener(v1 -> getDialog().cancel());

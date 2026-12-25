@@ -2,6 +2,7 @@ package org.briarproject.briar.android.matrix
 
 import android.content.ContentResolver
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Parcelable
@@ -15,16 +16,21 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import dagger.Component
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.BuildConfig
@@ -37,17 +43,25 @@ import org.briarproject.briar.android.activity.ActivityScope
 import org.briarproject.briar.android.activity.BriarActivity
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
+import org.briarproject.briar.android.connector.ConnectorImageViewerActivity
+import org.briarproject.briar.android.connector.ConnectorThumbnailManager
+import org.briarproject.briar.android.connector.sendConnectorFile
 import org.briarproject.briar.android.connector.sendConnectorImage
+import org.briarproject.briar.api.connector.ConnectorFileSender
 import org.briarproject.briar.api.connector.ConnectorImageSender
 import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 
 /**
- * Share target for plain text and single images. For text (MX-089, MX-205, MX-214, MX-232) the user
+ * Share target for plain text, single images and single files. For text (MX-089, MX-205, MX-214, MX-232) the user
  * picks a Matrix room, may edit a copy while confirming, and that copy becomes the room's draft;
  * text is never sent from here. An image (MX-267) is sent once, only after the user confirms the
- * room, which opens only if the send succeeds. The share intent is never modified.
+ * room, which opens only if the send succeeds; after a failure each Retry tap sends it once more.
+ * The confirmation previews the image (MX-306) when it can be decoded.
+ * A single file of an application type (MX-307) is confirmed, sent and retried the same way, within the
+ * connector's file size limit and under a neutral name.
+ * The share intent is never modified.
  */
 class MatrixShareTargetActivity : BriarActivity() {
 	@Inject lateinit var connectorRegistry: ConnectorRegistry
@@ -64,6 +78,9 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private lateinit var roomLimitNote: TextView
 	private var activeConfirmDialog: AlertDialog? = null
 	private var selectedRoomId: String? = null
+
+	// The confirmation's working text, only once edited; lives and dies with the selected room.
+	private var editedText: String? = null
 	private var selectedServer: String? = null
 
 	// Null shows every room; rooms of unknown kind are only listed then.
@@ -80,6 +97,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	internal fun saveShareSelection(outState: Bundle) {
 		selectedRoomId?.let { outState.putString(STATE_SELECTED_ROOM_ID, it) }
+		editedText?.let { outState.putString(STATE_EDITED_TEXT, it) }
 		selectedServer?.let { outState.putString(STATE_SELECTED_SERVER, it) }
 		selectedDirect?.let { outState.putBoolean(STATE_SELECTED_DIRECT, it) }
 	}
@@ -120,12 +138,14 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val content = sharedContent()
 		if (!enabled || content == null) {
 			selectedRoomId = null
+			editedText = null
 			finish()
 			return
 		}
 		selectedRoomId = savedInstanceState
 			?.getString(STATE_SELECTED_ROOM_ID)
 			?.takeIf { it.isNotBlank() }
+		editedText = selectedRoomId?.let { savedInstanceState?.getString(STATE_EDITED_TEXT) }
 		selectedServer = savedInstanceState?.getString(STATE_SELECTED_SERVER)
 		selectedDirect = savedInstanceState
 			?.takeIf { it.containsKey(STATE_SELECTED_DIRECT) }
@@ -150,12 +170,14 @@ class MatrixShareTargetActivity : BriarActivity() {
 	}
 
 	private fun sharedContent(): SharedContent? =
-		sharedText(intent)?.let(SharedContent::Text) ?: sharedImage()
+		sharedText(intent)?.let(SharedContent::Text) ?: sharedStream()
 
-	/** A single `content:` image from another app; Harbor's own private files are refused. */
-	private fun sharedImage(): SharedContent.Image? {
+	/** A single `content:` image or file from another app; Harbor's own private files are refused. */
+	private fun sharedStream(): SharedContent.Stream? {
 		val type = intent?.type
-		if (intent?.action != Intent.ACTION_SEND || type?.startsWith("image/") != true) return null
+		if (intent?.action != Intent.ACTION_SEND || type == null) return null
+		val isFile = type.startsWith("application/")
+		if (!isFile && !type.startsWith("image/")) return null
 		@Suppress("DEPRECATION")
 		val uri = intent.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM) as? Uri ?: return null
 		if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
@@ -164,7 +186,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		if (packageManager.resolveContentProvider(authority, 0)?.packageName == packageName) {
 			return null
 		}
-		return SharedContent.Image(uri, type)
+		return SharedContent.Stream(uri, type, isFile)
 	}
 
 	private fun loadRooms(content: SharedContent) {
@@ -216,12 +238,18 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val threads = loadedRooms?.threads.orEmpty()
 		val signedOut = result.isSuccess && loadedRooms == null
 		setUp.visibility = if (signedOut) View.VISIBLE else View.GONE
+		// A stream is never drafted, so its picker must not promise that nothing is sent.
+		val choosePrompt = if (content is SharedContent.Stream) {
+			R.string.matrix_share_stream_choose_room
+		} else {
+			R.string.matrix_share_choose_room
+		}
 		status.setText(
 			when {
 				result.isFailure -> R.string.matrix_share_failed
 				loadedRooms == null -> R.string.matrix_share_signed_out
 				threads.isEmpty() -> R.string.matrix_share_no_rooms
-				else -> R.string.matrix_share_choose_room
+				else -> choosePrompt
 			},
 		)
 		val names = threads.map { it.title.takeUnless(::isBlankOrInvisible) ?: it.threadId }
@@ -229,6 +257,14 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val labels = threads.mapIndexed { index, thread ->
 			val name = names[index]
 			if (name in duplicates) "$name (${thread.threadId})" else name
+		}
+		// Rows show the room kind; the text filter keeps matching the unmarked label.
+		val rowLabels = threads.mapIndexed { index, thread ->
+			when (thread.isDirect) {
+				true -> getString(R.string.matrix_share_row_direct, labels[index])
+				false -> getString(R.string.matrix_share_row_group, labels[index])
+				null -> labels[index]
+			}
 		}
 		val adapter = ArrayAdapter<String>(this, android.R.layout.simple_list_item_activated_1)
 		rooms.adapter = adapter
@@ -249,6 +285,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 			// A failed load keeps the choices for the retry.
 			if (!result.isFailure) {
 				selectedRoomId = null
+				editedText = null
 				selectedServer = null
 				selectedDirect = null
 			}
@@ -289,7 +326,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 				if (matches.isEmpty()) {
 					R.string.matrix_share_no_matches
 				} else {
-					R.string.matrix_share_choose_room
+					choosePrompt
 				},
 			)
 			roomCount.text = resources.getQuantityString(
@@ -302,7 +339,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 			rooms.clearChoices()
 			adapter.setNotifyOnChange(false)
 			adapter.clear()
-			adapter.addAll(matches.map { labels[it] })
+			adapter.addAll(matches.map { rowLabels[it] })
 			adapter.notifyDataSetChanged()
 		}
 		rooms.setOnItemClickListener { _, _, position, _ ->
@@ -423,6 +460,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	private fun clearSelection() {
 		selectedRoomId = null
+		editedText = null
 		if (::rooms.isInitialized) {
 			rooms.clearChoices()
 			(rooms.adapter as? ArrayAdapter<*>)?.notifyDataSetChanged()
@@ -435,12 +473,14 @@ class MatrixShareTargetActivity : BriarActivity() {
 		activeConfirmDialog = null
 		selectedRoomId = thread.threadId
 		var handled = false
-		val editor = (content as? SharedContent.Text)?.let { shareEditor(it.text) }
+		val editor = (content as? SharedContent.Text)?.let { shareEditor(editedText ?: it.text) }
 		val question = getString(
-			if (editor == null) {
-				R.string.matrix_share_image_confirm_message
-			} else {
-				R.string.matrix_share_confirm_message
+			when {
+				content is SharedContent.Stream && content.isFile ->
+					R.string.matrix_share_file_confirm_message
+				editor == null -> R.string.matrix_share_image_confirm_message
+				unsentDraft(thread) == null -> R.string.matrix_share_confirm_message
+				else -> R.string.matrix_share_existing_draft_confirm_message
 			},
 			confirmDestination(thread),
 		)
@@ -449,6 +489,9 @@ class MatrixShareTargetActivity : BriarActivity() {
 		} else {
 			R.string.matrix_share_confirm_action
 		}
+		val image = (content as? SharedContent.Stream)?.takeUnless { it.isFile }
+		val preview = image?.let { imagePreview() }
+		val dismissed = AtomicBoolean()
 		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 			.setTitle(R.string.matrix_share_confirm_title)
 			.setMessage(question)
@@ -459,7 +502,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 					clearSelection()
 					when (content) {
 						is SharedContent.Text -> addDraft(thread, editor?.text.toString())
-						is SharedContent.Image -> sendImage(thread, content)
+						is SharedContent.Stream -> sendStream(thread, content)
 					}
 				}
 			}
@@ -478,42 +521,87 @@ class MatrixShareTargetActivity : BriarActivity() {
 				}
 			}
 			.setOnDismissListener {
+				dismissed.set(true)
 				if (activeConfirmDialog === it) activeConfirmDialog = null
 			}
-		editor?.let { builder.setView(padded(it)) }
+		(editor ?: preview)?.let { builder.setView(padded(it)) }
 		val dialog = builder.show()
 		activeConfirmDialog = dialog
 		editor?.let { rejectBlank(it, dialog.getButton(AlertDialog.BUTTON_POSITIVE)) }
+		if (image != null && preview != null) loadPreview(image.uri, preview, dialog, dismissed)
 	}
 
-	private fun sendImage(thread: ConnectorThread, image: SharedContent.Image) {
+	/** Takes no room in the dialog until a thumbnail has been decoded. */
+	private fun imagePreview() = ImageView(this).apply {
+		id = R.id.matrixShareImagePreview
+		adjustViewBounds = true
+		maxHeight = (PREVIEW_MAX_HEIGHT_DP * resources.displayMetrics.density).toInt()
+		contentDescription = getString(R.string.matrix_share_image_preview)
+		visibility = View.GONE
+	}
+
+	/** Decodes off the UI thread; a [dialog] that is gone or replaced gets no picture. */
+	private fun loadPreview(
+		uri: Uri,
+		preview: ImageView,
+		dialog: AlertDialog,
+		dismissed: AtomicBoolean,
+	) {
+		val resolver = applicationContext.contentResolver
+		// Without a preview the text-only confirmation still works, so failures are dropped.
+		runCatching {
+			ioExecutor.execute {
+				if (dismissed.get()) return@execute
+				val bitmap = runCatching {
+					resolver.openInputStream(uri)?.use(::decodePreview)
+				}.getOrNull() ?: return@execute
+				runOnUiThread {
+					if (!isFinishing && !isDestroyed && activeConfirmDialog === dialog) {
+						preview.setImageBitmap(bitmap)
+						preview.visibility = View.VISIBLE
+					}
+				}
+			}
+		}
+	}
+
+	private fun sendStream(thread: ConnectorThread, stream: SharedContent.Stream) {
 		val state = imageState
 		if (state.send.value != null) return
-		state.send.value = ImageSend(thread, null)
+		state.send.value = ImageSend(thread, null, stream.isFile)
 		val resolver = applicationContext.contentResolver
 		val registry = connectorRegistry
 		try {
 			ioExecutor.execute {
 				// A revoked grant, unreadable stream or connector error all count as not sent.
 				val sent = runCatching {
-					val sender = registry.connectors
+					val connector = registry.connectors
 						.firstOrNull { it.source.id == ConnectorSources.MATRIX_ID }
-						?.takeIf { it.isEnabled() && it.isAuthorized() } as? ConnectorImageSender
-					val mimeType = resolver.getType(image.uri) ?: image.type
-					val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
-					sender != null &&
-						'*' !in mimeType &&
-						sendConnectorImage(
-							sender,
-							thread.threadId,
-							mimeType,
-							"image." + (extension ?: "jpg"),
-						) { resolver.openInputStream(image.uri) }
+						?.takeIf { it.isEnabled() && it.isAuthorized() }
+					val mimeType = resolver.getType(stream.uri) ?: stream.type
+					val open = { resolver.openInputStream(stream.uri) }
+					if (stream.isFile) {
+						// The session is captured before the other app's stream is opened.
+						val prepared = (connector as? ConnectorFileSender)
+							?.prepareFileSend(thread.threadId)
+						val fileType =
+							if ('*' in mimeType) "application/octet-stream" else mimeType
+						prepared != null &&
+							sendConnectorFile(prepared, fileType, openStream = open)
+					} else {
+						val sender = connector as? ConnectorImageSender
+						val extension =
+							MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+						val fileName = "image." + (extension ?: "jpg")
+						sender != null &&
+							'*' !in mimeType &&
+							sendConnectorImage(sender, thread.threadId, mimeType, fileName, open)
+					}
 				}.getOrDefault(false)
-				state.send.postValue(ImageSend(thread, sent))
+				state.send.postValue(ImageSend(thread, sent, stream.isFile))
 			}
 		} catch (e: RuntimeException) {
-			state.send.value = ImageSend(thread, false)
+			state.send.value = ImageSend(thread, false, stream.isFile)
 		}
 	}
 
@@ -525,9 +613,22 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 		when (send.sent) {
 			true -> return openRoom(send.thread)
-			null -> builder.setMessage(R.string.matrix_share_image_sending).setCancelable(false)
-			false -> builder.setMessage(R.string.matrix_share_image_failed)
-				.setPositiveButton(R.string.ok, null)
+			null -> builder.setMessage(
+				if (send.isFile) {
+					R.string.matrix_share_file_sending
+				} else {
+					R.string.matrix_share_image_sending
+				},
+			).setCancelable(false)
+			false -> builder.setMessage(
+				if (send.isFile) {
+					R.string.matrix_share_file_failed
+				} else {
+					R.string.matrix_share_image_failed
+				},
+			)
+				.setPositiveButton(R.string.matrix_share_image_retry) { _, _ -> retryImage(send) }
+				.setNegativeButton(R.string.ok, null)
 				.setOnDismissListener {
 					// Not when replaced or destroyed: the failure must survive recreation.
 					if (imageDialog === it) imageState.send.value = null
@@ -536,9 +637,17 @@ class MatrixShareTargetActivity : BriarActivity() {
 		imageDialog = builder.show()
 	}
 
+	/** Ignores a tap on a dialog whose [failed] send was already retried or acknowledged. */
+	private fun retryImage(failed: ImageSend) {
+		val stream = sharedStream() ?: return
+		if (isFinishing || isDestroyed || imageState.send.value !== failed) return
+		imageState.send.value = null
+		sendStream(failed.thread, stream)
+	}
+
 	internal fun getImageDialog(): AlertDialog? = imageDialog
 
-	/** A plain-text working copy that lives only as long as the confirmation dialog. */
+	/** A plain-text working copy; edits are kept until the confirmation is answered. */
 	private fun shareEditor(text: String) = EditText(this).apply {
 		id = R.id.matrixShareText
 		inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -555,24 +664,34 @@ class MatrixShareTargetActivity : BriarActivity() {
 	}
 
 	private fun rejectBlank(editor: EditText, confirm: Button) {
+		fun check(text: CharSequence?) {
+			val blank = text.isNullOrBlank()
+			confirm.isEnabled = !blank
+			editor.error = if (blank) getString(R.string.matrix_share_text_blank) else null
+		}
+		// A restored edit may already be blank.
+		check(editor.text)
 		editor.addTextChangedListener(object : TextWatcher {
 			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
 			override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
 			override fun afterTextChanged(s: Editable?) {
-				val blank = s.isNullOrBlank()
-				confirm.isEnabled = !blank
-				editor.error = if (blank) getString(R.string.matrix_share_text_blank) else null
+				editedText = s?.toString()
+				check(s)
 			}
 		})
 	}
 
 	private fun addDraft(thread: ConnectorThread, text: String) {
 		// Keep whatever the user had already typed in that room and add the shared text after it.
-		val existing = ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, thread.threadId)
-		val draft = if (existing.isNullOrEmpty()) text else "$existing\n$text"
+		val existing = unsentDraft(thread)
+		val draft = if (existing == null) text else "$existing\n$text"
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, thread.threadId, draft)
 		openRoom(thread)
 	}
+
+	private fun unsentDraft(thread: ConnectorThread): String? =
+		ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, thread.threadId)
+			?.takeIf { it.isNotEmpty() }
 
 	private fun openRoom(thread: ConnectorThread) {
 		startActivity(
@@ -586,10 +705,13 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	internal companion object {
 		internal const val STATE_SELECTED_ROOM_ID = "matrixShareSelectedRoomId"
+		internal const val STATE_EDITED_TEXT = "matrixShareEditedText"
 		internal const val STATE_SELECTED_SERVER = "matrixShareSelectedServer"
 		internal const val STATE_SELECTED_DIRECT = "matrixShareSelectedDirect"
 		internal const val ROOM_LIMIT = 100
 		private const val EDITOR_MAX_LINES = 6
+		internal const val PREVIEW_MAX_DIMENSION = 480
+		private const val PREVIEW_MAX_HEIGHT_DP = 200
 		private val SERVER_NAME_PATTERN =
 			Regex("(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?")
 
@@ -602,6 +724,30 @@ class MatrixShareTargetActivity : BriarActivity() {
 				return null
 			}
 			return domain.lowercase(Locale.ROOT)
+		}
+
+		/** An upright, downsampled thumbnail, or null for unusable or too large to send input. */
+		private fun decodePreview(input: InputStream): Bitmap? {
+			val output = ByteArrayOutputStream()
+			val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+			while (output.size() <= ConnectorImageSender.MAX_IMAGE_BYTES) {
+				val read = input.read(buffer)
+				if (read < 0) break
+				output.write(buffer, 0, read)
+			}
+			val bytes = output.toByteArray()
+			val bitmap = ConnectorThumbnailManager.decodeBoundedBitmap(
+				bytes,
+				PREVIEW_MAX_DIMENSION,
+				PREVIEW_MAX_DIMENSION,
+			) ?: return null
+			val orientation = runCatching {
+				ExifInterface(bytes.inputStream()).getAttributeInt(
+					ExifInterface.TAG_ORIENTATION,
+					ExifInterface.ORIENTATION_NORMAL,
+				)
+			}.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+			return ConnectorImageViewerActivity.orient(bitmap, orientation)
 		}
 
 		private fun confirmDestination(thread: ConnectorThread): String {
@@ -641,13 +787,13 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 private sealed interface SharedContent {
 	data class Text(val text: String) : SharedContent
-	data class Image(val uri: Uri, val type: String) : SharedContent
+	data class Stream(val uri: Uri, val type: String, val isFile: Boolean) : SharedContent
 }
 
-/** An image send to [thread]; [sent] is null while it is in flight. */
-internal data class ImageSend(val thread: ConnectorThread, val sent: Boolean?)
+/** An image or file send to [thread]; [sent] is null while it is in flight. */
+internal data class ImageSend(val thread: ConnectorThread, val sent: Boolean?, val isFile: Boolean)
 
-/** Keeps the one in-flight or unacknowledged image send across recreation. */
+/** Keeps the one in-flight or unacknowledged stream send across recreation. */
 internal class MatrixShareImageState : ViewModel() {
 	val send = MutableLiveData<ImageSend?>()
 }

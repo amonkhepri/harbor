@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_attach_confirm_image">Send the selected image to %1$s?</string>
+	<string name="connector_attach_confirm_file">Send the selected file to %1$s?</string>
+	<string name="connector_attach_confirm_send">Send</string>
+</resources>

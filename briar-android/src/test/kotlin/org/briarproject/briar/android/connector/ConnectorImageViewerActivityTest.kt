@@ -1,14 +1,19 @@
 package org.briarproject.briar.android.connector
 
+import android.app.Activity
 import android.app.Application
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import android.text.format.Formatter
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -16,6 +21,7 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
+import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.Toolbar
 import androidx.core.graphics.ColorUtils
@@ -26,6 +32,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import com.github.chrisbanes.photoview.PhotoView
 import com.google.android.material.shape.MaterialShapeDrawable
+import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.junit.Assert.assertArrayEquals
@@ -34,10 +41,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.robolectric.Robolectric
 import org.junit.runner.RunWith
+import org.mockito.Mockito
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -46,8 +55,12 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowBitmapFactory
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
@@ -144,7 +157,8 @@ class ConnectorImageViewerActivityTest {
 			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
 			val dialog = ShadowDialog.getLatestDialog() as AlertDialog
 			val message = dialog.findViewById<android.widget.TextView>(android.R.id.message)
-			val expected = "3200 × 128 px\n${format.name}"
+			val size = Formatter.formatFileSize(toolbar.context, file.length())
+			val expected = "3200 × 128 px\n${format.name}\nSize: $size"
 			assertEquals(expected, message!!.text.toString())
 			ShadowToast.reset()
 			val copied = copyFrom(dialog)
@@ -353,16 +367,16 @@ class ConnectorImageViewerActivityTest {
 		}
 		val zoomed = photo.displayRect.let { listOf(it.left, it.top, it.right, it.bottom) }
 		val toolbar = layout.findViewById<Toolbar>(R.id.toolbar)
-		val viewer = ConnectorImageViewerState()
+		var backdrop = false
 		toolbar.menu.addImageBackdrop(null, false) {}
 		assertEquals(0, toolbar.menu.size())
 
 		for (light in listOf(true, false)) {
 			toolbar.menu.clear()
 			val loaded = ImageState.Loaded(source, 4, 2, "image/png")
-			toolbar.menu.addImageBackdrop(loaded, viewer.lightBackdrop) {
-				viewer.lightBackdrop = !viewer.lightBackdrop
-				layout.showBackdrop(viewer.lightBackdrop)
+			toolbar.menu.addImageBackdrop(loaded, backdrop) {
+				backdrop = !backdrop
+				layout.showBackdrop(backdrop)
 			}
 			val item = toolbar.menu.getItem(0)
 			assertEquals(!light, item.isChecked)
@@ -375,6 +389,29 @@ class ConnectorImageViewerActivityTest {
 			assertEquals(zoomed, listOf(rect.left, rect.top, rect.right, rect.bottom))
 			assertSame(source, (photo.drawable as BitmapDrawable).bitmap)
 			assertArrayEquals(original, pixels())
+		}
+	}
+
+	@Test
+	fun backdropChoiceIsKeptForLaterViewersAndRecreation() {
+		val file = stagedPng("backdrop")
+		fun assertBackdrop(light: Boolean, activity: ConnectorImageViewerActivity) {
+			assertEquals(light, activity.lightBackdrop)
+			val root = activity.findViewById<View>(R.id.connectorImageRoot)
+			val expected = if (light) Color.WHITE else Color.BLACK
+			assertEquals(expected, (root.background as ColorDrawable).color)
+		}
+
+		val (first, _) = openViewer(file, null)
+		assertBackdrop(false, first)
+		for (light in listOf(true, false)) {
+			val (chooser, _) = openViewer(file, null)
+			chooser.toggleBackdrop()
+			assertBackdrop(light, chooser)
+
+			assertBackdrop(light, openViewer(stagedPng("other"), null).first)
+			val saved = Bundle().also { chooser.saveViewer(it) }
+			assertBackdrop(light, openViewer(file, saved).first)
 		}
 	}
 
@@ -493,12 +530,180 @@ class ConnectorImageViewerActivityTest {
 			toolbar.menu.addImageDetails(toolbar.context, restored)
 			assertTrue(toolbar.menu.performIdentifierAction(toolbar.menu.getItem(0).itemId, 0))
 			val rotation = if (turns == 0) "" else "\nRotation: ${turns * 90}°"
+			val size = Formatter.formatFileSize(toolbar.context, file.length())
 			assertEquals(
-				"4 × 2 px\nPNG$rotation",
+				"4 × 2 px\nPNG$rotation\nSize: $size",
 				copyFrom(ShadowDialog.getLatestDialog() as AlertDialog),
 			)
 		}
 		assertArrayEquals(originalBytes, file.readBytes())
+	}
+
+	private val destination = Uri.parse("content://synthetic/copy.png")
+	private val resolver = Mockito.mock(ContentResolver::class.java)
+
+	private fun picked(code: Int = Activity.RESULT_OK) =
+		ActivityResult(code, Intent().setData(destination))
+
+	private fun stagedPng(folder: String, name: String = "photo.png") =
+		File(cacheDir, "matrix_attachments/$folder/$name").apply {
+			parentFile!!.mkdirs()
+			outputStream().use { assertTrue(bitmap().compress(Bitmap.CompressFormat.PNG, 100, it)) }
+		}
+
+	private fun outputTo(stream: OutputStream) =
+		Mockito.`when`(resolver.openOutputStream(destination, "wt")).thenReturn(stream)
+
+	private fun resultOf(activity: ConnectorImageViewerActivity) =
+		ViewModelProvider(activity)[ConnectorSaveFileState::class.java].result.value
+
+	private fun assertFeedback(activity: ConnectorImageViewerActivity, expected: Int) {
+		shadowOf(Looper.getMainLooper()).idle()
+		ShadowToast.reset()
+		activity.onSaveResult(resultOf(activity))
+		assertEquals(activity.getString(expected), ShadowToast.getTextOfLatestToast())
+		assertNull(resultOf(activity))
+	}
+
+	@Test
+	fun saveCopyWritesStagedBytesWithoutRotationAcrossRecreation() {
+		val file = stagedPng("save")
+		val (first, viewer) = openViewer(file, null)
+		viewer.rotateQuarterTurn()
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		toolbar.menu.addImageSave(ImageState.Loading, file, first::saveCopy)
+		assertEquals(0, toolbar.menu.size())
+		val saved = Bundle().also { first.saveViewer(it) }
+
+		val (recreated, _) = openViewer(file, saved)
+		val output = ByteArrayOutputStream()
+		outputTo(output)
+		recreated.saveResolver = resolver
+		recreated.onSaveDocumentResult(picked())
+
+		assertArrayEquals(file.readBytes(), output.toByteArray())
+		assertFeedback(recreated, R.string.connector_file_saved)
+	}
+
+	@Test
+	fun saveMenuLaunchesCreateDocumentOnceAndCancelWritesNothing() {
+		val (activity, viewer) = openViewer(
+			stagedPng("cancel", "${UUID.randomUUID()}_photo.png"),
+			null,
+		)
+		val toolbar = viewerLayout().findViewById<Toolbar>(R.id.toolbar)
+		toolbar.menu.addImageSave(viewer.image.value, null, activity::saveCopy)
+		val item = toolbar.menu.getItem(0)
+		assertEquals(activity.getString(R.string.connector_file_save_copy), item.title)
+		activity.saveResolver = resolver
+
+		assertTrue(toolbar.menu.performIdentifierAction(item.itemId, 0))
+		val picker = shadowOf(activity).nextStartedActivityForResult.intent
+		assertEquals(Intent.ACTION_CREATE_DOCUMENT, picker.action)
+		assertEquals("image/png", picker.type)
+		assertEquals("photo.png", picker.getStringExtra(Intent.EXTRA_TITLE))
+		assertTrue(toolbar.menu.performIdentifierAction(item.itemId, 0))
+		assertNull(shadowOf(activity).nextStartedActivityForResult)
+		activity.onSaveDocumentResult(picked(Activity.RESULT_CANCELED))
+
+		Mockito.verifyNoInteractions(resolver)
+		assertNull(resultOf(activity))
+	}
+
+	@Test
+	fun saveCopyReportsMissingSourceAndWriteFailureAfterRecreation() {
+		val failing = stagedPng("failure")
+		val (failed, _) = openViewer(failing, null)
+		outputTo(object : OutputStream() {
+			override fun write(b: Int) = throw IOException("synthetic")
+		})
+		failed.saveResolver = resolver
+		failed.onSaveDocumentResult(picked())
+		assertFeedback(failed, R.string.connector_file_save_failed)
+
+		val gone = stagedPng("missing")
+		val (missing, _) = openViewer(gone, null)
+		assertTrue(gone.delete())
+		missing.saveResolver = resolver
+		missing.onSaveDocumentResult(picked())
+		assertFeedback(missing, R.string.connector_file_save_missing)
+	}
+
+	@Test
+	fun saveCopyNeverReadsOutsideTheAttachmentDirectory() {
+		val outside = File(cacheDir, "outside.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+		val (activity, _) = openViewer(outside, null)
+		activity.saveResolver = resolver
+
+		activity.onSaveDocumentResult(picked())
+
+		Mockito.verifyNoInteractions(resolver)
+		assertFeedback(activity, R.string.connector_file_save_missing)
+	}
+
+	@Test
+	fun undecodableStagedImageCanStillBeSaved() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		// Robolectric otherwise creates a placeholder bitmap for arbitrary bytes.
+		ShadowBitmapFactory.setAllowInvalidImageData(false)
+		val file = File(cacheDir, "matrix_attachments/broken/${UUID.randomUUID()}_photo.jpg")
+		file.parentFile!!.mkdirs()
+		file.writeBytes(ByteArray(64) { 0x7f })
+		val (activity, viewer) = openViewer(file, null)
+		assertSame(ImageState.Failed, viewer.image.value)
+		val menu = viewerLayout().findViewById<Toolbar>(R.id.toolbar).menu
+		activity.onCreateOptionsMenu(menu)
+
+		assertEquals(1, menu.size())
+		val item = menu.getItem(0)
+		assertEquals(activity.getString(R.string.connector_file_save_copy), item.title)
+		assertTrue(menu.performIdentifierAction(item.itemId, 0))
+		val picker = shadowOf(activity).nextStartedActivityForResult.intent
+		assertEquals(Intent.ACTION_CREATE_DOCUMENT, picker.action)
+		assertEquals("photo.jpg", picker.getStringExtra(Intent.EXTRA_TITLE))
+		val output = ByteArrayOutputStream()
+		outputTo(output)
+		activity.saveResolver = resolver
+		activity.onSaveDocumentResult(picked())
+
+		assertArrayEquals(file.readBytes(), output.toByteArray())
+		assertFeedback(activity, R.string.connector_file_saved)
+	}
+
+	@Test
+	fun failedViewerWithoutAStagedFileOffersNoActions() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val outside = File(cacheDir, "outside.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+		val missing = File(cacheDir, "matrix_attachments/broken/gone.jpg")
+		for (file in listOf(missing, outside)) {
+			val (activity, viewer) = openViewer(file, null)
+			assertSame(ImageState.Failed, viewer.image.value)
+			val menu = viewerLayout().findViewById<Toolbar>(R.id.toolbar).menu
+			activity.onCreateOptionsMenu(menu)
+			assertEquals(0, menu.size())
+		}
+	}
+
+	@Test
+	fun toolbarShowsSanitizedAttachmentNameAcrossRecreation() {
+		val generic = RuntimeEnvironment.getApplication().getString(R.string.connector_message_photo)
+		val prefix = "${UUID.randomUUID()}_"
+		val cases = mapOf(
+			"holiday.png" to "holiday.png",
+			"${prefix}holiday.png" to "holiday.png",
+			"${prefix}holi\u0001day\n\u202E.png" to "holiday.png",
+			prefix to generic,
+			"$prefix   " to generic,
+			"$prefix\u0001\u202E\u200B" to generic,
+		)
+		for ((staged, expected) in cases) {
+			val file = File(cacheDir, "matrix_attachments/title/$staged")
+			val (first, _) = openViewer(file, null)
+			assertEquals(expected, first.findViewById<Toolbar>(R.id.toolbar).title.toString())
+			val saved = Bundle().also { first.saveViewer(it) }
+			val (recreated, _) = openViewer(file, saved)
+			assertEquals(expected, recreated.findViewById<Toolbar>(R.id.toolbar).title.toString())
+		}
 	}
 
 	private fun openViewer(

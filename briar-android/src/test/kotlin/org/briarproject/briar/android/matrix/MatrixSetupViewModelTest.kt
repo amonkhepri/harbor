@@ -22,6 +22,9 @@ import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
+import java.util.logging.Handler
+import java.util.logging.LogRecord
+import java.util.logging.Logger
 
 class MatrixSetupViewModelTest {
 	@get:Rule val rule = InstantTaskExecutorRule()
@@ -46,6 +49,7 @@ class MatrixSetupViewModelTest {
 		var starts = 0
 		var submissions = 0
 		var failLogin = false
+		var loginFailure: Exception = IllegalStateException("sensitive SDK response")
 		var rateLimited = false
 		var failStart = false
 		var logouts = 0
@@ -95,7 +99,7 @@ class MatrixSetupViewModelTest {
 		}
 		override fun submitCredentials(username: String, password: String) {
 			submissions++
-			if (failLogin) throw IllegalStateException("sensitive SDK response")
+			if (failLogin) throw loginFailure
 			if (rateLimited) {
 				current = current.copy(
 					authState = MatrixAuthState.RECOVERABLE_ERROR,
@@ -193,6 +197,62 @@ class MatrixSetupViewModelTest {
 				lastCreatedHandle = it
 			}
 		}
+	}
+
+	private fun captureLog(block: () -> Unit): List<LogRecord> {
+		val records = mutableListOf<LogRecord>()
+		val handler = object : Handler() {
+			override fun publish(record: LogRecord) {
+				records.add(record)
+			}
+			override fun flush() = Unit
+			override fun close() = Unit
+		}
+		val logger = Logger.getLogger(MatrixSetupViewModel::class.java.name)
+		logger.addHandler(handler)
+		try {
+			block()
+		} finally {
+			logger.removeHandler(handler)
+		}
+		return records
+	}
+
+	@Test fun failedSignInLogsOnlyFixedCategories() {
+		val session = Session()
+		val queue = QueueExecutor()
+		val model = MatrixSetupViewModel(session, queue, true)
+		model.start()
+		queue.runNext()
+		model.submitHomeserver("https://secret.example.org")
+		queue.runNext()
+
+		session.failLogin = true
+		session.loginFailure = IllegalStateException(
+			"secret token",
+			IllegalArgumentException("secret password"),
+		)
+		val thrown = captureLog {
+			model.submitCredentials("secret-user", "secret password")
+			queue.runNext()
+		}.single()
+		assertEquals(
+			"Matrix setup failed: step=CREDENTIALS error=java.lang.IllegalStateException " +
+				"cause=java.lang.IllegalArgumentException",
+			thrown.message,
+		)
+		assertNull(thrown.thrown)
+		assertNull(thrown.parameters)
+
+		session.failLogin = false
+		session.rateLimited = true
+		val detail = captureLog {
+			model.submitCredentials("secret-user", "secret password")
+			queue.runNext()
+		}.single()
+		assertEquals("Matrix setup failed: step=CREDENTIALS detail=RATE_LIMITED", detail.message)
+		assertNull(detail.thrown)
+		assertNull(detail.parameters)
 	}
 
 	@Test fun roomPreparationExceptionsAllowRetryWithoutQueuingFailedActions() {

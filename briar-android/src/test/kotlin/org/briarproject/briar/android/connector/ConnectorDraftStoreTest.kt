@@ -3,7 +3,9 @@ package org.briarproject.briar.android.connector
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -87,12 +89,43 @@ class ConnectorDraftStoreTest {
 	}
 
 	@Test
+	fun hasDraftsReportsOnlyTheRequestedSource() {
+		ConnectorDraftStore.setDraft(ConnectorSources.TELEGRAM_ID, "chat1", "Telegram draft")
+		assertFalse(ConnectorDraftStore.hasDrafts(ConnectorSources.MATRIX_ID))
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!room1:matrix.org", "Draft")
+		assertTrue(ConnectorDraftStore.hasDrafts(ConnectorSources.MATRIX_ID))
+		ConnectorDraftStore.clearDraft(ConnectorSources.MATRIX_ID, "!room1:matrix.org")
+		assertFalse(ConnectorDraftStore.hasDrafts(ConnectorSources.MATRIX_ID))
+	}
+
+	@Test
 	fun clearAllRemovesEverything() {
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!room1:matrix.org", "Draft 1")
 		ConnectorDraftStore.setDraft(ConnectorSources.TELEGRAM_ID, "chat1", "Draft 2")
 		ConnectorDraftStore.clearAll()
 		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!room1:matrix.org"))
 		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.TELEGRAM_ID, "chat1"))
+	}
+
+	@Test
+	fun replyLivesOnlyAlongsideItsTextDraft() {
+		val source = ConnectorSources.MATRIX_ID
+		val room = "!room1:matrix.org"
+		val reply = ConnectorReplyTarget("\$event1", "Synthetic preview")
+		ConnectorDraftStore.setReply(source, room, reply)
+		assertNull(ConnectorDraftStore.getReply(source, room))
+
+		for (drop in listOf<() -> Unit>(
+			{ ConnectorDraftStore.setDraft(source, room, "") },
+			{ ConnectorDraftStore.clearDraft(source, room) },
+			{ ConnectorDraftStore.clearSource(source) },
+		)) {
+			ConnectorDraftStore.setDraft(source, room, "Draft")
+			ConnectorDraftStore.setReply(source, room, reply)
+			assertEquals(reply, ConnectorDraftStore.getReply(source, room))
+			drop()
+			assertNull(ConnectorDraftStore.getReply(source, room))
+		}
 	}
 
 	@Test

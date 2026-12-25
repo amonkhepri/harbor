@@ -76,10 +76,21 @@ internal object ConnectorForwardTargetPicker {
 		var handled = false
 		val snapshot = targets.toList()
 		val labels = pickerLabels(snapshot)
+		// Rows show the room kind; the text filter keeps matching the unmarked label.
+		val rowLabels = snapshot.mapIndexed { index, thread ->
+			when (thread.isDirect) {
+				true -> context.getString(R.string.matrix_share_row_direct, labels[index])
+				false -> context.getString(R.string.matrix_share_row_group, labels[index])
+				null -> labels[index]
+			}
+		}
 		var visibleTargets = snapshot
 		val domains = snapshot.map { roomServerDomain(it.threadId) }
 		val servers = domains.filterNotNull().distinct().sorted()
 		var selectedServer: String? = null
+		val hasBothKinds =
+			snapshot.any { it.isDirect == true } && snapshot.any { it.isDirect == false }
+		var selectedDirect: Boolean? = null
 		val search = EditText(context).apply {
 			setSingleLine()
 			id = android.R.id.input
@@ -95,6 +106,7 @@ internal object ConnectorForwardTargetPicker {
 		fun updateResults(query: String) {
 			val visible = snapshot.indices.filter {
 				(selectedServer == null || domains[it] == selectedServer) &&
+					(selectedDirect == null || snapshot[it].isDirect == selectedDirect) &&
 					(
 						labels[it].contains(query, ignoreCase = true) ||
 							snapshot[it].threadId.contains(query, ignoreCase = true)
@@ -105,7 +117,7 @@ internal object ConnectorForwardTargetPicker {
 			if (visibleTargets.isEmpty()) {
 				adapter.add(context.getString(R.string.connector_forward_filter_no_matches))
 			} else {
-				adapter.addAll(visible.map { labels[it] })
+				adapter.addAll(visible.map { rowLabels[it] })
 			}
 		}
 		updateResults("")
@@ -126,9 +138,35 @@ internal object ConnectorForwardTargetPicker {
 			orientation = LinearLayout.VERTICAL
 			addView(search)
 			if (servers.size > 1) {
-				addServerFilter(this, servers) { server ->
+				addFilter(
+					this,
+					R.id.connectorForwardServerFilter,
+					R.string.matrix_share_server_filter,
+					listOf(context.getString(R.string.matrix_share_all_servers)) + servers,
+				) { position ->
+					val server = servers.getOrNull(position - 1)
 					if (server != selectedServer) {
 						selectedServer = server
+						updateResults(search.text.toString())
+					}
+				}
+			}
+			if (hasBothKinds) {
+				// Same order as the options below: all, direct, group.
+				val kinds = listOf(null, true, false)
+				addFilter(
+					this,
+					R.id.connectorForwardKindFilter,
+					R.string.matrix_share_kind_filter,
+					listOf(
+						R.string.matrix_share_all_rooms,
+						R.string.matrix_share_direct_chats,
+						R.string.matrix_share_group_rooms,
+					).map(context::getString),
+				) { position ->
+					val direct = kinds.getOrNull(position)
+					if (direct != selectedDirect) {
+						selectedDirect = direct
 						updateResults(search.text.toString())
 					}
 				}
@@ -179,31 +217,32 @@ internal object ConnectorForwardTargetPicker {
 		return dialog
 	}
 
-	/** Adds a labelled server Spinner; [onSelected] receives null for all servers. */
-	private fun addServerFilter(
+	/** Adds a labelled Spinner; [onSelected] receives the position, where 0 means no filter. */
+	private fun addFilter(
 		parent: LinearLayout,
-		servers: List<String>,
-		onSelected: (String?) -> Unit,
+		spinnerId: Int,
+		labelRes: Int,
+		options: List<String>,
+		onSelected: (Int) -> Unit,
 	) {
 		val context = parent.context
-		val options = listOf(context.getString(R.string.matrix_share_all_servers)) + servers
 		val adapter = ArrayAdapter(context, android.R.layout.simple_list_item_1, options)
 		adapter.setDropDownViewResource(android.R.layout.simple_list_item_activated_1)
 		val spinner = Spinner(context).apply {
-			id = R.id.connectorForwardServerFilter
-			prompt = context.getString(R.string.matrix_share_server_filter)
+			id = spinnerId
+			prompt = context.getString(labelRes)
 			minimumHeight = (48 * resources.displayMetrics.density).toInt()
 			this.adapter = adapter
 			onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
 				override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) =
-					onSelected(servers.getOrNull(position - 1))
+					onSelected(position)
 
-				override fun onNothingSelected(parent: AdapterView<*>?) = onSelected(null)
+				override fun onNothingSelected(parent: AdapterView<*>?) = onSelected(0)
 			}
 		}
 		parent.addView(
 			TextView(context).apply {
-				setText(R.string.matrix_share_server_filter)
+				setText(labelRes)
 				labelFor = spinner.id
 			},
 		)
