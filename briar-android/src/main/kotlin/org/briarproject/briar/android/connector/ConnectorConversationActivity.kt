@@ -5548,7 +5548,16 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 	private val isImage get() = requireArguments().getBoolean(ARG_IS_IMAGE)
 
 	@Volatile
-	private var previewWanted = false
+	private var active = false
+
+	@Volatile
+	private var oversize = false
+
+	private fun maxAttachmentBytes(): Long = if (isImage) {
+		ConnectorImageSender.MAX_IMAGE_BYTES.toLong()
+	} else {
+		ConnectorFileSender.MAX_FILE_BYTES.toLong()
+	}
 
 	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
 		val activity = requireActivity() as ConnectorConversationActivity
@@ -5559,9 +5568,13 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 			R.string.connector_attach_confirm_file
 		}
 		val roomName = args.getString(ARG_ROOM_NAME)
-		val dialog = AlertDialog.Builder(activity, R.style.BriarDialogTheme)
+		return AlertDialog.Builder(activity, R.style.BriarDialogTheme)
 			.setMessage(getString(message, roomName))
 			.setPositiveButton(R.string.connector_attach_confirm_send) { _, _ ->
+				if (oversize) {
+					activity.onAttachmentCancelled(isImage)
+					return@setPositiveButton
+				}
 				activity.onAttachmentConfirmed(
 					args.getString(ARG_THREAD_ID)!!,
 					Uri.parse(args.getString(ARG_URI)),
@@ -5570,33 +5583,20 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 			}
 			.setNegativeButton(R.string.cancel) { dialog, _ -> dialog.cancel() }
 			.create()
-		showAttachmentDetails(activity, dialog, Uri.parse(args.getString(ARG_URI)), roomName)
-		return dialog
 	}
 
-	/** Started once the dialog is shown, so the message view the preview sits under exists. */
+	/** Started once the dialog is shown, so its Send button and message view exist. */
 	override fun onStart() {
 		super.onStart()
-		if (!isImage || previewWanted) return
+		val dialog = dialog as? AlertDialog ?: return
+		dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.isEnabled = !oversize
+		if (active) return
 		val activity = requireActivity() as ConnectorConversationActivity
-		val uri = Uri.parse(requireArguments().getString(ARG_URI))
+		val args = requireArguments()
+		val uri = Uri.parse(args.getString(ARG_URI))
 		if (uri.scheme != ContentResolver.SCHEME_CONTENT) return
-		val dialog = requireDialog()
-		val resolver = activity.contentResolver
-		previewWanted = true
-		try {
-			activity.ioExecutor.execute {
-				if (!previewWanted) return@execute
-				val bitmap = runCatching {
-					resolver.openAssetFileDescriptor(uri, "r")?.use { file ->
-						file.createInputStream().use(::decodePreview)
-					}
-				}.getOrNull() ?: return@execute
-				activity.runOnUiThread { if (previewWanted) addPreview(dialog, bitmap) }
-			}
-		} catch (_: RuntimeException) {
-			// The text-only confirmation still works.
-		}
+		active = true
+		loadAttachmentInfo(activity, dialog, uri, args.getString(ARG_ROOM_NAME))
 	}
 
 	/** Joins the scrolling message, so the buttons keep their height and nothing is reserved. */
@@ -5643,58 +5643,111 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 	}
 
 	override fun onDestroyView() {
-		previewWanted = false
+		active = false
 		super.onDestroyView()
 	}
 
-	/** Names the pick once the provider answers; the generic wording stays if it cannot. */
-	private fun showAttachmentDetails(
+	private data class AttachmentDetails(val name: String?, val size: Long)
+
+	/** Queries provider metadata and (if a sendable image) decodes a preview off the UI thread. */
+	private fun loadAttachmentInfo(
 		activity: ConnectorConversationActivity,
 		dialog: AlertDialog,
 		uri: Uri,
 		roomName: String?,
 	) {
-		if (uri.scheme != ContentResolver.SCHEME_CONTENT) return
 		val resolver = activity.contentResolver
-		val message = if (isImage) {
-			R.string.connector_attach_confirm_image_details
-		} else {
-			R.string.connector_attach_confirm_file_details
-		}
+		val maxBytes = maxAttachmentBytes()
 		try {
 			activity.ioExecutor.execute {
-				val (name, size) = queryAttachmentDetails(resolver, uri) ?: return@execute
-				activity.runOnUiThread {
-					val formattedSize = ConnectorFileMetadataFormatter.formatFileSize(activity, size)
-						?: return@runOnUiThread
-					val wrappedName = BidiFormatter.getInstance().unicodeWrap(name)
-					dialog.setMessage(activity.getString(message, wrappedName, formattedSize, roomName))
+				if (!active) return@execute
+				val details = queryAttachmentDetails(resolver, uri)
+				if (!active) return@execute
+				val tooLarge = details != null && details.size > maxBytes
+				if (tooLarge) oversize = true
+				if (details != null) {
+					activity.runOnUiThread {
+						if (active && dialog.isShowing) {
+							applyAttachmentDetails(activity, dialog, details, roomName, maxBytes)
+						}
+					}
 				}
+				if (tooLarge || !isImage || !active) return@execute
+				val bitmap = runCatching {
+					resolver.openAssetFileDescriptor(uri, "r")?.use { file ->
+						file.createInputStream().use(::decodePreview)
+					}
+				}.getOrNull() ?: return@execute
+				activity.runOnUiThread { if (active && dialog.isShowing) addPreview(dialog, bitmap) }
 			}
 		} catch (_: RuntimeException) {
-			// The generic wording is already showing.
+			// The generic text-only confirmation still works.
 		}
 	}
 
-	private fun queryAttachmentDetails(resolver: ContentResolver, uri: Uri): Pair<String, Long>? =
-		try {
-			val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
-			resolver.query(uri, columns, null, null, null)?.use { cursor ->
-				if (!cursor.moveToFirst()) return@use null
-				val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-				val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
-				if (nameColumn < 0 || sizeColumn < 0 || cursor.isNull(sizeColumn)) return@use null
-				val name = ConnectorFileMetadataFormatter.sanitizeFileName(
-					cursor.getString(nameColumn),
-					"",
-				)
-				if (name.isEmpty()) null else name to cursor.getLong(sizeColumn)
+	private fun applyAttachmentDetails(
+		activity: ConnectorConversationActivity,
+		dialog: AlertDialog,
+		details: AttachmentDetails,
+		roomName: String?,
+		maxBytes: Long,
+	) {
+		val sizeText = ConnectorFileMetadataFormatter.formatFileSize(activity, details.size) ?: return
+		val wrappedName = details.name?.let(BidiFormatter.getInstance()::unicodeWrap)
+		if (details.size > maxBytes) {
+			val limit = formatAttachmentLimit(activity, maxBytes)
+			val res = when {
+				wrappedName != null && isImage -> R.string.connector_attach_too_large_image_details
+				wrappedName != null -> R.string.connector_attach_too_large_file_details
+				isImage -> R.string.connector_attach_too_large_image
+				else -> R.string.connector_attach_too_large_file
 			}
-		} catch (_: RuntimeException) {
-			null
+			val text = if (wrappedName != null) {
+				activity.getString(res, wrappedName, sizeText, limit)
+			} else {
+				activity.getString(res, sizeText, limit)
+			}
+			dialog.setMessage(text)
+			dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.isEnabled = false
+		} else if (wrappedName != null) {
+			val res = if (isImage) {
+				R.string.connector_attach_confirm_image_details
+			} else {
+				R.string.connector_attach_confirm_file_details
+			}
+			dialog.setMessage(activity.getString(res, wrappedName, sizeText, roomName))
 		}
+	}
+
+	private fun formatAttachmentLimit(context: Context, maxBytes: Long): String {
+		val mib = 1024L * 1024L
+		return if (maxBytes % mib == 0L) {
+			context.getString(R.string.connector_attach_limit_mib, maxBytes / mib)
+		} else {
+			ConnectorFileMetadataFormatter.formatFileSize(context, maxBytes) ?: maxBytes.toString()
+		}
+	}
+
+	private fun queryAttachmentDetails(resolver: ContentResolver, uri: Uri): AttachmentDetails? = try {
+		val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+		resolver.query(uri, columns, null, null, null)?.use { cursor ->
+			if (!cursor.moveToFirst()) return@use null
+			val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
+			if (sizeColumn < 0 || cursor.isNull(sizeColumn)) return@use null
+			val size = cursor.getLong(sizeColumn)
+			if (size <= 0L) return@use null
+			val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+			val rawName = nameColumn.takeIf { it >= 0 && !cursor.isNull(it) }?.let(cursor::getString)
+			val name = ConnectorFileMetadataFormatter.sanitizeFileName(rawName, "")
+				.takeIf { it.isNotEmpty() }
+			AttachmentDetails(name, size)
+		}
+	} catch (_: RuntimeException) {
+		null
+	}
 
 	override fun onCancel(dialog: DialogInterface) {
+		active = false
 		super.onCancel(dialog)
 		(activity as? ConnectorConversationActivity)?.onAttachmentCancelled(isImage)
 	}

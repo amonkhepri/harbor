@@ -19,7 +19,10 @@ import android.widget.ImageView
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import androidx.exifinterface.media.ExifInterface
 import org.briarproject.briar.R
+import org.briarproject.briar.api.connector.ConnectorFileSender
+import org.briarproject.briar.api.connector.ConnectorImageSender
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -71,6 +74,7 @@ class ConnectorConversationAttachmentConfirmTest {
 			{ detailsCursor(null, 2048L) },
 			{ detailsCursor("\u202E\u200B", 2048L) },
 			{ detailsCursor("report.pdf", null) },
+			{ detailsCursor("report.pdf", 0L) },
 			{ detailsCursor("report.pdf", -1L) },
 			{ throw SecurityException("synthetic") },
 		)
@@ -80,6 +84,7 @@ class ConnectorConversationAttachmentConfirmTest {
 				val activity = open()
 				pickDocument(activity)
 				assertEquals(text(R.string.connector_attach_confirm_file), message(activity))
+				assertTrue(sendButton(activity).isEnabled)
 			}
 		}
 	}
@@ -243,6 +248,103 @@ class ConnectorConversationAttachmentConfirmTest {
 		assertTrue(visible.bottom <= metrics.heightPixels)
 	}
 
+	@Test fun oversizeImageAndFileStateLimitAndDisableSend() = with(harness) {
+		val overImage = ConnectorImageSender.MAX_IMAGE_BYTES + 1L
+		serve(encoded(20, 10, Bitmap.CompressFormat.PNG))
+		details.answer = { detailsCursor("photo.png", overImage) }
+		val image = open()
+		pick(image, "onImagePicked", uri)
+		assertEquals(
+			tooLarge(R.string.connector_attach_too_large_image_details, "photo.png", overImage),
+			message(image),
+		)
+		assertFalse(sendButton(image).isEnabled)
+		assertNull(preview(image))
+		assertEquals(0, details.opened)
+		click(image, DialogInterface.BUTTON_NEGATIVE)
+		assertNull(dialog(image))
+		assertEquals(0, connector.imageSends)
+
+		val overFile = ConnectorFileSender.MAX_FILE_BYTES + 1L
+		details.answer = { detailsCursor("archive.zip", overFile) }
+		val file = open()
+		pickDocument(file)
+		assertEquals(
+			tooLarge(R.string.connector_attach_too_large_file_details, "archive.zip", overFile),
+			message(file),
+		)
+		assertFalse(sendButton(file).isEnabled)
+		assertFalse(fileButton(file).isEnabled)
+		click(file, DialogInterface.BUTTON_NEGATIVE)
+		assertNull(dialog(file))
+		assertTrue(fileButton(file).isEnabled)
+		assertEquals(0, connector.fileSends)
+
+		details.answer = { cursor(arrayOf(OpenableColumns.SIZE), overFile) }
+		val unnamed = open()
+		pickDocument(unnamed)
+		assertEquals(tooLarge(R.string.connector_attach_too_large_file, null, overFile), message(unnamed))
+		assertFalse(sendButton(unnamed).isEnabled)
+	}
+
+	@Test fun exactLimitImageAndFileStaySendable() = with(harness) {
+		val imageLimit = ConnectorImageSender.MAX_IMAGE_BYTES.toLong()
+		serve(encoded(20, 10, Bitmap.CompressFormat.PNG))
+		details.answer = { detailsCursor("report.pdf", imageLimit) }
+		val image = open()
+		pick(image, "onImagePicked", uri)
+		assertEquals(
+			expected(R.string.connector_attach_confirm_image_details, imageLimit),
+			message(image),
+		)
+		assertTrue(sendButton(image).isEnabled)
+		assertNotNull(preview(image))
+
+		val fileLimit = ConnectorFileSender.MAX_FILE_BYTES.toLong()
+		details.answer = { detailsCursor("report.pdf", fileLimit) }
+		val file = open()
+		pickDocument(file)
+		assertEquals(expected(R.string.connector_attach_confirm_file_details, fileLimit), message(file))
+		assertTrue(sendButton(file).isEnabled)
+	}
+
+	@Test fun lateOversizeQueryDisablesSendAndCancelCleansUp() = with(harness) {
+		val io = queuedExecutor()
+		val overFile = ConnectorFileSender.MAX_FILE_BYTES + 1L
+		details.answer = { detailsCursor("report.pdf", overFile) }
+		val activity = open()
+		pickDocument(activity)
+		assertEquals(text(R.string.connector_attach_confirm_file), message(activity))
+		assertTrue(sendButton(activity).isEnabled)
+
+		io.runAll()
+		val expectedMsg =
+			tooLarge(R.string.connector_attach_too_large_file_details, "report.pdf", overFile)
+		assertEquals(expectedMsg, message(activity))
+		assertFalse(sendButton(activity).isEnabled)
+
+		recreate(activity)
+		io.runAll()
+		assertEquals(expectedMsg, message(activity))
+		assertFalse(sendButton(activity).isEnabled)
+
+		val queriesBefore = details.queries
+		val cancelled = open()
+		pickDocument(cancelled)
+		click(cancelled, DialogInterface.BUTTON_NEGATIVE)
+		io.runAll()
+		assertNull(dialog(cancelled))
+		assertEquals(queriesBefore, details.queries)
+		assertTrue(fileButton(cancelled).isEnabled)
+		assertEquals(0, connector.fileSends)
+	}
+
+	private fun sendButton(on: ActivityController<ConnectorConversationActivity>) =
+		harness.dialog(on)!!.getButton(DialogInterface.BUTTON_POSITIVE)
+
+	private fun fileButton(on: ActivityController<ConnectorConversationActivity>) =
+		on.get().findViewById<View>(R.id.connectorConversationFileButton)
+
 	private fun serve(bytes: ByteArray) {
 		details.image = { bytes }
 	}
@@ -266,10 +368,21 @@ class ConnectorConversationAttachmentConfirmTest {
 		pick(on, "onFilePicked", uri)
 	}
 
-	private fun expected(res: Int): String {
+	private fun expected(res: Int, sizeBytes: Long = 2048L): String {
 		val context = RuntimeEnvironment.getApplication()
-		val size = Formatter.formatFileSize(context, 2048L)
+		val size = Formatter.formatFileSize(context, sizeBytes)
 		return context.getString(res, "report.pdf", size, harness.roomName)
+	}
+
+	private fun tooLarge(res: Int, name: String?, sizeBytes: Long): String {
+		val context = RuntimeEnvironment.getApplication()
+		val size = Formatter.formatFileSize(context, sizeBytes)
+		val limit = context.getString(R.string.connector_attach_limit_mib, 10L)
+		return if (name != null) {
+			context.getString(res, name, size, limit)
+		} else {
+			context.getString(res, size, limit)
+		}
 	}
 
 	private fun queuedExecutor(): QueuedExecutor {

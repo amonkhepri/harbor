@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_attach_limit_mib">%1$d MiB</string>
+	<string name="connector_attach_too_large_image">The selected image (%1$s) exceeds the %2$s limit and cannot be sent.</string>
+	<string name="connector_attach_too_large_file">The selected file (%1$s) exceeds the %2$s limit and cannot be sent.</string>
+	<string name="connector_attach_too_large_image_details">The image %1$s (%2$s) exceeds the %3$s limit and cannot be sent.</string>
+	<string name="connector_attach_too_large_file_details">The file %1$s (%2$s) exceeds the %3$s limit and cannot be sent.</string>
+</resources>
