@@ -94,6 +94,7 @@ import org.briarproject.briar.android.util.UiUtils.launchActivityToOpenFile
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
+import org.briarproject.briar.api.connector.ConnectorFileDownloader.FailureCause
 import org.briarproject.briar.api.connector.ConnectorFileSender
 import org.briarproject.briar.api.connector.ConnectorThumbnailLoader
 import org.briarproject.briar.api.matrix.MatrixAuthSession
@@ -236,6 +237,14 @@ internal fun nextLoadedMention(
 	val nextIndex = if (currentIndex < 0 || wrapped) 0 else currentIndex + 1
 	val (stableId, rowIndex) = mentions[nextIndex]
 	return LoadedMentionTarget(stableId, rowIndex, wrapped)
+}
+
+internal fun downloadFailureMessageRes(cause: FailureCause?): Int = when (cause) {
+	FailureCause.LOGGED_OUT -> R.string.connector_file_download_failed_logged_out
+	FailureCause.NETWORK_ERROR -> R.string.connector_file_download_failed_network
+	FailureCause.NOT_FOUND -> R.string.connector_file_download_failed_not_found
+	FailureCause.OVERSIZE -> R.string.connector_file_download_failed_oversize
+	FailureCause.CANCELLED, null -> R.string.connector_file_download_failed
 }
 
 internal fun loadedDownloadedFiles(
@@ -1286,6 +1295,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			deleteFailedSnackbar = null
 			reactionFailedSnackbar?.dismiss()
 			reactionFailedSnackbar = null
+			resetActiveDownloads()
+			dismissDownloadFailedSnackbar()
 			activeDownloadNoticeDialog?.dismiss()
 			activeDownloadNoticeDialog = null
 			activeDownloadedFilesDialog?.dismiss()
@@ -2617,6 +2628,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		reactionFailedSnackbar = null
 		saveFileSnackbar?.dismiss()
 		saveFileSnackbar = null
+		dismissDownloadFailedSnackbar()
 		loadFailedSnackbar?.dismiss()
 		loadFailedSnackbar = null
 		lastLoadFailed = false
@@ -4505,10 +4517,13 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private var forwardFailedSnackbar: Snackbar? = null
 	private var reactionFailedSnackbar: Snackbar? = null
+	private var downloadFailedSnackbar: Snackbar? = null
 
 	internal fun getReactionFailedSnackbar(): Snackbar? = reactionFailedSnackbar
 
 	internal fun getForwardFailedSnackbar(): Snackbar? = forwardFailedSnackbar
+
+	internal fun getDownloadFailedSnackbar(): Snackbar? = downloadFailedSnackbar
 	internal fun getActiveForwardDialog(): AlertDialog? = activeForwardDialog
 
 	private fun restoreForwardPicker(messages: List<ConnectorConversationMessageItem>) {
@@ -5193,6 +5208,36 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog.show()
 	}
 
+	private fun dismissDownloadFailedSnackbar() {
+		downloadFailedSnackbar?.dismiss()
+		downloadFailedSnackbar = null
+	}
+
+	private fun showDownloadFailedNotice(
+		cause: FailureCause?,
+		sourceConnector: ReadOnlyConnector?,
+		sourceThreadId: String,
+	) {
+		if (isFinishing || isDestroyed || !::list.isInitialized || list.parent == null) return
+		if (connector !== sourceConnector || threadId != sourceThreadId) return
+		dismissDownloadFailedSnackbar()
+		val builder = BriarSnackbarBuilder()
+		if (cause == FailureCause.LOGGED_OUT) {
+			builder.setAction(R.string.connector_reconnect) {
+				if (!isFinishing &&
+					!isDestroyed &&
+					connector === sourceConnector &&
+					threadId == sourceThreadId
+				) {
+					launchReconnect()
+				}
+			}
+		}
+		downloadFailedSnackbar = builder
+			.make(list, downloadFailureMessageRes(cause), Snackbar.LENGTH_LONG)
+			.also { it.show() }
+	}
+
 	private fun startFileDownload(
 		item: ConnectorConversationMessageItem,
 		attachment: ConnectorAttachmentMetadata,
@@ -5200,7 +5245,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	) {
 		val echoId = item.stableId
 		val isImage = item.type == ConnectorMessageType.PHOTO
+		val sourceConnector = connector
+		val sourceThreadId = threadId
 		val cancelFlag = AtomicBoolean(false)
+		dismissDownloadFailedSnackbar()
 		activeDownloads[echoId] = cancelFlag
 		submitMessageState(
 			messageState.updateDownloadState(echoId, ConnectorDownloadState.DOWNLOADING, null),
@@ -5239,6 +5287,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			runOnUiThread {
 				if (isFinishing ||
 					isDestroyed ||
+					connector !== sourceConnector ||
+					threadId != sourceThreadId ||
 					cancelFlag.get() ||
 					!activeDownloads.remove(echoId, cancelFlag)
 				) {
@@ -5267,14 +5317,20 @@ class ConnectorConversationActivity : BriarActivity() {
 						downloadSubdir.deleteRecursively()
 						ownedDownloadDirs.remove(downloadSubdir)
 						activeProcessDownloadDirs.remove(downloadSubdir)
-						if (result.cause != ConnectorFileDownloader.FailureCause.CANCELLED) {
+						if (result.cause == FailureCause.CANCELLED) {
+							submitMessageState(
+								messageState.updateDownloadState(echoId, ConnectorDownloadState.IDLE, null),
+							)
+						} else {
 							submitMessageState(
 								messageState.updateDownloadState(
 									echoId,
 									ConnectorDownloadState.FAILED,
 									null,
+									result.cause,
 								),
 							)
+							showDownloadFailedNotice(result.cause, sourceConnector, sourceThreadId)
 						}
 					}
 				}
@@ -5289,6 +5345,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				submitMessageState(
 					messageState.updateDownloadState(echoId, ConnectorDownloadState.FAILED, null),
 				)
+				showDownloadFailedNotice(null, sourceConnector, sourceThreadId)
 			}
 		}
 	}
@@ -5987,6 +6044,7 @@ internal fun markMessageDeleted(
 		attachment = null,
 		downloadState = null,
 		downloadedFile = null,
+		downloadFailureCause = null,
 	)
 	val messages = state.messages.map { if (it.stableId == item.stableId) updated else it }
 	return state.copy(messages = messages)

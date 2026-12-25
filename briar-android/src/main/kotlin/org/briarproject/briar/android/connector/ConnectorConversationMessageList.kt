@@ -1,6 +1,7 @@
 package org.briarproject.briar.android.connector
 
 import org.briarproject.briar.android.connector.ConnectorLocalEchoStatus.PENDING
+import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
@@ -113,10 +114,15 @@ internal data class ConnectorConversationMessageListState(
 		id: String,
 		state: ConnectorDownloadState,
 		file: java.io.File? = null,
+		failureCause: ConnectorFileDownloader.FailureCause? = null,
 	): ConnectorConversationMessageListState = copy(
 		messages = messages.map { message ->
 			if (message.stableId == id && message.type != ConnectorMessageType.DELETED) {
-				message.copy(downloadState = state, downloadedFile = file)
+				message.copy(
+					downloadState = state,
+					downloadedFile = file,
+					downloadFailureCause = failureCause.takeIf { state == ConnectorDownloadState.FAILED },
+				)
 			} else {
 				message
 			}
@@ -149,25 +155,16 @@ internal data class ConnectorConversationMessageListState(
 			if (match != null) consumed.add(match.stableId)
 			match == null
 		}.map { it.copy(knownIds = it.knownIds + consumed) }
-		val downloadStates = messages.associate {
-			it.stableId to Pair(it.downloadState, it.downloadedFile)
+		val downloads = messages.associate {
+			it.stableId to Triple(it.downloadState, it.downloadedFile, it.downloadFailureCause)
 		}
-		val mergedServerMessages = serverMessages.map { item ->
-			val statePair = downloadStates[item.stableId]
-			if (item.type != ConnectorMessageType.DELETED && statePair != null && statePair.first != null) {
-				item.copy(downloadState = statePair.first, downloadedFile = statePair.second)
-			} else {
-				item
-			}
+		fun keepDownload(item: ConnectorConversationMessageItem): ConnectorConversationMessageItem {
+			val (state, file, cause) = downloads[item.stableId] ?: return item
+			if (item.type == ConnectorMessageType.DELETED || state == null) return item
+			return item.copy(downloadState = state, downloadedFile = file, downloadFailureCause = cause)
 		}
-		val remainingItems = remaining.map { echo ->
-			val statePair = downloadStates[echo.item.stableId]
-			if (statePair != null && statePair.first != null) {
-				echo.item.copy(downloadState = statePair.first, downloadedFile = statePair.second)
-			} else {
-				echo.item
-			}
-		}
+		val mergedServerMessages = serverMessages.map(::keepDownload)
+		val remainingItems = remaining.map { keepDownload(it.item) }
 		return copy(messages = mergedServerMessages + remainingItems, localEchoes = remaining)
 	}
 }

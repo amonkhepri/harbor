@@ -532,7 +532,7 @@ internal class ConnectorConversationAdapter(
 				ConnectorDownloadState.DOWNLOADED ->
 					text.resources.getString(R.string.connector_file_downloaded)
 				ConnectorDownloadState.FAILED ->
-					text.resources.getString(R.string.connector_file_download_failed)
+					text.resources.getString(downloadFailureMessageRes(item.downloadFailureCause))
 				null, ConnectorDownloadState.IDLE -> null
 			}
 			if (isFile) {
@@ -1245,6 +1245,7 @@ internal class ConnectorConversationAdapter(
 				i1.attachment == i2.attachment &&
 				i1.downloadState == i2.downloadState &&
 				i1.downloadedFile == i2.downloadedFile &&
+				i1.downloadFailureCause == i2.downloadFailureCause &&
 				i1.receiptState == i2.receiptState &&
 				i1.isHighlighted == i2.isHighlighted &&
 				i1.isNotice == i2.isNotice

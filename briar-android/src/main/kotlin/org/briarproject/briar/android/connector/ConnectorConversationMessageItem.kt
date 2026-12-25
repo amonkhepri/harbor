@@ -1,6 +1,7 @@
 package org.briarproject.briar.android.connector
 
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
@@ -28,6 +29,7 @@ data class ConnectorConversationMessageItem(
 	val attachment: ConnectorAttachmentMetadata? = null,
 	val downloadState: ConnectorDownloadState? = null,
 	val downloadedFile: File? = null,
+	val downloadFailureCause: ConnectorFileDownloader.FailureCause? = null,
 	val receiptState: ConnectorMessageReceiptState = ConnectorMessageReceiptState.UNKNOWN,
 	val sender: String? = null,
 	val isEmote: Boolean = false,
@@ -114,6 +116,7 @@ data class ConnectorConversationMessageItem(
 					reactions = emptyList(),
 					downloadState = null,
 					downloadedFile = null,
+					downloadFailureCause = null,
 					receiptState = receiptState,
 					sender = sender,
 					isEmote = false,
@@ -135,6 +138,8 @@ data class ConnectorConversationMessageItem(
 			}
 			val downloadState = second.downloadState ?: first.downloadState
 			val downloadedFile = second.downloadedFile ?: first.downloadedFile
+			val downloadFailureCause = (second.downloadFailureCause ?: first.downloadFailureCause)
+				.takeIf { downloadState == ConnectorDownloadState.FAILED }
 			val isReply = second.isReply || first.isReply
 			val sender = base.sender ?: second.sender ?: first.sender
 			val isEmote = base.isEmote || first.isEmote || second.isEmote
@@ -145,6 +150,7 @@ data class ConnectorConversationMessageItem(
 				replyReference = base.replyReference ?: first.replyReference ?: second.replyReference,
 				downloadState = downloadState,
 				downloadedFile = downloadedFile,
+				downloadFailureCause = downloadFailureCause,
 				receiptState = receiptState,
 				sender = sender,
 				isEmote = isEmote,
