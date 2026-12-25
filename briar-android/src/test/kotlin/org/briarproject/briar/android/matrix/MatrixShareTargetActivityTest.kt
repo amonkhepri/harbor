@@ -1816,24 +1816,55 @@ class MatrixShareTargetActivityTest {
 		val own = "content://${application.packageName}.connector.fileprovider/a.pdf"
 		assertTrue(show(fileShare(Uri.parse(own))).isFinishing)
 		assertTrue(show(fileShare(Uri.parse("content://0@${own.substring(10)}"))).isFinishing)
-		assertTrue(show(fileShare(imageUri(), "audio/ogg")).isFinishing)
-		assertTrue(show(fileShare(imageUri(), "video/mp4")).isFinishing)
-		val multiple = fileShare(imageUri()).setAction(Intent.ACTION_SEND_MULTIPLE)
-		assertTrue(show(multiple).isFinishing)
+		assertTrue(show(fileShare(imageUri(), "text/html")).isFinishing)
+		for (type in listOf("application/pdf", "video/mp4", "audio/ogg")) {
+			assertTrue(show(fileShare(Uri.parse(own), type)).isFinishing)
+			val multiple = fileShare(imageUri(), type).setAction(Intent.ACTION_SEND_MULTIPLE)
+			assertTrue(show(multiple).isFinishing)
+		}
 		assertFalse(show(fileShare(imageUri())).isFinishing)
 		assertTrue(connector.sentFiles.isEmpty())
 	}
 
 	@Test fun fileTargetIsOfferedOnlyWhenTheConnectorIsBuiltIn() {
-		val handlers = application.packageManager.queryIntentActivities(
-			Intent(Intent.ACTION_SEND).setType("application/pdf")
-				.setPackage(application.packageName),
-			0,
-		).map { it.activityInfo.name }
-		assertEquals(
-			BuildConfig.MATRIX_CONNECTOR_ENABLED,
-			MatrixShareTargetActivity::class.java.name in handlers,
+		for (type in listOf("application/pdf", "video/mp4", "audio/ogg")) {
+			val handlers = application.packageManager.queryIntentActivities(
+				Intent(Intent.ACTION_SEND).setType(type).setPackage(application.packageName),
+				0,
+			).map { it.activityInfo.name }
+			assertEquals(
+				type,
+				BuildConfig.MATRIX_CONNECTOR_ENABLED,
+				MatrixShareTargetActivity::class.java.name in handlers,
+			)
+		}
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun videoAndAudioAreSentAsFilesOnlyAfterConfirmation() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		// The test provider reports no type, so the intent's type is what gets sent.
+		val shared = mapOf(
+			"video/mp4" to "video/mp4",
+			"audio/ogg" to "audio/ogg",
+			"video/*" to "application/octet-stream",
+			"audio/*" to "application/octet-stream",
 		)
+		for ((type, sentType) in shared) {
+			connector.sentFiles.clear()
+			val activity = launchFile(imageUri(), type)
+			shadowOf(rooms(activity)).performItemClick(0)
+			assertTrue(type, connector.sentFiles.isEmpty())
+
+			confirmSelectedRoom(activity)
+
+			val sent = connector.sentFiles.single()
+			assertEquals(listOf<Byte>(1, 2, 3), sent.bytes)
+			assertEquals("document", sent.fileName)
+			assertEquals(sentType, sent.mimeType)
+			assertTrue(connector.sentImages.isEmpty())
+		}
 	}
 
 	@Test

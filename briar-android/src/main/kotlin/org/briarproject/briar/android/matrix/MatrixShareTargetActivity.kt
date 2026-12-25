@@ -62,8 +62,8 @@ import org.briarproject.briar.api.connector.ConnectorThread
  * An image (MX-267) is sent once, only after the user confirms the
  * room, which opens only if the send succeeds; after a failure each Retry tap sends it once more.
  * The confirmation previews the image (MX-306) when it can be decoded.
- * A single file of an application type (MX-307) is confirmed, sent and retried the same way, within the
- * connector's file size limit and under a neutral name.
+ * A single file of an application (MX-307), video or audio (MX-359) type is confirmed, sent and retried
+ * the same way, within the connector's file size limit and under a neutral name.
  * Up to [MAX_IMAGES] images shared at once (MX-335) are confirmed once and sent in order without a
  * preview or Retry; failures are counted and reported.
  * The share intent is never modified.
@@ -182,7 +182,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val type = intent?.type ?: return null
 		val batch = intent.action == Intent.ACTION_SEND_MULTIPLE
 		if (!batch && intent.action != Intent.ACTION_SEND) return null
-		val isFile = !batch && type.startsWith("application/")
+		val isFile = !batch && FILE_TYPE_PREFIXES.any(type::startsWith)
 		if (!isFile && !type.startsWith("image/")) return null
 		// Another app fills the list, so its elements are not assumed to be Parcelable.
 		@Suppress("DEPRECATION")
@@ -766,6 +766,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		internal const val ROOM_LIMIT = 100
 		internal const val MAX_IMAGES = 5
 		private const val EDITOR_MAX_LINES = 6
+		private val FILE_TYPE_PREFIXES = listOf("application/", "video/", "audio/")
 		internal const val MAX_TITLE_LENGTH = 300
 		private val SINGLE_LINK = Regex("https?://[^\\s/?#]\\S*", RegexOption.IGNORE_CASE)
 
