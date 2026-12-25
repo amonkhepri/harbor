@@ -1919,6 +1919,16 @@ class MatrixShareTargetActivityTest {
 		assertTrue(connector.sentImages.isEmpty())
 	}
 
+	@Test fun multipleShareRefusesElementsThatAreNotUris() {
+		val strings = batchShare(emptyList())
+			.putStringArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(batchUris(1)[0].toString()))
+		assertTrue(show(strings).isFinishing)
+		val numbers = batchShare(emptyList())
+			.putIntegerArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(1))
+		assertTrue(show(numbers).isFinishing)
+		assertTrue(connector.sentImages.isEmpty())
+	}
+
 	@Test fun multipleImageTargetIsOfferedOnlyWhenTheConnectorIsBuiltIn() {
 		val handlers = application.packageManager.queryIntentActivities(
 			Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/*")

@@ -182,11 +182,12 @@ class MatrixShareTargetActivity : BriarActivity() {
 		if (!batch && intent.action != Intent.ACTION_SEND) return null
 		val isFile = !batch && type.startsWith("application/")
 		if (!isFile && !type.startsWith("image/")) return null
+		// Another app fills the list, so its elements are not assumed to be Parcelable.
 		@Suppress("DEPRECATION")
-		val extras: List<Parcelable?> = if (batch) {
+		val extras: List<*> = if (batch) {
 			intent.getParcelableArrayListExtra<Parcelable>(Intent.EXTRA_STREAM).orEmpty()
 		} else {
-			listOf(intent.getParcelableExtra(Intent.EXTRA_STREAM))
+			listOf(intent.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM))
 		}
 		if (extras.size > MAX_IMAGES) {
 			val message = getString(R.string.matrix_share_too_many_images, MAX_IMAGES)
