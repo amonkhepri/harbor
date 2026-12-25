@@ -24,6 +24,7 @@ import org.briarproject.briar.api.android.AndroidNotificationManager
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
+import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
@@ -135,6 +136,8 @@ internal class ContactListViewModel @Inject constructor(
 	}
 
 	private var acceptingInvitation = false
+
+	// Shared by Mark read and Mark unread, so one room never has both in flight.
 	private val pendingMarkUnread = HashMap<String, () -> Boolean>()
 	private val pendingMuteToggle = HashMap<String, () -> Boolean>()
 
@@ -193,6 +196,48 @@ internal class ContactListViewModel @Inject constructor(
 		} catch (_: RuntimeException) {
 			if (pendingMarkUnread[roomId] === isCurrent) pendingMarkUnread.remove(roomId)
 			if (isCurrent()) onComplete.accept(false)
+		}
+	}
+
+	private fun matrixReadMarker(): ReadOnlyConnector? = connectorRegistry.connectors.firstOrNull {
+		it.source == ConnectorSources.MATRIX && it is ConnectorReadMarker && isMatrixActive(it)
+	}
+
+	fun canMarkRead(item: ConnectorInboxThreadItem): Boolean = isMarkUnreadEligible(item) &&
+		((item.unreadCount ?: 0) > 0 || item.isMarkedUnread == true) &&
+		matrixReadMarker() != null
+
+	fun markThreadRead(item: ConnectorInboxThreadItem) {
+		if (roomObservers.isClosed || !isMarkUnreadEligible(item)) return
+		fun fail() = _connectorMuteFeedback.setEvent(R.string.connector_mark_read_failed)
+		val roomId = item.connectorThreadId
+		val connector = matrixReadMarker() ?: return fail()
+		val fence = sessionFence(ConnectorSources.MATRIX)
+		val isCurrent = {
+			isMatrixActive(connector) && sessionFence(ConnectorSources.MATRIX) === fence
+		}
+		pendingMarkUnread[roomId] = isCurrent
+		try {
+			ioExecutor.execute {
+				val success = try {
+					isCurrent() && (connector as ConnectorReadMarker).markThreadRead(roomId)
+				} catch (_: RuntimeException) {
+					false
+				}
+				androidExecutor.runOnUiThread {
+					if (pendingMarkUnread[roomId] === isCurrent) pendingMarkUnread.remove(roomId)
+					if (!isCurrent()) return@runOnUiThread
+					if (success) {
+						MatrixPostedNotifications.cancel(roomId)
+						refreshAfterRemoteActivity()
+					} else {
+						fail()
+					}
+				}
+			}
+		} catch (_: RuntimeException) {
+			pendingMarkUnread.remove(roomId)
+			if (isCurrent()) fail()
 		}
 	}
 

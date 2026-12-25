@@ -419,6 +419,22 @@ class ConnectorInboxThreadViewHolderTest {
 			assertFalse(view.performLongClick())
 		}
 
+		val readRooms = mutableListOf<String>()
+		var unread = true
+		fun bindRead() = holder.bind(room, { _, _ -> }, null, { false }, null, { false }, {
+			readRooms.add(it.connectorThreadId)
+		}) { unread }
+		bindRead()
+		assertTrue(view.performLongClick())
+		val readMenu = holder.copyMenu!!.menu
+		assertEquals("Mark read", readMenu.getItem(1).title.toString())
+		assertTrue(readMenu.performIdentifierAction(readMenu.getItem(1).itemId, 0))
+		assertEquals(listOf("!first:example.org"), readRooms)
+		unread = false
+		bindRead()
+		assertTrue(view.performLongClick())
+		assertEquals(1, holder.copyMenu!!.menu.size())
+
 		val toggled = mutableListOf<Boolean?>()
 		var canMute = true
 		fun bindMute(item: ConnectorInboxThreadItem) =

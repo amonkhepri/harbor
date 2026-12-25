@@ -236,6 +236,16 @@ public class ContactListFragment extends BaseFragment
 	}
 
 	@Override
+	public boolean canMarkConnectorThreadRead(ConnectorInboxThreadItem item) {
+		return viewModel != null && viewModel.canMarkRead(item);
+	}
+
+	@Override
+	public void onMarkConnectorThreadRead(ConnectorInboxThreadItem item) {
+		if (viewModel != null) viewModel.markThreadRead(item);
+	}
+
+	@Override
 	public boolean canToggleConnectorThreadMute(ConnectorInboxThreadItem item) {
 		return viewModel != null && viewModel.canToggleMute(item);
 	}

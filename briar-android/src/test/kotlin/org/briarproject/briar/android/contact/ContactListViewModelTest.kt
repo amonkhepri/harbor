@@ -41,6 +41,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomObserver
 import org.briarproject.briar.api.connector.ConnectorRoomObserver.RoomSubscription
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker.PreparedMarkUnread
+import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixAuthSession.Snapshot
 import org.junit.After
@@ -390,6 +391,90 @@ class ContactListViewModelTest {
 		ui.runNext()
 		io.runNext()
 		verify(c, times(2)).getRecentThreads(20)
+	}
+
+	@Test
+	fun `mark read clears unread rows, skips others and fences session change`() {
+		val fixture = MatrixInboxFixture()
+		val session = fixture.session().apply { start() }
+		fun signIn() {
+			session.submitHomeserver("matrix.invalid")
+			session.submitCredentials("fixture-user", "fixture-password")
+		}
+		signIn()
+		val connector = fixture.connector(session)
+		FakeMatrixSdkState.roomsToReturn = listOf(
+			FakeRoomSpec("!room:example", "Room", unreadMessagesCount = 2uL),
+			FakeRoomSpec("!invite:example", membership = org.matrix.rustcomponents.sdk.Membership.INVITED),
+		)
+		val io = QueuedIoExecutor()
+		val vm = createViewModel(
+			connector,
+			matrixAuthSession = session,
+			ioExecutor = io,
+			androidExecutor = immediateUi(),
+		)
+		val fails = mutableListOf<Int>().also { vm.connectorMuteFeedback.observeEventForever(it::add) }
+		vm.loadConnectorThreads()
+		io.runNext()
+		val items = vm.connectorThreadItems.value!!
+		val joined = items.first { !it.isInvited } as GenericConnectorInboxThreadItem
+		val read = joined.copy(unreadCount = 0, isMarkedUnread = false)
+		assertEquals(true, vm.canMarkRead(joined))
+		assertEquals(true, vm.canMarkRead(read.copy(isMarkedUnread = true)))
+		for (bad in listOf(read, items.first { it.isInvited })) {
+			assertEquals(false, vm.canMarkRead(bad))
+		}
+		while (io.size > 0) io.runNext()
+		vm.markThreadRead(joined)
+		assertEquals(false, vm.canMarkRead(joined))
+		assertEquals(false, vm.canMarkUnread(joined))
+		vm.markThreadRead(joined)
+		assertEquals(1, io.size)
+		io.runNext()
+		assertEquals(1, io.size) // Success queues an inbox refresh.
+		io.runNext()
+		while (io.size > 0) io.runNext()
+		assertEquals(emptyList<Int>(), fails)
+		assertEquals(1, FakeMatrixSdkState.markAsReadCallCount)
+		vm.markThreadRead(joined)
+		session.logout()
+		clearOpenedStoresGuard()
+		signIn()
+		io.runNext()
+		assertEquals(0, io.size)
+		assertEquals(1, FakeMatrixSdkState.markAsReadCallCount)
+		assertEquals(emptyList<Int>(), fails)
+		session.close()
+	}
+
+	@Test
+	fun `mark read reports failure and executor rejection then retries`() {
+		var rejecting = true
+		var outcome: () -> Boolean = { false }
+		val io = QueuedIoExecutor()
+		val exec = Executor { if (rejecting) throw RuntimeException() else io.execute(it) }
+		val room = connectorThread(ConnectorSources.MATRIX, "!room:example")
+		val c = mock(
+			ReadOnlyConnector::class.java,
+			withSettings().extraInterfaces(ConnectorReadMarker::class.java),
+		)
+		`when`(c.source).thenReturn(ConnectorSources.MATRIX)
+		`when`(c.isEnabled()).thenReturn(true)
+		`when`(c.isAuthorized()).thenReturn(true)
+		`when`((c as ConnectorReadMarker).markThreadRead("!room:example")).thenAnswer { outcome() }
+		val vm = createViewModel(c, ioExecutor = exec, androidExecutor = immediateUi())
+		val item = GenericConnectorInboxThreadItem(room.copy(unreadCount = 1))
+		val fails = mutableListOf<Int>().also { vm.connectorMuteFeedback.observeEventForever(it::add) }
+		vm.markThreadRead(item)
+		rejecting = false
+		for (result in listOf<() -> Boolean>({ false }, { error("boom") })) {
+			outcome = result
+			vm.markThreadRead(item)
+			io.runNext()
+		}
+		assertEquals(List(3) { R.string.connector_mark_read_failed }, fails)
+		assertEquals(true, vm.canMarkRead(item))
 	}
 
 	@Test
