@@ -14,6 +14,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import androidx.fragment.app.DialogFragment
 import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
@@ -244,7 +245,7 @@ class ConnectorImageUploadTest {
 
 		connector.succeed = true
 		shadowOf(activity.get().contentResolver)
-			.registerInputStream(image, byteArrayOf(1).inputStream())
+			.registerInputStream(image, Replayable { byteArrayOf(1).inputStream() })
 		retry(activity)
 
 		assertNull(dialog(activity))
@@ -269,6 +270,21 @@ class ConnectorImageUploadTest {
 		}
 		return MatrixRoomConnector(client, auth, client, client, SettableClock(AtomicLong(0L)))
 	}
+}
+
+/** Robolectric hands out one stream per URI, so each new read opens its source again. */
+internal class Replayable(private val source: () -> InputStream) : InputStream() {
+	private var current: InputStream? = null
+
+	override fun read(): Int = stream().read()
+
+	override fun read(buffer: ByteArray, off: Int, len: Int) = stream().read(buffer, off, len)
+
+	override fun close() {
+		current = null
+	}
+
+	private fun stream() = current ?: source().also { current = it }
 }
 
 /** A launched conversation with a synthetic media connector and picker. */
@@ -296,7 +312,12 @@ internal class AttachmentConfirmHarness {
 	}
 
 	fun pickImage(on: ActivityController<ConnectorConversationActivity>) {
-		shadowOf(on.get().contentResolver).registerInputStream(image, byteArrayOf(1).inputStream())
+		shadowOf(on.get().contentResolver).registerInputStream(
+			image,
+			Replayable {
+				byteArrayOf(1).inputStream()
+			},
+		)
 		pick(on, "onImagePicked", image)
 	}
 

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<item name="connectorAttachConfirmPreview" type="id" />
+	<string name="connector_attach_confirm_preview">Preview of the image to send</string>
+</resources>

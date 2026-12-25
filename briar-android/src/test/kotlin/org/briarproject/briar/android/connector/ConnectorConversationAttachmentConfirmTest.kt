@@ -5,24 +5,35 @@ import android.content.ContentValues
 import android.content.DialogInterface
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.view.View
+import android.widget.ImageView
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
-import java.util.concurrent.Executor
+import androidx.exifinterface.media.ExifInterface
 import org.briarproject.briar.R
+import org.briarproject.briar.android.matrix.MatrixShareTargetActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.shadows.ShadowLooper
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = ConnectorConversationActivityTest.LifecycleApplication::class)
@@ -113,6 +124,119 @@ class ConnectorConversationAttachmentConfirmTest {
 		assertNull(dialog(activity))
 		assertEquals(1, connector.fileSends)
 	}
+
+	@Test fun largeImageIsPreviewedDownsampledOffTheUiThread() = with(harness) {
+		val io = queuedExecutor()
+		serve(encoded(2000, 1000, Bitmap.CompressFormat.PNG))
+		val activity = open()
+
+		pick(activity, "onImagePicked", uri)
+		assertEquals(View.GONE, preview(activity).visibility)
+		assertEquals(0, opened)
+		io.runAll()
+
+		assertEquals(View.VISIBLE, preview(activity).visibility)
+		val bitmap = bitmap(activity)
+		val limit = MatrixShareTargetActivity.PREVIEW_MAX_DIMENSION
+		assertTrue(bitmap.width in 1..limit && bitmap.height in 1..limit)
+		assertEquals(expected(R.string.connector_attach_confirm_image_details), message(activity))
+		assertEquals(0, connector.imageSends)
+	}
+
+	@Test fun rotatedImageIsPreviewedUpright() = with(harness) {
+		val file = File.createTempFile("preview", ".jpg")
+		file.writeBytes(encoded(40, 20, Bitmap.CompressFormat.JPEG))
+		ExifInterface(file.path).apply {
+			setAttribute(
+				ExifInterface.TAG_ORIENTATION,
+				ExifInterface.ORIENTATION_ROTATE_90.toString(),
+			)
+			saveAttributes()
+		}
+		serve(file.readBytes())
+		file.delete()
+		val activity = open()
+
+		pick(activity, "onImagePicked", uri)
+
+		assertEquals(20, bitmap(activity).width)
+		assertEquals(40, bitmap(activity).height)
+	}
+
+	@Test fun unreadableImagesKeepTheTextAndCanStillBeConfirmed() = with(harness) {
+		val sources = listOf<() -> InputStream>(
+			{ byteArrayOf(1, 2, 3, 4).inputStream() },
+			{ throw SecurityException("synthetic") },
+		)
+		for (source in sources) {
+			shadowOf(RuntimeEnvironment.getApplication().contentResolver)
+				.registerInputStream(uri, Replayable(source))
+			val activity = open()
+
+			pick(activity, "onImagePicked", uri)
+
+			assertEquals(View.GONE, preview(activity).visibility)
+			assertNull(preview(activity).drawable)
+			assertEquals(
+				expected(R.string.connector_attach_confirm_image_details),
+				message(activity),
+			)
+			assertTrue(dialog(activity)!!.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled)
+		}
+	}
+
+	@Test fun previewIsRebuiltAfterRotation() = with(harness) {
+		val io = queuedExecutor()
+		serve(encoded(20, 10, Bitmap.CompressFormat.PNG))
+		val activity = open()
+		pick(activity, "onImagePicked", uri)
+		val stale = preview(activity)
+
+		recreate(activity)
+		io.runAll()
+
+		assertNull(stale.drawable)
+		assertEquals(1, opened)
+		assertEquals(View.VISIBLE, preview(activity).visibility)
+	}
+
+	@Test fun cancelledImageIsNeitherReadNorSent() = with(harness) {
+		val io = queuedExecutor()
+		serve(encoded(20, 10, Bitmap.CompressFormat.PNG))
+		val activity = open()
+		pick(activity, "onImagePicked", uri)
+
+		click(activity, DialogInterface.BUTTON_NEGATIVE)
+		io.runAll()
+
+		assertNull(dialog(activity))
+		assertEquals(0, opened)
+		assertEquals(0, connector.imageSends)
+	}
+
+	private var opened = 0
+
+	private fun serve(bytes: ByteArray) {
+		shadowOf(RuntimeEnvironment.getApplication().contentResolver).registerInputStream(
+			uri,
+			Replayable {
+				opened++
+				bytes.inputStream()
+			},
+		)
+	}
+
+	private fun encoded(width: Int, height: Int, format: Bitmap.CompressFormat): ByteArray {
+		val output = ByteArrayOutputStream()
+		Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).compress(format, 100, output)
+		return output.toByteArray()
+	}
+
+	private fun preview(on: ActivityController<ConnectorConversationActivity>) =
+		harness.dialog(on)!!.findViewById<ImageView>(R.id.connectorAttachConfirmPreview)!!
+
+	private fun bitmap(on: ActivityController<ConnectorConversationActivity>) =
+		(preview(on).drawable as BitmapDrawable).bitmap
 
 	private fun AttachmentConfirmHarness.pickDocument(
 		on: org.robolectric.android.controller.ActivityController<ConnectorConversationActivity>,

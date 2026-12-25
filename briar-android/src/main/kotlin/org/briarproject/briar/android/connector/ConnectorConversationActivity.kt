@@ -44,6 +44,7 @@ import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -76,6 +77,7 @@ import org.briarproject.briar.android.connector.ConnectorConversationAvailabilit
 import org.briarproject.briar.android.connector.ConnectorConversationAvailabilityState.SESSION_EXPIRED
 import org.briarproject.briar.android.contact.MATRIX_ROOM_ACTION_PREFIX
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
+import org.briarproject.briar.android.matrix.MatrixShareTargetActivity
 import org.briarproject.briar.android.matrix.signedInUserId
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.android.util.ActivityLaunchers.GetImageAdvanced
@@ -5460,6 +5462,7 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 		private const val ARG_ROOM_NAME = "roomName"
 		private const val ARG_URI = "uri"
 		private const val ARG_IS_IMAGE = "isImage"
+		private const val PREVIEW_MAX_HEIGHT_DP = 200
 
 		fun newInstance(threadId: String, roomName: String, uri: Uri, isImage: Boolean) =
 			ConnectorAttachmentConfirmDialogFragment().apply {
@@ -5473,6 +5476,9 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 	}
 
 	private val isImage get() = requireArguments().getBoolean(ARG_IS_IMAGE)
+
+	@Volatile
+	private var previewWanted = false
 
 	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
 		val activity = requireActivity() as ConnectorConversationActivity
@@ -5494,8 +5500,48 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 			}
 			.setNegativeButton(R.string.cancel) { dialog, _ -> dialog.cancel() }
 			.create()
+		if (isImage) showImagePreview(activity, dialog, Uri.parse(args.getString(ARG_URI)))
 		showAttachmentDetails(activity, dialog, Uri.parse(args.getString(ARG_URI)), roomName)
 		return dialog
+	}
+
+	/** Takes no room until decoded off the UI thread; an unusable image leaves only the text. */
+	private fun showImagePreview(
+		activity: ConnectorConversationActivity,
+		dialog: AlertDialog,
+		uri: Uri,
+	) {
+		if (uri.scheme != ContentResolver.SCHEME_CONTENT) return
+		val preview = ImageView(activity).apply {
+			id = R.id.connectorAttachConfirmPreview
+			adjustViewBounds = true
+			maxHeight = (PREVIEW_MAX_HEIGHT_DP * resources.displayMetrics.density).toInt()
+			contentDescription = getString(R.string.connector_attach_confirm_preview)
+			visibility = View.GONE
+		}
+		dialog.setView(preview)
+		val resolver = activity.contentResolver
+		previewWanted = true
+		try {
+			activity.ioExecutor.execute {
+				if (!previewWanted) return@execute
+				val bitmap = runCatching {
+					resolver.openInputStream(uri)?.use(MatrixShareTargetActivity::decodePreview)
+				}.getOrNull() ?: return@execute
+				activity.runOnUiThread {
+					if (!previewWanted) return@runOnUiThread
+					preview.setImageBitmap(bitmap)
+					preview.visibility = View.VISIBLE
+				}
+			}
+		} catch (_: RuntimeException) {
+			// The text-only confirmation still works.
+		}
+	}
+
+	override fun onDestroyView() {
+		previewWanted = false
+		super.onDestroyView()
 	}
 
 	/** Names the pick once the provider answers; the generic wording stays if it cannot. */
