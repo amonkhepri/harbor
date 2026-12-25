@@ -27,6 +27,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -132,6 +133,19 @@ class MatrixNotificationActionReceiverTest {
 		MatrixNotificationActionReceiver().onReceive(app, intent)
 		Mockito.verify(marker, Mockito.never()).markThreadRead("room")
 		assertEquals(1, manager.activeNotifications.size)
+	}
+
+	@Test fun broadcastFinishesOnceEvenIfMarkingStalls() {
+		var stalled = 0
+		var completed = 0
+		val late = MatrixNotificationActionReceiver.finishOnceWithin { stalled++ }
+		MatrixNotificationActionReceiver.finishOnceWithin { completed++ }()
+		assertEquals(0, stalled)
+		assertEquals(1, completed)
+		ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+		late()
+		assertEquals(1, stalled)
+		assertEquals(1, completed)
 	}
 
 	@Test fun pendingIntentIsImmutableAndReceiverNotExported() {
