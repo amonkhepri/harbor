@@ -37,6 +37,7 @@ data class ConnectorConversationMessageItem(
 	val isNotice: Boolean = false,
 	val replyReference: ConnectorReplyReference? = null,
 	val decryptionSessionId: String? = null,
+	val senderId: String? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -119,6 +120,7 @@ data class ConnectorConversationMessageItem(
 					downloadFailureCause = null,
 					receiptState = receiptState,
 					sender = sender,
+					senderId = deletedBase.senderId ?: second.senderId ?: first.senderId,
 					isEmote = false,
 					isHighlighted = false,
 					isNotice = false,
@@ -153,6 +155,7 @@ data class ConnectorConversationMessageItem(
 				downloadFailureCause = downloadFailureCause,
 				receiptState = receiptState,
 				sender = sender,
+				senderId = base.senderId ?: second.senderId ?: first.senderId,
 				isEmote = isEmote,
 			)
 		}
@@ -173,6 +176,7 @@ data class ConnectorConversationMessageItem(
 				attachment = if (isDeleted) null else message.attachment,
 				receiptState = message.receiptState,
 				sender = message.sender,
+				senderId = message.senderId,
 				isEmote = !isDeleted && message.isEmote,
 				isHighlighted = !isDeleted && message.isHighlighted,
 				isNotice = !isDeleted && message.isNotice,

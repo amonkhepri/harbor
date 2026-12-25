@@ -795,6 +795,9 @@ internal class ConnectorConversationAdapter(
 					!item.isOutgoing &&
 					item.type != ConnectorMessageType.DELETED &&
 					!item.sender.isNullOrBlank()
+				val canCopySenderId = !item.isOutgoing &&
+					item.type != ConnectorMessageType.DELETED &&
+					!item.senderId.isNullOrBlank()
 				val actionCount =
 					(if (canDelete) 1 else 0) +
 						(if (canReply) 1 else 0) +
@@ -808,6 +811,7 @@ internal class ConnectorConversationAdapter(
 						(if (canCopyFileName) 1 else 0) +
 						(if (canCopyMessageLink) 1 else 0) +
 						(if (canFindFromSender) 1 else 0) +
+						(if (canCopySenderId) 1 else 0) +
 						(if (canRemoveFailed) 1 else 0)
 				when {
 					// Removal always goes through the menu so a long press alone drops nothing.
@@ -829,6 +833,7 @@ internal class ConnectorConversationAdapter(
 							canSelectText = canCopy,
 							canCopyMessageLink = canCopyMessageLink,
 							canFindFromSender = canFindFromSender,
+							canCopySenderId = canCopySenderId,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
@@ -842,6 +847,7 @@ internal class ConnectorConversationAdapter(
 					canCopyFileName -> onCopyFileNameClicked?.invoke(item)
 					canCopyMessageLink -> onCopyMessageLinkClicked?.invoke(item)
 					canFindFromSender -> onFindFromSenderClicked?.invoke(item)
+					canCopySenderId -> item.senderId?.let { copySenderId(it) }
 				}
 				actionCount > 0
 			}
@@ -1076,6 +1082,7 @@ internal class ConnectorConversationAdapter(
 			canSelectText: Boolean = false,
 			canCopyMessageLink: Boolean = false,
 			canFindFromSender: Boolean = false,
+			canCopySenderId: Boolean = false,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -1136,6 +1143,14 @@ internal class ConnectorConversationAdapter(
 					R.string.connector_conversation_find_from_sender,
 				)
 			}
+			if (canCopySenderId) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_COPY_SENDER_ID,
+					3,
+					R.string.connector_message_copy_sender_id,
+				)
+			}
 			if (canForward) {
 				popup.menu.add(
 					Menu.NONE,
@@ -1183,6 +1198,7 @@ internal class ConnectorConversationAdapter(
 					ACTION_COPY_MESSAGE_LINK -> onCopyMessageLinkClicked?.invoke(item)
 					ACTION_FORWARD -> onForwardClicked?.invoke(item)
 					ACTION_FIND_FROM_SENDER -> onFindFromSenderClicked?.invoke(item)
+					ACTION_COPY_SENDER_ID -> item.senderId?.let { copySenderId(it) }
 					ACTION_SAVE_COPY -> onSaveCopyClicked?.invoke(item)
 					ACTION_SHARE_FILE -> onShareFileClicked?.invoke(item)
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
@@ -1209,6 +1225,7 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_SELECT_TEXT = 12
 			const val ACTION_COPY_MESSAGE_LINK = 13
 			const val ACTION_FIND_FROM_SENDER = 14
+			const val ACTION_COPY_SENDER_ID = 15
 		}
 	}
 

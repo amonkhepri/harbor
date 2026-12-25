@@ -20,6 +20,8 @@ data class ConnectorMessage(
 	val isNotice: Boolean = false,
 	val replyReference: ConnectorReplyReference? = null,
 	val decryptionSessionId: String? = null,
+	/** Network account ID of an incoming message's sender; private, never log it. */
+	val senderId: String? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
