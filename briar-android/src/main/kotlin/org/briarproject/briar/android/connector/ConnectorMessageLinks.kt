@@ -66,32 +66,35 @@ internal object ConnectorMessageLinks {
 
 	// The ID must stand alone: text before it would make it part of an address, and cutting it
 	// short of an unexpected letter would name a different server.
-	private val USER_ID_IN_TEXT = Pattern.compile(
-		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])@[A-Za-z0-9._=\-/+]+:""" +
+	private val ID_IN_TEXT = Pattern.compile(
+		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])(?:@[A-Za-z0-9._=\-/+]+|""" +
+			"""#[\p{L}\p{M}\p{N}._=\-/+]+):""" +
 			"""(\[[0-9A-Fa-f:.]+]|[A-Za-z0-9.\-]*[A-Za-z0-9])(?::([0-9]{1,5}))?""" +
 			"""(?=[\p{P}<>~`|]*(?:[\s\p{Z}]|$))""",
 	)
 	private val DOTTED_NUMBER = Regex("[0-9.]+")
 
 	/**
-	 * Makes user IDs written in a Matrix message open Matrix setup with the ID typed in. Long
-	 * press is left to the row, and IDs that are part of an address stay with the address.
+	 * Makes user IDs and room aliases written in a Matrix message open Matrix setup with the ID
+	 * typed in. Long press is left to the row, and IDs that are part of an address stay with the
+	 * address.
 	 */
-	fun linkifyMatrixUserIds(textView: TextView, connectorSource: ConnectorSource) {
+	fun linkifyMatrixIds(textView: TextView, connectorSource: ConnectorSource) {
 		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
 		if (connectorSource != ConnectorSources.MATRIX) return
 		val spannable = SpannableString(textView.text)
-		val matcher = USER_ID_IN_TEXT.matcher(spannable)
+		val matcher = ID_IN_TEXT.matcher(spannable)
 		var found = false
 		while (matcher.find()) {
 			var index = matcher.start()
 			while (index > 0 && !spannable[index - 1].isWhitespace()) index--
 			if ('/' in spannable.substring(index, matcher.start())) continue
-			val userId = matcher.group()
-			if (userId.length > MAX_MATRIX_ID_LENGTH) continue
+			val id = matcher.group()
+			// The Matrix limit is in bytes, and aliases need not be ASCII.
+			if (id.toByteArray().size > MAX_MATRIX_ID_LENGTH) continue
 			if (!isValidServer(matcher.group(1)!!, matcher.group(2))) continue
 			spannable.setSpan(
-				MatrixUserIdSpan(userId),
+				MatrixIdSpan(id),
 				matcher.start(),
 				matcher.end(),
 				Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
@@ -116,10 +119,15 @@ internal object ConnectorMessageLinks {
 		return labels.all { it.isNotEmpty() && !it.startsWith('-') && !it.endsWith('-') }
 	}
 
-	private class MatrixUserIdSpan(private val userId: String) : ClickableSpan() {
+	private class MatrixIdSpan(private val id: String) : ClickableSpan() {
 		override fun onClick(widget: View) {
-			widget.context.startActivity(
-				MatrixSetupActivity.directChatIntent(widget.context, userId),
+			val context = widget.context
+			context.startActivity(
+				if (id.startsWith('@')) {
+					MatrixSetupActivity.directChatIntent(context, id)
+				} else {
+					MatrixSetupActivity.identifierIntent(context, id)
+				},
 			)
 		}
 	}

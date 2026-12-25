@@ -482,7 +482,7 @@ class ConnectorMessageLinksTest {
 		)
 		for ((message, expected) in accepted) {
 			val ids = if (BuildConfig.MATRIX_CONNECTOR_ENABLED) listOf(expected) else emptyList()
-			assertEquals(message, ids, tappedUserIds(message))
+			assertEquals(message, ids, tappedIds(message))
 		}
 	}
 
@@ -512,14 +512,50 @@ class ConnectorMessageLinksTest {
 			"@" + "a".repeat(250) + ":example.org",
 		)
 		for (message in rejected) {
-			assertEquals(message, emptyList<String>(), tappedUserIds(message))
+			assertEquals(message, emptyList<String>(), tappedIds(message))
+		}
+	}
+
+	@Test
+	fun testRoomAliasesInMatrixTextBecomeTappable() {
+		val accepted = mapOf(
+			"#room:example.org" to "#room:example.org",
+			"join #room:example.org." to "#room:example.org",
+			"(#a.b_c=d-e/f+g:sub.example.org:8448), ok?" to
+				"#a.b_c=d-e/f+g:sub.example.org:8448",
+			"#caf\u00e9:example.org!" to "#caf\u00e9:example.org",
+		)
+		for ((message, expected) in accepted) {
+			val ids = if (BuildConfig.MATRIX_CONNECTOR_ENABLED) listOf(expected) else emptyList()
+			assertEquals(message, ids, tappedIds(message))
+		}
+	}
+
+	@Test
+	fun testHashtagsAndUrlFragmentsStayPlain() {
+		val rejected = listOf(
+			"#harbor",
+			"#harbor: news",
+			"issue #12:30",
+			"C#room:example.org",
+			"##room:example.org",
+			"https://example.org/#room:example.org",
+			"https://example.org/page#room:example.org",
+			"https://example.org/?tag=(#room:example.org)",
+			"https://matrix.to/#/#room:example.org",
+			"#room:ex\u00e4mple.org",
+			"#ro\u200Bom:example.org",
+			"#" + "\u00e9".repeat(130) + ":example.org",
+		)
+		for (message in rejected) {
+			assertEquals(message, emptyList<String>(), tappedIds(message))
 		}
 	}
 
 	@Test
 	fun testTelegramTextKeepsOnlyItsWebLinks() {
-		val message = "@alice:example.org https://example.org"
-		assertEquals(emptyList<String>(), tappedUserIds(message, ConnectorSources.TELEGRAM))
+		val message = "@alice:example.org #room:example.org https://example.org"
+		assertEquals(emptyList<String>(), tappedIds(message, ConnectorSources.TELEGRAM))
 	}
 
 	@Test
@@ -536,7 +572,7 @@ class ConnectorMessageLinksTest {
 		}
 		textView.text = "@alice:example.org"
 		ConnectorMessageLinks.linkify(textView)
-		ConnectorMessageLinks.linkifyMatrixUserIds(textView, ConnectorSources.MATRIX)
+		ConnectorMessageLinks.linkifyMatrixIds(textView, ConnectorSources.MATRIX)
 		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
 		textView.measure(
 			View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
@@ -559,8 +595,8 @@ class ConnectorMessageLinksTest {
 		assertNull(shadowOf(activity).nextStartedActivity)
 	}
 
-	/** Taps every user ID span and returns the IDs Matrix setup was opened with. */
-	private fun tappedUserIds(
+	/** Taps every Matrix ID span and returns the IDs Matrix setup was opened with. */
+	private fun tappedIds(
 		message: String,
 		source: ConnectorSource = ConnectorSources.MATRIX,
 	): List<String> {
@@ -568,7 +604,7 @@ class ConnectorMessageLinksTest {
 		val textView = TextView(activity)
 		textView.text = message
 		ConnectorMessageLinks.linkify(textView)
-		ConnectorMessageLinks.linkifyMatrixUserIds(textView, source)
+		ConnectorMessageLinks.linkifyMatrixIds(textView, source)
 		val text = textView.text as? Spannable ?: return emptyList()
 		return text.getSpans(0, text.length, ClickableSpan::class.java)
 			.filter { it !is URLSpan }
@@ -576,7 +612,8 @@ class ConnectorMessageLinksTest {
 				it.onClick(textView)
 				val started = shadowOf(activity).nextStartedActivity
 				assertEquals(MatrixSetupActivity::class.java.name, started.component?.className)
-				started.getStringExtra(MatrixSetupActivity.EXTRA_DIRECT_CHAT_USER_ID)!!
+				started.getStringExtra(MatrixSetupActivity.EXTRA_DIRECT_CHAT_USER_ID)
+					?: started.getStringExtra("roomIdentifier")!!
 			}
 	}
 }

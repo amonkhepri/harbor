@@ -688,7 +688,7 @@ internal class ConnectorConversationAdapter(
 					onLinkClicked,
 					onLinkLongClicked ?: ::showLinkInspectionDialog,
 				)
-				ConnectorMessageLinks.linkifyMatrixUserIds(text, item.connectorSource)
+				ConnectorMessageLinks.linkifyMatrixIds(text, item.connectorSource)
 			} else {
 				text.movementMethod = null
 				text.isFocusable = false
