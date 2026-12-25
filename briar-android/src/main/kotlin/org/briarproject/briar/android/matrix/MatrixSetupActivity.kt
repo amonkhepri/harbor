@@ -39,6 +39,7 @@ import org.briarproject.briar.api.matrix.MatrixDeviceTrustState
 import org.briarproject.briar.api.matrix.MatrixVerificationState
 import java.net.URI
 import java.net.URISyntaxException
+import java.net.URLDecoder
 import java.util.Locale
 import java.util.concurrent.Executor
 import javax.inject.Inject
@@ -208,7 +209,8 @@ class MatrixSetupActivity : BriarActivity() {
 	private fun handleJoinRoomClick() {
 		val current = model.state.value ?: return
 		if (current.busy || current.snapshot?.let(::setupStep) != MatrixSetupStep.READY) return
-		val trimmed = roomIdentifier.text.toString().trim()
+		val entered = roomIdentifier.text.toString().trim()
+		val trimmed = matrixToIdentifier(entered) ?: entered
 		val directChat = isDirectChatUserId(trimmed)
 		if (!directChat && !isRoomJoinDestination(trimmed)) {
 			roomIdentifier.error = getString(R.string.matrix_invalid_room_identifier)
@@ -489,6 +491,29 @@ class MatrixDirectChatDialogFragment : DialogFragment() {
 private val MATRIX_ROOM_DESTINATION_REGEX = Regex("[!#][^\\s:]+:[^\\s]+")
 private val MATRIX_DIRECT_CHAT_USER_ID_REGEX = Regex("@[^\\s:]+:[^\\s]+")
 
+private val MATRIX_TO_LINK_REGEX =
+	Regex("https?://matrix\\.to/#/([^/?]+)(?:[/?].*)?", RegexOption.IGNORE_CASE)
+
+/**
+ * The room or user identifier named by a matrix.to [link], or null if it is not one. Event ids and
+ * query parameters such as via servers are dropped.
+ */
+internal fun matrixToIdentifier(link: String): String? {
+	val encoded = MATRIX_TO_LINK_REGEX.matchEntire(link)?.groupValues?.get(1) ?: return null
+	val identifier = try {
+		// URLDecoder is made for forms, where a plus means a space; in a link it is literal.
+		URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8")
+	} catch (_: IllegalArgumentException) {
+		return null
+	}
+	// Encoding must not smuggle invisible characters into the confirmation dialog.
+	return identifier.takeIf {
+		isSafeText(it) &&
+			'\uFFFD' !in it &&
+			(isRoomJoinDestination(it) || isDirectChatUserId(it))
+	}
+}
+
 internal fun isRoomJoinDestination(identifier: String): Boolean =
 	MATRIX_ROOM_DESTINATION_REGEX.matches(identifier)
 
@@ -601,18 +626,19 @@ internal fun extractHomeserverHost(homeserverUrl: String?): String? {
 	}
 	val scheme = uri.scheme?.lowercase(Locale.ROOT)
 	if (scheme != "http" && scheme != "https") return null
-	val host = uri.host?.trim()?.takeIf(::isSafeHost)?.lowercase(Locale.ROOT) ?: return null
+	val host = uri.host?.trim()?.takeIf(::isSafeText)?.lowercase(Locale.ROOT) ?: return null
 	val port = uri.port
 	if (port != -1 && port !in 1..65535) return null
 	val defaultPort = if (scheme == "https") 443 else 80
 	return if (port == -1 || port == defaultPort) host else "$host:$port"
 }
 
-private fun isSafeHost(host: String): Boolean {
-	if (host.isEmpty()) return false
+/** True if [text] is non-empty without whitespace, control or other invisible characters. */
+private fun isSafeText(text: String): Boolean {
+	if (text.isEmpty()) return false
 	var index = 0
-	while (index < host.length) {
-		val cp = host.codePointAt(index)
+	while (index < text.length) {
+		val cp = text.codePointAt(index)
 		index += Character.charCount(cp)
 		if (Character.isISOControl(cp) || Character.isWhitespace(cp)) return false
 		when (Character.getType(cp)) {
