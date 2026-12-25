@@ -741,6 +741,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var replyBar: View? = null
 	private var replyPreview: TextView? = null
 	private var replyTarget: ConnectorReplyTarget? = null
+	private var replyParentNotice: Snackbar? = null
+
+	// The reply whose parent is looked up once an older page has been shown.
+	private var pendingReplyJump: ConnectorConversationMessageItem? = null
 	private var imageSender: ConnectorImageSender? = null
 	private var fileSender: ConnectorFileSender? = null
 	private var readMarker: ConnectorReadMarker? = null
@@ -1275,6 +1279,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			olderLoading = false
 			olderReachedStart = false
 			olderRows = emptyList()
+			replyParentNotice?.dismiss()
+			pendingReplyJump = null
 			threadId = newThreadId
 			roomAlias = null
 			headerDetails = null
@@ -3313,6 +3319,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			} else if (!list.recyclerView.canScrollVertically(1)) {
 				list.scrollToPosition(rows.lastIndex)
 			}
+			pendingReplyJump?.let {
+				pendingReplyJump = null
+				jumpToReplyParent(it)
+			}
 			updateJumpToLatestVisibility()
 			list.recyclerView.post { updateJumpToLatestVisibility() }
 		}
@@ -3493,7 +3503,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	/** Find and the menu share this, so only one older page is ever in flight. */
-	private fun loadOlderPage(scrollToMatch: Boolean) {
+	private fun loadOlderPage(
+		scrollToMatch: Boolean,
+		replyToJump: ConnectorConversationMessageItem? = null,
+	) {
 		val loader = connector as? ConnectorOlderMessageLoader ?: return
 		val anchor = olderAnchor() ?: return
 		if (!canLoadOlder()) return
@@ -3518,13 +3531,16 @@ class ConnectorConversationActivity : BriarActivity() {
 							page,
 							messageState.messages.filter { it.localEchoStatus == null },
 						)
+						pendingReplyJump = replyToJump
 						submitMessageState(
 							messageState.copy(
 								messages = mergeOlderRows(page, messageState.messages),
 							),
 							scrollToMatch = scrollToMatch,
 						)
-						if (result.reachedStart) showOlderFeedback(R.string.connector_search_older_end)
+						if (result.reachedStart && replyToJump == null) {
+							showOlderFeedback(R.string.connector_search_older_end)
+						}
 					}
 					ConnectorOlderMessageReadResult.LoadFailed ->
 						showOlderFeedback(R.string.connector_search_older_failed)
@@ -3729,16 +3745,34 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun onReplyPreviewClicked(item: ConnectorConversationMessageItem) {
 		val eventId = item.replyReference?.eventId ?: return
+		// A parent that is loaded but deleted would not be helped by an older page.
+		val offerOlder = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			connector is ConnectorOlderMessageLoader &&
+			canLoadOlder() &&
+			messageState.messages.none { it.connectorMessageId == eventId }
+		jumpToReplyParent(item, offerOlder)
+	}
+
+	private fun jumpToReplyParent(
+		item: ConnectorConversationMessageItem,
+		offerOlder: Boolean = false,
+	) {
+		val eventId = item.replyReference?.eventId ?: return
 		val index = replyTargetRowIndex(adapter.currentList, item, eventId)
 		if (index >= 0) {
 			list.scrollToPosition(index)
-		} else {
-			BriarSnackbarBuilder().make(
-				list,
-				getString(R.string.connector_reply_original_unavailable),
-				Snackbar.LENGTH_LONG,
-			).show()
+			return
 		}
+		val builder = BriarSnackbarBuilder()
+		if (offerOlder) {
+			builder.setAction(R.string.connector_reply_load_earlier) {
+				if (item.connectorThreadId == threadId) {
+					loadOlderPage(scrollToMatch = false, replyToJump = item)
+				}
+			}
+		}
+		val text = getString(R.string.connector_reply_original_unavailable)
+		replyParentNotice = builder.make(list, text, Snackbar.LENGTH_LONG).also { it.show() }
 	}
 
 	private fun onReplyClicked(item: ConnectorConversationMessageItem) {
