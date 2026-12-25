@@ -1638,6 +1638,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 		menu.findItem(R.id.action_find_connector_conversation)?.isVisible =
 			shouldShowFindAction(connector?.source?.id)
+		menu.findItem(R.id.action_load_earlier_connector_conversation)?.apply {
+			isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+				connector is ConnectorOlderMessageLoader
+			isEnabled = canLoadOlder()
+		}
 		jumpToDayItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
 			messageState.messages.any { it.dateMillis > 0 }
 		jumpToUnreadItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
@@ -1702,6 +1707,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		if (itemId == R.id.action_mark_unread_connector_conversation) {
 			markUnreadAndClose()
+			return true
+		}
+		if (itemId == R.id.action_load_earlier_connector_conversation) {
+			loadEarlier()
 			return true
 		}
 		if (itemId == android.R.id.home) {
@@ -3465,18 +3474,33 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private fun olderAnchor(): ConnectorConversationMessageItem? = messageState.messages.firstOrNull {
+		it.localEchoStatus == null &&
+			it.connectorThreadId == threadId &&
+			it.connectorSource == connector?.source
+	}
+
+	private fun canLoadOlder(): Boolean = !olderLoading && !olderReachedStart && olderAnchor() != null
+
 	private fun searchOlder() {
+		if (searchState.isActive) loadOlderPage(scrollToMatch = true)
+	}
+
+	private fun loadEarlier() {
+		if (connector?.source?.id == ConnectorSources.MATRIX_ID) {
+			loadOlderPage(scrollToMatch = false)
+		}
+	}
+
+	/** Find and the menu share this, so only one older page is ever in flight. */
+	private fun loadOlderPage(scrollToMatch: Boolean) {
 		val loader = connector as? ConnectorOlderMessageLoader ?: return
-		val anchor = messageState.messages.firstOrNull {
-			it.localEchoStatus == null &&
-				it.connectorThreadId == threadId &&
-				it.connectorSource == connector?.source
-		} ?: return
-		if (olderLoading || olderReachedStart || !searchState.isActive) return
+		val anchor = olderAnchor() ?: return
+		if (!canLoadOlder()) return
 		olderLoading = true
 		val generation = ++olderGeneration
 		val room = threadId
-		updateFindUi()
+		updateOlderUi()
 		val loadOlder = Runnable {
 			val result = try {
 				loader.loadOlderMessages(room, anchor.connectorMessageId, MESSAGE_LIMIT)
@@ -3498,7 +3522,7 @@ class ConnectorConversationActivity : BriarActivity() {
 							messageState.copy(
 								messages = mergeOlderRows(page, messageState.messages),
 							),
-							scrollToMatch = true,
+							scrollToMatch = scrollToMatch,
 						)
 						if (result.reachedStart) showOlderFeedback(R.string.connector_search_older_end)
 					}
@@ -3507,7 +3531,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					ConnectorOlderMessageReadResult.SessionExpired ->
 						showOlderFeedback(R.string.connector_search_older_expired)
 				}
-				updateFindUi()
+				updateOlderUi()
 			}
 		}
 		try {
@@ -3516,8 +3540,13 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (generation != olderGeneration || isFinishing || isDestroyed) return
 			olderLoading = false
 			showOlderFeedback(R.string.connector_search_older_failed)
-			updateFindUi()
+			updateOlderUi()
 		}
+	}
+
+	private fun updateOlderUi() {
+		updateFindUi()
+		invalidateOptionsMenu()
 	}
 
 	private fun showOlderFeedback(message: Int) {
@@ -3573,14 +3602,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (findCount.text.toString() != countText) findCount.text = countText
 		if (::findOlder.isInitialized) {
 			findOlder.visibility = if (connector is ConnectorOlderMessageLoader) View.VISIBLE else View.GONE
-			findOlder.isEnabled = searchState.isActive &&
-				!olderLoading &&
-				!olderReachedStart &&
-				messageState.messages.any {
-					it.localEchoStatus == null &&
-						it.connectorThreadId == threadId &&
-						it.connectorSource == connector?.source
-				}
+			findOlder.isEnabled = searchState.isActive && canLoadOlder()
 		}
 		findPrevious.isEnabled = searchState.matchCount > 0
 		findNext.isEnabled = searchState.matchCount > 0

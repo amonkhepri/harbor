@@ -18,6 +18,11 @@
 		app:showAsAction="never" />
 
 	<item
+		android:id="@+id/action_load_earlier_connector_conversation"
+		android:title="@string/connector_conversation_load_earlier"
+		app:showAsAction="never" />
+
+	<item
 		android:id="@+id/action_mark_unread_connector_conversation"
 		android:title="@string/connector_mark_unread"
 		app:showAsAction="never" />
