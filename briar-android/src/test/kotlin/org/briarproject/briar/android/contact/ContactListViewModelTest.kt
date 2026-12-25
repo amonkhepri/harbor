@@ -37,6 +37,8 @@ import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.connector.ConnectorRoomObserver
 import org.briarproject.briar.api.connector.ConnectorRoomObserver.RoomSubscription
+import org.briarproject.briar.api.connector.ConnectorUnreadMarker
+import org.briarproject.briar.api.connector.ConnectorUnreadMarker.PreparedMarkUnread
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixAuthSession.Snapshot
 import org.junit.After
@@ -241,6 +243,116 @@ class ContactListViewModelTest {
 		assertEquals(true, vm.connectorThreadItems.value!!.isEmpty())
 		assertEquals(2, FakeMatrixSdkState.leaveCalls)
 		session.close()
+	}
+
+	@Test
+	fun `mark unread refreshes inbox ignores invalid rows and fences session change`() {
+		val fixture = MatrixInboxFixture()
+		val session = fixture.session().apply { start() }
+		fun signIn() {
+			session.submitHomeserver("matrix.invalid")
+			session.submitCredentials("fixture-user", "fixture-password")
+		}
+		signIn()
+		val connector = fixture.connector(session)
+		FakeMatrixSdkState.roomsToReturn = listOf(
+			FakeRoomSpec("!room:example", "Room", unreadMessagesCount = 0uL),
+			FakeRoomSpec("!invite:example", membership = org.matrix.rustcomponents.sdk.Membership.INVITED),
+		)
+		val io = QueuedIoExecutor()
+		val vm =
+			createViewModel(
+				connector,
+				matrixAuthSession = session,
+				ioExecutor = io,
+				androidExecutor = immediateUi(),
+			)
+		vm.loadConnectorThreads()
+		io.runNext()
+		val items = vm.connectorThreadItems.value!!
+		val joined = items.first { !it.isInvited }
+		val results = mutableListOf<Boolean>()
+		assertEquals(true, vm.canMarkUnread(joined))
+		val telegram = GenericConnectorInboxThreadItem(connectorThread())
+		for (invalid in listOf(items.first { it.isInvited }, telegram)) {
+			assertEquals(false, vm.canMarkUnread(invalid))
+			vm.markThreadUnread(invalid) { results.add(it) }
+		}
+		assertEquals(0, io.size)
+		vm.markThreadUnread(joined) { results.add(it) }
+		assertEquals(false, vm.canMarkUnread(joined))
+		vm.markThreadUnread(joined) { results.add(it) }
+		assertEquals(1, io.size)
+		io.runNext()
+		assertEquals(listOf(true), results)
+		io.runNext()
+		assertEquals(true, vm.connectorThreadItems.value!!.first { !it.isInvited }.isMarkedUnread)
+		FakeMatrixSdkState.markedUnreadRooms.clear()
+		vm.markThreadUnread(joined) { results.add(it) }
+		session.logout()
+		clearOpenedStoresGuard()
+		signIn()
+		assertEquals(true, vm.canMarkUnread(joined))
+		io.runNext()
+		assertEquals(emptyMap<String, Boolean>(), FakeMatrixSdkState.markedUnreadRooms)
+		assertEquals(listOf(true), results)
+		session.close()
+	}
+
+	@Test
+	fun `mark unread handles failure executor rejection and stale completion then retries`() {
+		var rejecting = true
+		var outcome: () -> Boolean = { true }
+		var current = true
+		val io = QueuedIoExecutor()
+		val ui = QueuedIoExecutor()
+		val exec = Executor {
+			if (rejecting) throw java.util.concurrent.RejectedExecutionException() else io.execute(it)
+		}
+		val room = connectorThread(ConnectorSources.MATRIX, "!room:example")
+		val c = mock(
+			ReadOnlyConnector::class.java,
+			withSettings().extraInterfaces(ConnectorUnreadMarker::class.java),
+		)
+		`when`(c.source).thenReturn(ConnectorSources.MATRIX)
+		`when`(c.isEnabled()).thenReturn(true)
+		`when`(c.isAuthorized()).thenReturn(true)
+		`when`(c.getRecentThreads(20)).thenReturn(listOf(room))
+		`when`((c as ConnectorUnreadMarker).prepareMarkUnread("!room:example")).thenReturn(
+			object : PreparedMarkUnread {
+				override fun isCurrent() = current
+				override fun markUnread() = outcome()
+			},
+		)
+		val vm = createViewModel(c, ioExecutor = exec, androidExecutor = AndroidExecutorTestImpl(ui))
+		val item = GenericConnectorInboxThreadItem(room)
+		val results = mutableListOf<Boolean>()
+		vm.markThreadUnread(item) { results.add(it) }
+		assertEquals(listOf(false), results)
+		rejecting = false
+		for (fail in listOf<() -> Boolean>({ false }, { error("boom") })) {
+			outcome = fail
+			vm.markThreadUnread(item) { results.add(it) }
+			io.runNext()
+			ui.runNext()
+		}
+		assertEquals(listOf(false, false, false), results)
+		outcome = { true }
+		vm.markThreadUnread(item) { results.add(it) }
+		io.runNext()
+		current = false
+		ui.runNext()
+		assertEquals(listOf(false, false, false), results)
+		current = true
+		vm.markThreadUnread(item) { results.add(it) }
+		io.runNext()
+		vm.loadConnectorThreads()
+		ui.runNext()
+		assertEquals(listOf(false, false, false, true), results)
+		io.runNext()
+		ui.runNext()
+		io.runNext()
+		verify(c, times(2)).getRecentThreads(20)
 	}
 
 	@Test

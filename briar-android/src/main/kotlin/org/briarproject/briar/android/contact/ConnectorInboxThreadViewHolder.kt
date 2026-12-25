@@ -53,6 +53,13 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 	fun bind(
 		item: ConnectorInboxThreadItem,
 		listener: OnContactClickListener<ConnectorInboxThreadItem>,
+	) = bind(item, listener, null) { false }
+
+	fun bind(
+		item: ConnectorInboxThreadItem,
+		listener: OnContactClickListener<ConnectorInboxThreadItem>,
+		onMarkUnread: ((ConnectorInboxThreadItem) -> Unit)?,
+		canMarkUnread: (ConnectorInboxThreadItem) -> Boolean = { onMarkUnread != null },
 	) {
 		title.text = titleText(title.resources, item)
 		date.visibility = dateVisibility(item)
@@ -158,10 +165,14 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			else -> preview.resources.getString(R.string.connector_thread_preview_empty)
 		}
 		itemView.setOnClickListener { view -> listener.onItemClick(view, item) }
-		bindCopyRoomId(item)
+		bindRowMenu(item, onMarkUnread, canMarkUnread)
 	}
 
-	private fun bindCopyRoomId(item: ConnectorInboxThreadItem) {
+	private fun bindRowMenu(
+		item: ConnectorInboxThreadItem,
+		onMarkUnread: ((ConnectorInboxThreadItem) -> Unit)?,
+		canMarkUnread: (ConnectorInboxThreadItem) -> Boolean,
+	) {
 		val roomId = item.connectorThreadId.takeIf {
 			!item.isInvited && item.connectorSource.id == ConnectorSources.MATRIX_ID
 		}
@@ -173,17 +184,30 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			itemView.isLongClickable = false
 		} else {
 			itemView.setOnLongClickListener {
-				showCopyMenu(roomId)
+				showRowMenu(item, onMarkUnread, canMarkUnread)
 				true
 			}
 		}
 	}
 
-	private fun showCopyMenu(roomId: String) {
+	private fun showRowMenu(
+		item: ConnectorInboxThreadItem,
+		onMarkUnread: ((ConnectorInboxThreadItem) -> Unit)?,
+		canMarkUnread: (ConnectorInboxThreadItem) -> Boolean,
+	) {
+		val roomId = item.connectorThreadId
 		val popup = PopupMenu(itemView.context, itemView)
-		popup.menu.add(R.string.matrix_inbox_copy_room_id).setOnMenuItemClickListener {
+		val copyId = R.string.matrix_inbox_copy_room_id
+		popup.menu.add(0, copyId, 0, copyId).setOnMenuItemClickListener {
 			copyRoomId(roomId)
 			true
+		}
+		if (onMarkUnread != null && canMarkUnread(item)) {
+			val markId = R.string.matrix_inbox_mark_unread
+			popup.menu.add(0, markId, 0, markId).setOnMenuItemClickListener {
+				onMarkUnread(item)
+				true
+			}
 		}
 		copyMenu = popup
 		copyMenuRoomId = roomId

@@ -7,4 +7,8 @@ interface OnInboxThreadClickListener {
 	fun onBriarItemClick(view: View, item: ContactListItem)
 
 	fun onConnectorItemClick(view: View, item: ConnectorInboxThreadItem)
+
+	fun canMarkConnectorThreadUnread(item: ConnectorInboxThreadItem): Boolean = false
+
+	fun onMarkConnectorThreadUnread(item: ConnectorInboxThreadItem) = Unit
 }

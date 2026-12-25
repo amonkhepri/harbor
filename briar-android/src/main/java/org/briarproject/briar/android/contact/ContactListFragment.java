@@ -211,6 +211,22 @@ public class ContactListFragment extends BaseFragment
 		}
 	}
 
+	@Override
+	public boolean canMarkConnectorThreadUnread(ConnectorInboxThreadItem item) {
+		return viewModel != null && viewModel.canMarkUnread(item);
+	}
+
+	@Override
+	public void onMarkConnectorThreadUnread(ConnectorInboxThreadItem item) {
+		if (viewModel == null) return;
+		viewModel.markThreadUnread(item, success -> {
+			if (!success && isAdded() && getView() != null) {
+				Snackbar.make(getView(), R.string.connector_mark_unread_failed,
+						Snackbar.LENGTH_LONG).show();
+			}
+		});
+	}
+
 	@Nullable
 	static Intent createConnectorConversationIntent(Context context,
 			ConnectorInboxThreadItem item) {

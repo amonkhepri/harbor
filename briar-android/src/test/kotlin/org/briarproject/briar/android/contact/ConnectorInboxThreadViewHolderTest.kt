@@ -395,6 +395,29 @@ class ConnectorInboxThreadViewHolderTest {
 		val second = holder.copyMenu!!.menu
 		second.performIdentifierAction(second.getItem(0).itemId, 0)
 		assertEquals("!second:example.org", clip())
+
+		val marked = mutableListOf<String>()
+		var allowed = true
+		fun bindMark(item: ConnectorInboxThreadItem) =
+			holder.bind(item, { _, _ -> clicks++ }, { marked.add(it.connectorThreadId) }) { allowed }
+		bindMark(room)
+		assertTrue(view.performLongClick())
+		val unreadMenu = holder.copyMenu!!.menu
+		assertEquals("Copy room ID", unreadMenu.getItem(0).title.toString())
+		assertEquals("Mark unread", unreadMenu.getItem(1).title.toString())
+		assertTrue(unreadMenu.performIdentifierAction(unreadMenu.getItem(1).itemId, 0))
+		assertEquals(listOf("!first:example.org"), marked)
+		assertEquals(1, clicks)
+		allowed = false
+		assertTrue(view.performLongClick())
+		assertEquals(1, holder.copyMenu!!.menu.size())
+		allowed = true
+		for (other in others) {
+			bindMark(room)
+			bindMark(other)
+			assertFalse(view.isLongClickable)
+			assertFalse(view.performLongClick())
+		}
 	}
 
 	@After

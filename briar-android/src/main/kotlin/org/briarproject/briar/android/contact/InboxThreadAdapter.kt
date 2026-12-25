@@ -89,6 +89,8 @@ class InboxThreadAdapter(private val listener: OnInboxThreadClickListener) :
 			(holder as ConnectorInboxThreadViewHolder).bind(
 				connectorItem,
 				connectorClickListener,
+				listener::onMarkConnectorThreadUnread,
+				listener::canMarkConnectorThreadUnread,
 			)
 		}
 	}

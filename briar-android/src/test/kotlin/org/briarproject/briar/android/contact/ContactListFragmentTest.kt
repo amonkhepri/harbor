@@ -482,4 +482,34 @@ class ContactListFragmentTest {
 			ContactListFragment.effectiveFilter(true, InboxSourceFilter.All),
 		)
 	}
+
+	@Test
+	fun testMarkUnreadFailureShowsSnackbarAndSuccessDoesNot() {
+		val controller = Robolectric.buildActivity(TestActivity::class.java)
+		val host = controller.get().apply { setTheme(R.style.BriarTheme) }
+		controller.setup()
+		val fragment = TestContactListFragment()
+		host.supportFragmentManager.beginTransaction()
+			.add(android.R.id.content, fragment, "tag").commitNow()
+		val vm = mock(ContactListViewModel::class.java)
+		ContactListFragment::class.java.getDeclaredField("viewModel")
+			.apply { isAccessible = true }.set(fragment, vm)
+		val item = FakeConnectorInboxThreadItem(ConnectorSources.MATRIX, "!room:example.org")
+		org.mockito.Mockito.`when`(vm.canMarkUnread(item)).thenReturn(true, false)
+		assertEquals(true, fragment.canMarkConnectorThreadUnread(item))
+		assertEquals(false, fragment.canMarkConnectorThreadUnread(item))
+		for (success in listOf(true, false)) {
+			fragment.onMarkConnectorThreadUnread(item)
+			val call = org.mockito.Mockito.mockingDetails(vm).invocations
+				.last { it.method.name == "markThreadUnread" }
+			@Suppress("UNCHECKED_CAST")
+			(call.arguments[1] as androidx.core.util.Consumer<Boolean>).accept(success)
+			org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+			val textView = host.findViewById<android.widget.TextView>(
+				com.google.android.material.R.id.snackbar_text,
+			)
+			val expected = if (success) null else host.getString(R.string.connector_mark_unread_failed)
+			assertEquals(expected, textView?.text?.toString())
+		}
+	}
 }

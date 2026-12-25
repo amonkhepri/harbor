@@ -23,6 +23,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
+import org.briarproject.briar.api.connector.ConnectorUnreadMarker
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.conversation.ConversationManager
@@ -107,6 +108,7 @@ internal class ContactListViewModel @Inject constructor(
 	override fun onCleared() {
 		super.onCleared()
 		bumpLoadGeneration(clearMatrixFence = true)
+		pendingMarkUnread.clear()
 		roomObservers.close()
 		matrixNotifications.close()
 	}
@@ -119,6 +121,61 @@ internal class ContactListViewModel @Inject constructor(
 	}
 
 	private var acceptingInvitation = false
+	private val pendingMarkUnread = HashMap<String, () -> Boolean>()
+
+	private fun isMatrixActive(c: ReadOnlyConnector): Boolean =
+		!roomObservers.isClosed && c.isEnabled() && !c.isSessionExpired() && c.isAuthorized()
+
+	private fun matrixUnreadMarker(): ReadOnlyConnector? = connectorRegistry.connectors.firstOrNull {
+		it.source == ConnectorSources.MATRIX && it is ConnectorUnreadMarker && isMatrixActive(it)
+	}
+
+	private fun isMarkUnreadEligible(item: ConnectorInboxThreadItem): Boolean = !item.isInvited &&
+		item.connectorSource == ConnectorSources.MATRIX &&
+		item.connectorThreadId.isNotBlank() &&
+		pendingMarkUnread[item.connectorThreadId]?.invoke() != true
+
+	fun canMarkUnread(item: ConnectorInboxThreadItem): Boolean =
+		isMarkUnreadEligible(item) && matrixUnreadMarker() != null
+
+	fun markThreadUnread(
+		item: ConnectorInboxThreadItem,
+		onComplete: androidx.core.util.Consumer<Boolean>,
+	) {
+		if (roomObservers.isClosed || !isMarkUnreadEligible(item)) return
+		val roomId = item.connectorThreadId
+		val connector = matrixUnreadMarker() ?: return onComplete.accept(false)
+		val fence = sessionFence(ConnectorSources.MATRIX)
+		val prepared = try {
+			(connector as ConnectorUnreadMarker).prepareMarkUnread(roomId)
+		} catch (_: RuntimeException) {
+			null
+		} ?: return onComplete.accept(false)
+		val isCurrent = {
+			isMatrixActive(connector) &&
+				prepared.isCurrent() &&
+				sessionFence(ConnectorSources.MATRIX) === fence
+		}
+		pendingMarkUnread[roomId] = isCurrent
+		try {
+			ioExecutor.execute {
+				val success = try {
+					isCurrent() && prepared.markUnread() && isCurrent()
+				} catch (_: RuntimeException) {
+					false
+				}
+				androidExecutor.runOnUiThread {
+					if (pendingMarkUnread[roomId] === isCurrent) pendingMarkUnread.remove(roomId)
+					if (!isCurrent()) return@runOnUiThread
+					if (success) refreshAfterRemoteActivity()
+					onComplete.accept(success)
+				}
+			}
+		} catch (_: RuntimeException) {
+			if (pendingMarkUnread[roomId] === isCurrent) pendingMarkUnread.remove(roomId)
+			if (isCurrent()) onComplete.accept(false)
+		}
+	}
 
 	private class MatrixPreparedAccept(
 		val roomId: String,
