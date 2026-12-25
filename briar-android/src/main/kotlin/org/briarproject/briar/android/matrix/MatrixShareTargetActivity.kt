@@ -768,7 +768,9 @@ class MatrixShareTargetActivity : BriarActivity() {
 		private const val EDITOR_MAX_LINES = 6
 		internal const val MAX_TITLE_LENGTH = 300
 		private val SINGLE_LINK = Regex("https?://[^\\s/?#]\\S*", RegexOption.IGNORE_CASE)
-		private val LINE_BREAK = Regex("\\R")
+
+		// Not a regex \R: Android 5 cannot compile it.
+		private const val LINE_BREAKS = "\n\u000B\u000C\r\u0085\u2028\u2029"
 		internal const val PREVIEW_MAX_DIMENSION = 480
 		private const val PREVIEW_MAX_HEIGHT_DP = 200
 		private val SERVER_NAME_PATTERN =
@@ -856,7 +858,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 				?: return null
 			val usable = title.length <= MAX_TITLE_LENGTH &&
 				!isBlankOrInvisible(title) &&
-				!LINE_BREAK.containsMatchIn(title)
+				title.none { it in LINE_BREAKS }
 			// A subject that is or quotes the link would only repeat it.
 			val repeats = title.equals(link, ignoreCase = true) || title.contains(link)
 			return title.takeIf { usable && !repeats }

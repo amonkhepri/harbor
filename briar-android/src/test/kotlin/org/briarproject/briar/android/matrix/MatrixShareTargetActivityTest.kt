@@ -654,9 +654,7 @@ class MatrixShareTargetActivityTest {
 			link.uppercase(),
 			"Page $link",
 			longest + "a",
-			"Two\nlines",
-			"Two\u2028lines",
-		)
+		) + "\n\u000B\u000C\r\u0085\u2028\u2029".map { "Two${it}lines" }
 		ignored.forEach { assertEquals(link, shared(it)) }
 		listOf("plain words", "See $link", "$link $link", "$link\n$link", "https://").forEach {
 			assertEquals(it, shared("Synthetic page", it))
