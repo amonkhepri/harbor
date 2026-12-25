@@ -4281,7 +4281,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		openForwardPicker(item, "")
 
 	private fun openForwardPicker(item: ConnectorConversationMessageItem, query: String) {
-		if (item.type != ConnectorMessageType.TEXT) return
+		if (item.type != ConnectorMessageType.TEXT && !canForwardAttachment(item)) return
 		val activeConnector = connector ?: return
 		if (activeConnector.source.id != ConnectorSources.MATRIX_ID) return
 		val sender = textSender ?: return
@@ -4385,10 +4385,18 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeForwardDialog = ConnectorForwardTargetPicker.showConfirmDialog(
 			this,
 			target,
-			messageText = item.text,
+			messageText = if (item.type == ConnectorMessageType.TEXT) {
+				item.text
+			} else {
+				forwardedFileName(item)
+			},
 			onConfirm = {
 				val targetName = ConnectorForwardTargetPicker.displayName(target)
-				sendForwardedMessage(item.text, sender, target.threadId, targetName)
+				if (item.type == ConnectorMessageType.TEXT) {
+					sendForwardedMessage(item.text, sender, target.threadId, targetName)
+				} else {
+					sendForwardedAttachment(item, target.threadId, targetName)
+				}
 			},
 			onBack = onBack,
 		)
@@ -4399,7 +4407,57 @@ class ConnectorConversationActivity : BriarActivity() {
 		sender: ConnectorTextSender,
 		targetThreadId: String,
 		targetName: String = targetThreadId,
+	) = runForward(targetName) {
+		if (sender.sendText(targetThreadId, text)) {
+			null
+		} else {
+			R.string.connector_conversation_send_failed
+		}
+	}
+
+	private fun forwardedMimeType(item: ConnectorConversationMessageItem): String =
+		ConnectorCachedFileCopy.mimeType(
+			item.attachment?.mimeType,
+			item.attachment?.fileName ?: item.downloadedFile?.name,
+		)
+
+	private fun forwardedFileName(item: ConnectorConversationMessageItem): String =
+		ConnectorCachedFileCopy.suggestedName(item.attachment?.fileName, forwardedMimeType(item))
+
+	/** Sends the cached bytes; the media is never re-downloaded or referenced on the server. */
+	private fun sendForwardedAttachment(
+		item: ConnectorConversationMessageItem,
+		targetThreadId: String,
+		targetName: String,
 	) {
+		val file = item.downloadedFile ?: return
+		val mime = forwardedMimeType(item)
+		val name = forwardedFileName(item)
+		val images = imageSender.takeIf {
+			item.type == ConnectorMessageType.PHOTO && mime.startsWith("image/")
+		}
+		// Captured before any IO so that a retry cannot move to a later session.
+		val prepared = if (images == null) fileSender?.prepareFileSend(targetThreadId) else null
+		runForward(targetName) {
+			when {
+				!file.isFile -> R.string.connector_forward_file_missing
+				file.length() > ConnectorFileSender.MAX_FILE_BYTES ->
+					R.string.connector_forward_file_too_large
+				else -> {
+					val bytes = file.readBytes()
+					val sent = bytes.isNotEmpty() &&
+						(
+							images?.sendImage(targetThreadId, bytes, name, mime)
+								?: prepared?.send(bytes, name, mime)
+							) == true
+					if (sent) null else R.string.connector_conversation_send_failed
+				}
+			}
+		}
+	}
+
+	/** [attempt] runs on the IO executor and returns null on success or the failure message. */
+	private fun runForward(targetName: String, attempt: () -> Int?) {
 		val sourceRoomId = threadId
 		fun isStale() = isFinishing || isDestroyed || threadId != sourceRoomId
 
@@ -4409,37 +4467,40 @@ class ConnectorConversationActivity : BriarActivity() {
 			BriarSnackbarBuilder().make(list, message, Snackbar.LENGTH_LONG).show()
 		}
 
-		fun showFailure() {
+		fun showFailure(message: Int) {
 			if (isFinishing || isDestroyed || !::list.isInitialized) return
 			val builder = BriarSnackbarBuilder()
-			if (!isStale()) {
+			// A missing or oversized cached file fails the same way again, so offers no retry.
+			if (!isStale() && message == R.string.connector_conversation_send_failed) {
 				var retried = false
 				builder.setAction(R.string.connector_conversation_retry_refresh) {
 					if (!retried && !isStale()) {
 						retried = true
-						sendForwardedMessage(text, sender, targetThreadId, targetName)
+						runForward(targetName, attempt)
 					}
 				}
 			}
 			forwardFailedSnackbar = builder.make(
 				list,
-				R.string.connector_conversation_send_failed,
+				message,
 				Snackbar.LENGTH_LONG,
 			).apply { show() }
 		}
 
 		val send = Runnable {
-			val sent = try {
-				sender.sendText(targetThreadId, text)
+			val failure = try {
+				attempt()
+			} catch (e: IOException) {
+				R.string.connector_forward_file_missing
 			} catch (e: RuntimeException) {
-				false
+				R.string.connector_conversation_send_failed
 			}
-			runOnUiThread { if (sent) showSuccess() else showFailure() }
+			runOnUiThread { if (failure == null) showSuccess() else showFailure(failure) }
 		}
 		try {
 			ioExecutor.execute(send)
 		} catch (_: RuntimeException) {
-			showFailure()
+			showFailure(R.string.connector_conversation_send_failed)
 		}
 	}
 

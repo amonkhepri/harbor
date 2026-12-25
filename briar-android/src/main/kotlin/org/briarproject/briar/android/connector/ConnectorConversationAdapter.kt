@@ -47,6 +47,13 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+/** A loaded file or photo whose cached download can be sent on. */
+internal fun canForwardAttachment(item: ConnectorConversationMessageItem): Boolean =
+	(item.type == ConnectorMessageType.FILE || item.type == ConnectorMessageType.PHOTO) &&
+		item.localEchoStatus == null &&
+		item.downloadState == ConnectorDownloadState.DOWNLOADED &&
+		item.downloadedFile != null
+
 internal class ConnectorConversationAdapter(
 	private val onDeleteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
 	private val onRetrySendClicked: ((ConnectorConversationMessageItem) -> Unit)? = null,
@@ -760,7 +767,8 @@ internal class ConnectorConversationAdapter(
 				val canReact = onReactClicked != null && acceptsReactions(item)
 				val canCopy = onCopyClicked != null && item.type == ConnectorMessageType.TEXT
 				val canCopyQuote = onCopyQuoteClicked != null && canCopyAsQuote(item)
-				val canForward = onForwardClicked != null && item.type == ConnectorMessageType.TEXT
+				val canForward = onForwardClicked != null &&
+					(item.type == ConnectorMessageType.TEXT || canForwardAttachment(item))
 				val canShare = onShareTextClicked != null && canShareText(item)
 				val canSaveCopy = onSaveCopyClicked != null &&
 					(item.type == ConnectorMessageType.FILE || item.type == ConnectorMessageType.PHOTO) &&

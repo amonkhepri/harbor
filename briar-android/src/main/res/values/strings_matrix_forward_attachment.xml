@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_forward_file_missing">The downloaded file is no longer available. Download it again to forward it.</string>
+	<string name="connector_forward_file_too_large">This file is too large to forward.</string>
+</resources>
