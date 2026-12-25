@@ -22,12 +22,13 @@ import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito.mockingDetails
+import org.mockito.Mockito.spy
 import org.robolectric.Robolectric.buildActivity
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
-import java.util.ArrayDeque
 import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
@@ -86,8 +87,7 @@ class ConnectorReplyJumpTest {
 		activity.setTheme(R.style.BriarTheme)
 		val list = BriarRecyclerView(activity)
 		FrameLayout(activity).apply { id = android.R.id.content }.addView(list)
-		val manager = LinearLayoutManager(activity)
-		list.setLayoutManager(manager)
+		val manager = spy(LinearLayoutManager(activity)).also(list::setLayoutManager)
 		list.setAdapter(field("adapter").get(activity) as ConnectorConversationAdapter)
 		mapOf(
 			"list" to list, "layoutManager" to manager, "composeBar" to list,
@@ -119,12 +119,12 @@ class ConnectorReplyJumpTest {
 
 	private fun finishPage(activity: ConnectorConversationActivity) {
 		work.removeFirst().run()
-		ShadowLooper.idleMainLooper()
 		for (attempt in 1..200) {
 			if (field("pendingReplyJump").get(activity) == null) break
 			Thread.sleep(10)
 			ShadowLooper.idleMainLooper()
 		}
+		assertEquals(null, field("pendingReplyJump").get(activity))
 	}
 
 	private fun older(id: String, type: ConnectorMessageType = ConnectorMessageType.TEXT) =
@@ -141,9 +141,7 @@ class ConnectorReplyJumpTest {
 		page = older("target")
 		tapPreview(activity)
 		assertEquals(true, offersLoad(activity))
-		val load = action(activity)
-		load.performClick()
-		load.performClick()
+		action(activity).apply { performClick() }.performClick()
 		tapPreview(activity)
 		assertEquals(false, offersLoad(activity))
 		val before = field("replyParentNotice").get(activity)
@@ -151,6 +149,12 @@ class ConnectorReplyJumpTest {
 		finishPage(activity)
 		assertEquals(2, calls)
 		assertEquals(before, field("replyParentNotice").get(activity))
+		val rows = (field("adapter").get(activity) as ConnectorConversationAdapter).currentList
+		val parent = replyTargetRowIndex(rows, child, "target")
+		assertEquals(true, parent in 0 until rows.lastIndex)
+		val scrolls = mockingDetails(field("layoutManager").get(activity)).invocations
+			.filter { it.method.name == "scrollToPosition" }
+		assertEquals(parent, scrolls.last().arguments[0])
 	}
 
 	@Test fun stillMissingOrDeletedParentRepeatsNoticeWithoutAnotherAction() {
@@ -165,12 +169,9 @@ class ConnectorReplyJumpTest {
 			assertEquals(false, offersLoad(activity))
 		}
 		assertEquals(2, calls)
-		// A parent that is already loaded as deleted is not worth another page.
 		val activity = activity()
-		val deleted = ConnectorConversationMessageListState(
-			listOf(target.copy(type = ConnectorMessageType.DELETED), child),
-		)
-		field("messageState").set(activity, deleted)
+		val deleted = listOf(target.copy(type = ConnectorMessageType.DELETED), child)
+		field("messageState").set(activity, ConnectorConversationMessageListState(deleted))
 		tapPreview(activity)
 		assertEquals(false, offersLoad(activity))
 	}
@@ -185,7 +186,6 @@ class ConnectorReplyJumpTest {
 		page = older("target")
 		tapPreview(activity)
 		action(activity).performClick()
-		// onNewIntent() advances the generation in the same way.
 		field("olderGeneration").set(activity, 100)
 		finishPage(activity)
 		val state = field("messageState").get(activity) as ConnectorConversationMessageListState
