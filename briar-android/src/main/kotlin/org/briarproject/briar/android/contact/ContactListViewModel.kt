@@ -23,7 +23,6 @@ import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
-import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.conversation.ConversationManager
@@ -267,7 +266,7 @@ internal class ContactListViewModel @Inject constructor(
 			ioExecutor.execute {
 				val items = ArrayList<ConnectorInboxThreadItem>()
 				val states = LinkedHashMap<ConnectorSource, ConnectorInboxAvailabilityState>()
-				var matrixLoad: Triple<ReadOnlyConnector, Any?, List<ConnectorThread>>? = null
+				var matrixLoad: Pair<ReadOnlyConnector, Any?>? = null
 				connectors.forEach { connector ->
 					try {
 						if (connector.source == ConnectorSources.MATRIX) matrixAuthSession.start()
@@ -302,8 +301,18 @@ internal class ContactListViewModel @Inject constructor(
 							GenericConnectorInboxThreadItem(t, if (t.isInvited) null else prevMuted[t.threadId])
 						}
 						roomObservers.update(connector, fence, threads)
+						try {
+							matrixNotifications.update(connector, fence, threads) {
+								generation == loadGeneration &&
+									!roomObservers.isClosed &&
+									connector.isAuthorized() &&
+									sessionFence(connector.source) === fence
+							}
+						} catch (e: RuntimeException) {
+							// Notification failure must not discard the loaded inbox.
+						}
 						if (connector.source == ConnectorSources.MATRIX) {
-							matrixLoad = Triple(connector, fence, threads)
+							matrixLoad = connector to fence
 						}
 					} catch (e: RuntimeException) {
 						states[connector.source] = LOAD_FAILED
@@ -323,16 +332,9 @@ internal class ContactListViewModel @Inject constructor(
 				if (!published) return@execute
 				// Queued after the posted values, so the LOADING guard is already cleared.
 				androidExecutor.runOnUiThread(Runnable(::runPendingRemoteRefresh))
-				matrixLoad?.let { (connector, fence, threads) ->
+				matrixLoad?.let { (connector, fence) ->
 					(connector as? ConnectorRoomNotifications)?.let {
 						loadMatrixMutedStates(generation, items, connector, fence, it)
-					}
-					try {
-						matrixNotifications.update(connector, fence, threads) {
-							connector.isAuthorized() && sessionFence(connector.source) === fence
-						}
-					} catch (e: RuntimeException) {
-						// Notification failure must not discard the loaded inbox.
 					}
 				}
 			}

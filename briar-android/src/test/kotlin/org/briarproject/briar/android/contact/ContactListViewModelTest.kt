@@ -14,6 +14,7 @@ import org.briarproject.briar.android.viewmodel.LiveDataTestUtil.getOrAwaitValue
 import org.briarproject.briar.api.android.AndroidNotificationManager
 import org.briarproject.briar.api.conversation.ConversationManager
 import org.briarproject.briar.api.connector.ConnectorRegistry
+import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
@@ -54,12 +55,16 @@ import org.mockito.Mockito.withSettings
 import org.junit.rules.TemporaryFolder
 import org.matrix.rustcomponents.sdk.FakeMatrixSdkState
 import org.matrix.rustcomponents.sdk.FakeRoomSpec
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -993,6 +998,76 @@ class ContactListViewModelTest {
 			executor.shutdown()
 			assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS))
 			assertEquals(emptyList<ConnectorInboxThreadItem>(), vm.connectorThreadItems.value)
+		} finally {
+			executor.shutdownNow()
+		}
+	}
+
+	@Test
+	fun `notification reconciliation finishes before slow mute reads and ignores superseded loads`() {
+		val executor = Executors.newCachedThreadPool()
+		try {
+			val slowRoom = connectorThread(ConnectorSources.MATRIX, "!slow:example").copy(unreadCount = 0)
+			val invite = connectorThread(ConnectorSources.MATRIX, "!invite:example").copy(isInvited = true)
+			val threads = AtomicReference(listOf(slowRoom))
+			val messageReads = AtomicInteger(0)
+			val blockRead = AtomicBoolean(false)
+			val started = CountDownLatch(1)
+			val release = CountDownLatch(1)
+			val matrix = notificationsConnector(threads.get()) {
+				preparedMuted {
+					if (blockRead.compareAndSet(true, false)) {
+						started.countDown()
+						assertTrue(release.await(5, TimeUnit.SECONDS))
+						true
+					} else {
+						false
+					}
+				}
+			}
+			`when`(matrix.getRecentThreads(20)).thenAnswer { threads.get() }
+			`when`(matrix.getRecentMessageReadResult("!slow:example", 50)).thenAnswer {
+				messageReads.incrementAndGet()
+				ConnectorMessageReadResult.Success(emptyList())
+			}
+			val uiTasks = CopyOnWriteArrayList<Runnable>()
+			val vm = createViewModel(
+				matrix,
+				matrixAuthSession = readyMatrixSession(),
+				ioExecutor = executor,
+				androidExecutor = AndroidExecutorTestImpl { uiTasks.add(it) },
+			)
+			val seedDone = CountDownLatch(1)
+			val newerPublished = CountDownLatch(1)
+			vm.connectorThreadItems.observeForever { items ->
+				if (items.singleOrNull()?.isMuted == false) seedDone.countDown()
+				if (items.firstOrNull()?.unreadCount == 1) newerPublished.countDown()
+			}
+
+			vm.loadConnectorThreads()
+			assertTrue(seedDone.await(5, TimeUnit.SECONDS))
+			uiTasks.clear()
+			messageReads.set(0)
+
+			threads.set(listOf(slowRoom, invite))
+			blockRead.set(true)
+			vm.loadConnectorThreads()
+			assertTrue(started.await(5, TimeUnit.SECONDS))
+			assertEquals(NONE, vm.connectorAvailabilityStates.value?.get(ConnectorSources.MATRIX))
+			assertEquals(1, messageReads.get())
+			assertEquals(2, uiTasks.size)
+
+			threads.set(listOf(slowRoom.copy(unreadCount = 1), invite))
+			vm.loadConnectorThreads()
+			assertTrue(newerPublished.await(5, TimeUnit.SECONDS))
+			assertEquals(2, messageReads.get())
+
+			release.countDown()
+			executor.shutdown()
+			assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS))
+			assertEquals(2, messageReads.get())
+			assertEquals(1, vm.connectorThreadItems.value?.first()?.unreadCount)
+			assertEquals(false, vm.connectorThreadItems.value?.first()?.isMuted)
 		} finally {
 			executor.shutdownNow()
 		}
