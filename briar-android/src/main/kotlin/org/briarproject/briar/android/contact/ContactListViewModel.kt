@@ -90,7 +90,7 @@ internal class ContactListViewModel @Inject constructor(
 	val sourceFilter: LiveData<InboxSourceFilter> = _sourceFilter
 	val connectorMuteFeedback: LiveEvent<Int> = _connectorMuteFeedback
 
-	private val matrixNotifications = MatrixActiveNotifications(application) {
+	private val matrixNotifications = MatrixActiveNotifications(application, ioExecutor) {
 		androidExecutor.runOnUiThread(Runnable(it))
 	}
 

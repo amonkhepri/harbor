@@ -49,7 +49,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [28], application = Application::class)
 class MatrixActiveNotificationsTest {
 	@Test fun nonMatrixRefreshDoesNotCheckSession() {
-		val notifier = MatrixActiveNotifications(RuntimeEnvironment.getApplication()) { it() }
+		val notifier =
+			MatrixActiveNotifications(RuntimeEnvironment.getApplication(), ImmediateExecutor()) { it() }
 		val connector = Mockito.mock(ReadOnlyConnector::class.java)
 		Mockito.`when`(connector.source).thenReturn(ConnectorSources.TELEGRAM)
 		try {
@@ -124,7 +125,7 @@ class MatrixActiveNotificationsTest {
 				NotificationManager.IMPORTANCE_DEFAULT,
 			),
 		)
-		val notifier = MatrixActiveNotifications(app) { it() }
+		val notifier = MatrixActiveNotifications(app, ImmediateExecutor()) { it() }
 		val activity = Robolectric.buildActivity(Activity::class.java)
 			.setup().get()
 		notifier.onActivityResumed(activity)
@@ -203,7 +204,7 @@ class MatrixActiveNotificationsTest {
 		manager.createNotificationChannel(
 			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
 		)
-		val notifier = MatrixActiveNotifications(app) { it() }
+		val notifier = MatrixActiveNotifications(app, ImmediateExecutor()) { it() }
 		notifier.onActivityResumed(Robolectric.buildActivity(Activity::class.java).setup().get())
 		val connector = Mockito.mock(
 			ReadOnlyConnector::class.java,
@@ -279,7 +280,7 @@ class MatrixActiveNotificationsTest {
 			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
 		)
 		var scheduled = 0
-		val notifier = MatrixActiveNotifications(app) {
+		val notifier = MatrixActiveNotifications(app, ImmediateExecutor()) {
 			scheduled++
 			it()
 		}
@@ -380,7 +381,7 @@ class MatrixActiveNotificationsTest {
 		MatrixPostedNotifications.post(app, "room", alert)
 		// A room this process never alerted for is left alone.
 		manager.notify("matrix:silent", 0, alert)
-		val notifier = MatrixActiveNotifications(app) { it() }
+		val notifier = MatrixActiveNotifications(app, ImmediateExecutor()) { it() }
 		val connector = Mockito.mock(ReadOnlyConnector::class.java)
 		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
 		val read = Success(listOf(message("seen")))
@@ -463,7 +464,7 @@ class MatrixActiveNotificationsTest {
 		manager.createNotificationChannel(
 			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
 		)
-		val notifier = MatrixActiveNotifications(app) { it() }
+		val notifier = MatrixActiveNotifications(app, ImmediateExecutor()) { it() }
 		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
 		notifier.onActivityResumed(activity)
 
@@ -526,7 +527,7 @@ class MatrixActiveNotificationsTest {
 		manager.createNotificationChannel(
 			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
 		)
-		val notifier = MatrixActiveNotifications(app) { it() }
+		val notifier = MatrixActiveNotifications(app, ImmediateExecutor()) { it() }
 		val activityController = Robolectric.buildActivity(Activity::class.java).setup()
 		notifier.onActivityResumed(activityController.get())
 
@@ -608,7 +609,7 @@ class MatrixActiveNotificationsTest {
 		val app = RuntimeEnvironment.getApplication()
 		val manager = contactsNotificationManager(app)
 		var scheduled = 0
-		val notifier = MatrixActiveNotifications(app) {
+		val notifier = MatrixActiveNotifications(app, ImmediateExecutor()) {
 			scheduled++
 			it()
 		}
@@ -671,7 +672,7 @@ class MatrixActiveNotificationsTest {
 		val app = RuntimeEnvironment.getApplication()
 		val manager = contactsNotificationManager(app)
 		var scheduled = 0
-		val notifier = MatrixActiveNotifications(app) {
+		val notifier = MatrixActiveNotifications(app, ImmediateExecutor()) {
 			scheduled++
 			it()
 		}
@@ -849,7 +850,7 @@ class MatrixActiveNotificationsTest {
 	@Test fun invitationAlertsRespectSessionChangeSignOutAndDeniedPermission() {
 		val app = RuntimeEnvironment.getApplication()
 		val manager = contactsNotificationManager(app)
-		val notifier = MatrixActiveNotifications(app) { it() }
+		val notifier = MatrixActiveNotifications(app, ImmediateExecutor()) { it() }
 		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
 		notifier.onActivityResumed(activity)
 		val connector = Mockito.mock(ReadOnlyConnector::class.java)
