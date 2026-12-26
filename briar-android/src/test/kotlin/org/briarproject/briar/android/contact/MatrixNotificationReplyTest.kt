@@ -112,6 +112,7 @@ class MatrixNotificationReplyTest {
 		current = false
 		deliver()
 		assertTrue(work.isEmpty())
+		assertNull(ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
 	}
 
 	@Test fun sessionExpiresWhileQueued() {
@@ -122,16 +123,37 @@ class MatrixNotificationReplyTest {
 		assertNull(ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
 	}
 
-	@Test fun locked() {
+	@Test fun lockedReplyBecomesDraftWithoutQueueing() {
 		Mockito.`when`(component.lockManager().isLocked).thenReturn(true)
 		deliver()
 		assertTrue(work.isEmpty())
+		assertEquals(text, ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+	}
+
+	@Test fun lockWhileQueuedBlocksSendAndKeepsDraft() {
+		deliver()
+		Mockito.`when`(component.lockManager().isLocked).thenReturn(true)
+		runWorker()
+		Mockito.verifyNoInteractions(sender)
+		assertEquals(text, ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+	}
+
+	@Test fun lockDuringFailedSendKeepsBothTexts() {
+		ConnectorDraftStore.setDraft(MATRIX_ID, "room", "existing")
+		Mockito.`when`(sender.sendText("room", text)).thenAnswer {
+			Mockito.`when`(component.lockManager().isLocked).thenReturn(true)
+			false
+		}
+		deliver()
+		runWorker()
+		assertEquals("existing\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
 	}
 
 	@Test fun signedOutAccount() {
 		Mockito.`when`(component.accountManager().hasDatabaseKey()).thenReturn(false)
 		deliver()
 		assertTrue(work.isEmpty())
+		assertNull(ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
 	}
 
 	@Test fun failureRestoresTextAndPreservesReplacementAlert() {
@@ -144,11 +166,11 @@ class MatrixNotificationReplyTest {
 		assertEquals(1, work.size)
 	}
 
-	@Test fun exceptionDoesNotOverwriteTypedDraftOrLogText() {
+	@Test fun exceptionKeepsNewDraftAndReplyWithoutLoggingText() {
 		Mockito.`when`(sender.sendText("room", text)).thenThrow(IllegalStateException(text))
 		deliver()
 		ConnectorDraftStore.setDraft(MATRIX_ID, "room", "new draft")
 		runWorker()
-		assertEquals("new draft", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+		assertEquals("new draft\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
 	}
 }

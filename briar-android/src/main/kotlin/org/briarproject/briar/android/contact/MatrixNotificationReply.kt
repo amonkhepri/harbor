@@ -46,28 +46,38 @@ internal class MatrixNotificationReply(
 			.build()
 	}
 
-	private fun eligible() = component.lifecycleManager().lifecycleState == RUNNING &&
+	private fun activeSession() = component.lifecycleManager().lifecycleState == RUNNING &&
 		component.accountManager().hasDatabaseKey() &&
-		!component.lockManager().isLocked &&
 		current()
+
+	private fun canSend() = activeSession() && !component.lockManager().isLocked
+
+	private fun saveDraft(text: String, number: Int) = synchronized(ConnectorDraftStore) {
+		if (!activeSession()) return@synchronized
+		val draft = ConnectorDraftStore.getDraft(MATRIX_ID, room)
+		if (draft == null) {
+			ConnectorDraftStore.restoreUnsentDraft(MATRIX_ID, room, text, number)
+		} else {
+			// A room may already have a draft and reply target when the alert arrives.
+			ConnectorDraftStore.setDraft(MATRIX_ID, room, "$draft\n$text")
+		}
+	}
 
 	fun send(text: String, done: () -> Unit) {
 		val number = ConnectorDraftStore.nextSend()
 		val main = Handler(Looper.getMainLooper())
 		fun complete(sent: Boolean) {
 			try {
-				if (!sent && eligible()) {
-					ConnectorDraftStore.restoreUnsentDraft(MATRIX_ID, room, text, number)
-				}
+				if (!sent) saveDraft(text, number)
 			} finally {
 				done()
 			}
 		}
-		if (!eligible()) return done()
+		if (!canSend()) return complete(false)
 		try {
 			component.ioExecutor().execute {
 				val sent = try {
-					eligible() && sender.sendText(room, text.trim())
+					canSend() && sender.sendText(room, text.trim())
 				} catch (_: RuntimeException) {
 					false
 				}
