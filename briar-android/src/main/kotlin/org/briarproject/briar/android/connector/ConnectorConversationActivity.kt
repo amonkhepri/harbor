@@ -3778,9 +3778,19 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (visible && attachButton.visibility == View.VISIBLE) composeImageInserter else null
 	}
 
-	/** Ctrl+Enter sends once per press; every other key keeps its usual editing behaviour. */
+	/** Ctrl+Enter sends and plain Escape cancels a reply once per press. */
 	internal fun bindSendShortcut() {
+		var escapeHeld = false
 		composeText.setOnKeyListener { _, keyCode, event ->
+			if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+				if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+					escapeHeld = event.hasNoModifiers() && replyTarget != null && !sendInFlight
+					if (escapeHeld) setReplyTarget(null)
+				}
+				val handled = escapeHeld
+				if (event.action == KeyEvent.ACTION_UP) escapeHeld = false
+				return@setOnKeyListener handled
+			}
 			val isEnter = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
 			val isShortcut = isEnter && event.isCtrlPressed
 			if (isShortcut && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
