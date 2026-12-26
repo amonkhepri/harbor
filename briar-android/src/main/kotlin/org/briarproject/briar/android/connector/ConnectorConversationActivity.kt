@@ -3547,6 +3547,35 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private var heldFindKey = KeyEvent.KEYCODE_UNKNOWN
+
+	override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+		handleFindShortcut(event) || super.dispatchKeyEvent(event)
+
+	/**
+	 * Ctrl+F opens or focuses find, Escape closes it. The rest of a handled press is consumed too,
+	 * so a held key cannot type into find or fall back to Back and leave the conversation.
+	 */
+	private fun handleFindShortcut(event: KeyEvent): Boolean {
+		val key = event.keyCode
+		if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) {
+			val held = key == heldFindKey
+			if (held && event.action == KeyEvent.ACTION_UP) heldFindKey = KeyEvent.KEYCODE_UNKNOWN
+			return held
+		}
+		if (key == heldFindKey) heldFindKey = KeyEvent.KEYCODE_UNKNOWN
+		val isFind = key == KeyEvent.KEYCODE_F && event.hasModifiers(KeyEvent.META_CTRL_ON)
+		val isClose = key == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers()
+		when {
+			isFind && shouldShowFindAction(connector?.source?.id) ->
+				if (findBar.visibility == View.VISIBLE) findQuery.requestFocus() else toggleFind()
+			isClose && findBar.visibility == View.VISIBLE -> closeFind()
+			else -> return false
+		}
+		heldFindKey = key
+		return true
+	}
+
 	private fun olderAnchor(): ConnectorConversationMessageItem? = messageState.messages.firstOrNull {
 		it.localEchoStatus == null &&
 			it.connectorThreadId == threadId &&
