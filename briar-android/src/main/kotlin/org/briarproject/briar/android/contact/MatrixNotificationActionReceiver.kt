@@ -3,18 +3,27 @@ package org.briarproject.briar.android.contact
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.core.app.RemoteInput
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Handles "Mark read" on a Matrix room alert. A new process knows no alerts and does nothing. */
+/** Handles actions on a Matrix room alert. A new process knows no alerts and does nothing. */
 class MatrixNotificationActionReceiver : BroadcastReceiver() {
 
 	override fun onReceive(context: Context, intent: Intent) {
 		val room = intent.getStringExtra(THREAD_ID) ?: return
 		// Null when invoked outside a real broadcast.
 		val pending: PendingResult? = goAsync()
-		MatrixPostedNotifications.markRead(room, finishOnceWithin { pending?.finish() })
+		val done = finishOnceWithin { pending?.finish() }
+		if (intent.action == "$MATRIX_MARK_READ_ACTION_PREFIX$room") {
+			MatrixPostedNotifications.markRead(room, done)
+			return
+		}
+		val text = RemoteInput.getResultsFromIntent(intent)
+			?.getCharSequence(MatrixNotificationReply.INPUT)?.toString()
+		if (text.isNullOrBlank()) return done()
+		MatrixPostedNotifications.reply(room, intent.action, text, done)
 	}
 
 	companion object {

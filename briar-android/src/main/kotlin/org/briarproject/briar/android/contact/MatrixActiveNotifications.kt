@@ -6,7 +6,10 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import org.briarproject.briar.android.BriarApplication
+import org.briarproject.briar.api.connector.ConnectorTextSender
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.TaskStackBuilder
@@ -162,14 +165,32 @@ internal class MatrixActiveNotifications(
 			}
 			onUiThread {
 				if (!closed && isCurrent() && preferences.isCurrent()) {
-					post(room, incoming.size, markRead)
+					val reply = if (Build.VERSION.SDK_INT >= 24 &&
+						connector is ConnectorTextSender &&
+						app is BriarApplication
+					) {
+						MatrixNotificationReply(
+							app.applicationComponent,
+							room.threadId,
+							connector,
+							preferences::isCurrent,
+						)
+					} else {
+						null
+					}
+					post(room, incoming.size, markRead, reply)
 				}
 			}
 		}
 	}
 
 	// One room-scoped notification per burst; it replaces any earlier alert for the room.
-	private fun post(room: ConnectorThread, count: Int, markRead: MatrixMarkRead?) {
+	private fun post(
+		room: ConnectorThread,
+		count: Int,
+		markRead: MatrixMarkRead?,
+		reply: MatrixNotificationReply?,
+	) {
 		val activity = resumed ?: return
 		val openRoom = if (activity is ConnectorConversationActivity &&
 			activity.intent.getStringExtra(ConnectorConversationActivity.SOURCE_ID) ==
@@ -201,7 +222,8 @@ internal class MatrixActiveNotifications(
 				createMatrixMarkReadPendingIntent(app, room.threadId),
 			)
 		}
-		MatrixPostedNotifications.post(app, room.threadId, builder.build(), markRead)
+		if (reply != null) builder.addAction(reply.action(app))
+		MatrixPostedNotifications.post(app, room.threadId, builder.build(), markRead, reply)
 	}
 
 	private fun postInvite(roomId: String) {
@@ -251,6 +273,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	private val tags = HashSet<String>()
 
 	// In memory only: an alert that outlived its process has no session to act in.
+	private val replies = HashMap<String, MatrixNotificationReply>()
 	private val markReadActions = HashMap<String, MatrixMarkRead>()
 
 	@Synchronized
@@ -259,11 +282,29 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		room: String,
 		notification: Notification,
 		markRead: MatrixMarkRead? = null,
+		reply: MatrixNotificationReply? = null,
 	) {
 		val tag = "$ROOM_TAG_PREFIX$room"
 		if (!postTag(application, tag, notification)) return
 		// An alert without an action must not inherit the one it replaces.
+		if (reply == null) replies.remove(tag) else replies[tag] = reply
 		if (markRead == null) markReadActions.remove(tag) else markReadActions[tag] = markRead
+	}
+
+	fun reply(room: String, action: String?, text: String, done: () -> Unit) {
+		val tag = "$ROOM_TAG_PREFIX$room"
+		val reply = synchronized(this) {
+			replies[tag]?.takeIf { it.id == action && it.claim() }
+		} ?: return done()
+		reply.send(text) {
+			try {
+				synchronized(this) {
+					if (replies[tag] === reply) cancelTag(tag)
+				}
+			} finally {
+				done()
+			}
+		}
 	}
 
 	/** Dismisses the alert only on success. [done] always runs once the attempt is over. */
@@ -303,6 +344,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 			app = application
 			tags.clear()
 			markReadActions.clear()
+			replies.clear()
 		}
 		try {
 			NotificationManagerCompat.from(application).notify(tag, 0, notification)
@@ -336,6 +378,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 
 	private fun cancelTag(tag: String) {
 		val application = app ?: return
+		replies.remove(tag)
 		markReadActions.remove(tag)
 		if (tags.remove(tag)) NotificationManagerCompat.from(application).cancel(tag, 0)
 	}
