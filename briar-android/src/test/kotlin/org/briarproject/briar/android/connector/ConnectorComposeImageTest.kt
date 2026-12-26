@@ -11,7 +11,9 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputContentInfo
+import android.webkit.MimeTypeMap
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import androidx.core.content.FileProvider
 import androidx.core.view.ContentInfoCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.inputmethod.EditorInfoCompat
@@ -36,12 +38,14 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import java.io.File
 import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
@@ -65,6 +69,13 @@ class ConnectorComposeImageTest {
 
 	@After fun resetDrafts() {
 		ConnectorDraftStore.clearAll()
+		resetFileProviderCache()
+	}
+
+	/** FileProvider caches its roots, which differ between Robolectric tests. */
+	private fun resetFileProviderCache() {
+		FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }
+			.let { (it.get(null) as MutableMap<*, *>).clear() }
 	}
 
 	@Test fun clipboardImagePasteRoutesThroughSendConfirmation() = with(harness) {
@@ -264,6 +275,47 @@ class ConnectorComposeImageTest {
 		assertNull(dialog(activity))
 		assertEquals("hello matrix", compose(activity).text.toString())
 		assertTrue(matrix.sentImages.isEmpty())
+	}
+
+	@Test fun imageCopiedInTheViewerPastesAfterItsSourceIsGone() = with(harness) {
+		registerOwnProviderTypes()
+		val staged = File(app.cacheDir, "matrix_attachments/source/photo.png")
+		staged.parentFile!!.mkdirs()
+		staged.writeBytes(byteArrayOf(1, 2, 3))
+		val viewer = Robolectric.buildActivity(
+			ConnectorImageViewerActivity::class.java,
+			ConnectorImageViewerActivity.intent(app, staged),
+		).get()
+		viewer.ioExecutor = Executor { it.run() }
+		viewer.copyImage("image/png")
+		ShadowLooper.idleMainLooper()
+		val activity = openReady()
+		assertFalse(staged.exists())
+		val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+		paste(activity, clipboard.primaryClip!!)
+
+		assertNotNull(dialog(activity))
+		assertEquals("", compose(activity).text.toString())
+		click(activity, DialogInterface.BUTTON_POSITIVE)
+		assertEquals(listOf(roomId to "image/png"), matrix.sentImages)
+	}
+
+	@Test fun otherOwnProviderImagesStayRejected() = with(harness) {
+		registerOwnProviderTypes()
+		val activity = openReady()
+		val root = "content://${app.packageName}.connector.fileprovider/matrix_attachments"
+
+		for (path in listOf("source/photo.png", "clipboard/..%2Fsource/photo.png")) {
+			val item = ClipData.Item(Uri.parse("$root/$path"))
+			paste(activity, ClipData("img", arrayOf("image/png"), item))
+			assertNull(dialog(activity))
+		}
+	}
+
+	private fun registerOwnProviderTypes() {
+		shadowOf(MimeTypeMap.getSingleton()).addExtensionMimeTypMapping("png", "image/png")
+		resetFileProviderCache()
 	}
 
 	private fun openReady() = harness.open().also {

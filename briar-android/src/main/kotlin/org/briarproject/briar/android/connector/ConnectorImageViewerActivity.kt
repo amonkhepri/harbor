@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.webkit.MimeTypeMap
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -36,6 +37,7 @@ import org.briarproject.briar.android.activity.BriarActivity
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executor
 import javax.inject.Inject
 
@@ -237,13 +239,17 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	private fun attachmentName(staged: File) = staged.name.replaceFirst(STAGING_PREFIX, "")
 
 	/** Shares the staged file as downloaded, without the viewer's rotation. */
-	internal fun shareImage(mimeType: String?) = withSharableImage(mimeType, ::sendImage)
+	internal fun shareImage(mimeType: String?) = withSharableImage(mimeType, action = ::sendImage)
 
-	/** Puts the staged file on the clipboard as downloaded, without the viewer's rotation. */
+	/** Puts a copy of the staged file on the clipboard, without the viewer's rotation. */
 	internal fun copyImage(mimeType: String?, sdkInt: Int = Build.VERSION.SDK_INT) =
-		withSharableImage(mimeType) { source, type -> clipImage(source, type, sdkInt) }
+		withSharableImage(mimeType, ::stageCopy) { copy, type -> clipImage(copy, type, sdkInt) }
 
-	private fun withSharableImage(mimeType: String?, action: (File, String) -> Unit) {
+	private fun withSharableImage(
+		mimeType: String?,
+		prepare: (File, String) -> File? = { source, _ -> source },
+		action: (File, String) -> Unit,
+	) {
 		val source = stagedSource()?.takeIf { it.isFile }
 			?: return showShareError(R.string.connector_downloaded_file_unavailable)
 		val type = ConnectorCachedFileCopy.mimeType(mimeType, source.name)
@@ -253,12 +259,13 @@ class ConnectorImageViewerActivity : BriarActivity() {
 				// Refuse what the timeline's Share refuses; this reads the file.
 				val executable =
 					ConnectorConversationActivity.isExecutable(source, type, extension)
+				val file = if (executable) null else prepare(source, type)
 				runOnUiThread {
 					if (isFinishing || isDestroyed) return@runOnUiThread
-					if (executable) {
+					if (file == null) {
 						showShareError(R.string.error_start_activity)
 					} else {
-						action(source, type)
+						action(file, type)
 					}
 				}
 			}
@@ -291,6 +298,17 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		source,
 	)
 
+	/** The staged file goes with its conversation, so the clipboard gets its own copy. */
+	private fun stageCopy(source: File, type: String): File? {
+		var name = ConnectorCachedFileCopy.suggestedName(attachmentName(source), type)
+		// The provider types a file by its extension, and the composer only pastes images.
+		if (!ConnectorCachedFileCopy.mimeType(null, name).startsWith("image/")) {
+			MimeTypeMap.getSingleton().getExtensionFromMimeType(type)?.let { name += ".$it" }
+		}
+		val root = ConnectorConversationActivity.clipboardDir(cacheDir)
+		return runCatching { source.copyTo(File(root, "${UUID.randomUUID()}/$name")) }.getOrNull()
+	}
+
 	/** The system grants the pasting app read access to the clip's content URI. */
 	private fun clipImage(source: File, type: String, sdkInt: Int) {
 		if (!source.isFile) return showShareError(R.string.connector_downloaded_file_unavailable)
@@ -303,6 +321,10 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		} catch (e: SecurityException) {
 			return showShareError(R.string.error_start_activity)
 		}
+		// Only one image is on the clipboard, so earlier copies can go.
+		source.parentFile?.parentFile?.listFiles()
+			?.filter { it != source.parentFile }
+			?.forEach { it.deleteRecursively() }
 		// Android 13 and later confirm clipboard writes themselves.
 		if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
 			Toast.makeText(this, R.string.matrix_image_copied, Toast.LENGTH_SHORT).show()

@@ -245,6 +245,7 @@ class MatrixSetupActivity : BriarActivity() {
 	}
 
 	internal fun confirmSignOut(confirmed: Boolean) {
+		if (confirmed) ConnectorConversationActivity.clipboardDir(cacheDir).deleteRecursively()
 		model.logout(confirmed)
 	}
 

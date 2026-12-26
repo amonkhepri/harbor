@@ -506,6 +506,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			return false
 		}
 
+		/** Holds the one copied image, which must outlive the conversation it came from. */
+		internal fun clipboardDir(cacheDir: File) =
+			File(File(cacheDir, ATTACHMENTS_DIR_NAME), CLIPBOARD_DIR_NAME)
+
 		/**
 		 * Sweeps [cacheDir]/matrix_attachments of any directories whose in-memory state was lost
 		 * (e.g. from an earlier killed process, unhandled teardown, or orphaned downloads).
@@ -518,7 +522,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					HashSet(activeProcessDownloadDirs)
 				}
 				attachmentsRoot.listFiles()?.forEach { fileOrDir ->
-					if (fileOrDir !in active) {
+					if (fileOrDir !in active && fileOrDir != clipboardDir(cacheDir)) {
 						fileOrDir.deleteRecursively()
 					}
 				}
@@ -537,6 +541,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		internal const val STATE_UPLOAD_CAPTURE = "uploadCapture"
 		internal const val STATE_UPLOAD_IN_FLIGHT = "uploadInFlight"
 		private const val CAPTURE_DIR_PREFIX = "capture-"
+		private const val CLIPBOARD_DIR_NAME = "clipboard"
 		private const val CAPTURE_FILE_NAME = "photo.jpg"
 
 		private const val MESSAGE_LIMIT = 50
@@ -4202,7 +4207,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.isOpaque) return false
 		val authority = uri.authority?.substringAfterLast('@')?.takeIf { it.isNotBlank() }
 			?: return false
-		if (packageManager.resolveContentProvider(authority, 0)?.packageName == packageName) {
+		if (packageManager.resolveContentProvider(authority, 0)?.packageName == packageName &&
+			!isCopiedImage(uri)
+		) {
 			return false
 		}
 		val allowsImage = description.mimeTypeCount == 0 ||
@@ -4215,6 +4222,15 @@ class ConnectorConversationActivity : BriarActivity() {
 		return mime.startsWith("image/") &&
 			subtype.isNotEmpty() &&
 			subtype.none { it.isWhitespace() || it == '/' || it == '*' }
+	}
+
+	/** The only own-provider URI the composer accepts: the image viewer's clipboard copy. */
+	private fun isCopiedImage(uri: Uri): Boolean {
+		val path = uri.pathSegments
+		return uri.authority == "${applicationContext.packageName}.connector.fileprovider" &&
+			path.size == 4 &&
+			path.take(2) == listOf(ATTACHMENTS_DIR_NAME, CLIPBOARD_DIR_NAME) &&
+			path.none { it == ".." || '/' in it }
 	}
 
 	private fun onImageChosen(uri: Uri?) {

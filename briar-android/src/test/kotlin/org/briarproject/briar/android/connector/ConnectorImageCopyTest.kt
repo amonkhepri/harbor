@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.Menu
@@ -73,9 +74,25 @@ class ConnectorImageCopyTest {
 		assertEquals("image/png", clip.description.getMimeType(0))
 		val uri = clip.getItemAt(0).uri
 		assertEquals("${application.packageName}.connector.fileprovider", uri.authority)
-		assertEquals(listOf("matrix_attachments", "copy", file.name), uri.pathSegments)
+		assertEquals(listOf("matrix_attachments", "clipboard"), uri.pathSegments.take(2))
+		assertEquals("photo.png", uri.lastPathSegment)
+		assertArrayEquals(bytes, copiedFile(uri).readBytes())
 		assertArrayEquals(bytes, file.readBytes())
 		assertToast(activity, R.string.matrix_image_copied)
+	}
+
+	@Test
+	fun copyOutlivesTheConversationSweepUntilTheNextCopy() {
+		val file = stagedPng()
+		val first = copiedUri(file)
+
+		ConnectorConversationActivity.sweepOrphanedDownloads(application.cacheDir)
+
+		assertTrue(!file.exists())
+		assertTrue(copiedFile(first).isFile)
+		val second = copiedUri(stagedPng())
+		assertTrue(!copiedFile(first).exists())
+		assertTrue(copiedFile(second).isFile)
 	}
 
 	@Test
@@ -104,6 +121,14 @@ class ConnectorImageCopyTest {
 		executable.copyImage("image/png")
 		assertRefused(executable, R.string.error_start_activity)
 	}
+
+	private fun copiedUri(file: File): Uri {
+		openViewer(file).copyImage("image/png")
+		shadowOf(Looper.getMainLooper()).idle()
+		return clipboard.primaryClip!!.getItemAt(0).uri
+	}
+
+	private fun copiedFile(uri: Uri) = File(application.cacheDir, uri.pathSegments.joinToString("/"))
 
 	private fun assertRefused(activity: ConnectorImageViewerActivity, message: Int) {
 		shadowOf(Looper.getMainLooper()).idle()
