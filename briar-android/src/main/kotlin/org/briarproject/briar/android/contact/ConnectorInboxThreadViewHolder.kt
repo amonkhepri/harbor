@@ -11,6 +11,7 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.text.BidiFormatter
 import androidx.annotation.DrawableRes
 import androidx.annotation.UiThread
 import androidx.appcompat.widget.PopupMenu
@@ -26,6 +27,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageType
 private const val MAX_DRAFT_PREVIEW_CODE_POINTS = 120
 private val draftBreaks = Regex("[\\p{Z}\\p{Cc}]+")
 private val draftInvisibles = Regex("[\\p{Z}\\p{Cc}\\p{Cf}]+")
+private val bidiControls = Regex("[\\u202A-\\u202E\\u2066-\\u2069]")
 
 /** The single-line draft to show on a Matrix room row, or null to show the last message. */
 internal fun matrixDraftPreview(item: ConnectorInboxThreadItem): String? {
@@ -443,10 +445,26 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			item: ConnectorInboxThreadItem,
 			text: CharSequence,
 		): CharSequence = if (!item.isLastMessageOutgoing) {
-			text
+			withSender(resources, item, text)
 		} else {
 			resources.getString(
 				R.string.connector_thread_preview_outgoing,
+				text,
+			)
+		}
+
+		/** Prefixes the sender's name in rooms known to be groups, if it has visible text. */
+		private fun withSender(
+			resources: Resources,
+			item: ConnectorInboxThreadItem,
+			text: CharSequence,
+		): CharSequence {
+			if (!isMatrixGroup(item)) return text
+			val sender = cleanPreviewText(item.previewSenderLabel.orEmpty().replace(bidiControls, ""))
+			if (isWhitespaceOrInvisible(sender)) return text
+			return resources.getString(
+				R.string.matrix_inbox_sender_preview,
+				BidiFormatter.getInstance().unicodeWrap(sender),
 				text,
 			)
 		}

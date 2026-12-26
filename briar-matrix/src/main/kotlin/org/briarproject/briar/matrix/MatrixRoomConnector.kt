@@ -205,6 +205,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 				isLatestMessageOutgoing = latest?.isOutgoing ?: false,
 				latestMessageType = latest?.type ?: ConnectorMessageType.TEXT,
 				latestMediaKind = latest?.let(::mediaKind),
+				latestSenderLabel = latest?.takeIf { !it.isOutgoing }?.let(::senderLabel),
 				unreadCount = snapshot.unreadCount,
 				isMarkedUnread = snapshot.isMarkedUnread,
 				topic = snapshot.topic,
@@ -303,7 +304,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			sender = if (snapshot.isOutgoing && !snapshot.isEmote) {
 				null
 			} else {
-				snapshot.senderDisplayName?.takeIf { it.isNotBlank() } ?: snapshot.senderId
+				senderLabel(snapshot)
 			},
 			isEmote = snapshot.isEmote,
 			isHighlighted = snapshot.isHighlighted,
@@ -311,6 +312,9 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			senderId = snapshot.senderId.takeIf { !snapshot.isOutgoing && it.isNotBlank() },
 		)
 	}
+
+	private fun senderLabel(snapshot: MatrixMessageSnapshot): String =
+		snapshot.senderDisplayName?.takeIf { it.isNotBlank() } ?: snapshot.senderId
 
 	override fun sendText(threadId: String, text: String): Boolean {
 		if (!isAuthorized()) return false

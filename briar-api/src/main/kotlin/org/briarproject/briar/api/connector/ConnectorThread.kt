@@ -19,6 +19,8 @@ data class ConnectorThread(
 	val memberCount: Int? = null,
 	val canonicalAlias: String? = null,
 	val latestMediaKind: ConnectorMediaKind? = null,
+	/** Name or account ID of an incoming latest message's sender; private, never log it. */
+	val latestSenderLabel: String? = null,
 )
 
 enum class ConnectorMediaKind {
