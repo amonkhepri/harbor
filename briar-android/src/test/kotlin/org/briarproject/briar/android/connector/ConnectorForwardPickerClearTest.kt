@@ -2,7 +2,6 @@ package org.briarproject.briar.android.connector
 
 import android.app.Application
 import android.view.View
-import android.widget.Button
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.Spinner
@@ -14,6 +13,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,7 +45,7 @@ class ConnectorForwardPickerClearTest {
 			apply(picker, filters)
 			val shown = picker.findViewById<ListView>(android.R.id.list)!!.adapter.count
 			assertState(picker, View.VISIBLE, filters, shown)
-			picker.findViewById<Button>(R.id.connectorForwardClear)!!.performClick()
+			picker.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
 			ShadowLooper.idleMainLooper()
 			assertState(picker, View.GONE, ForwardFilters(), 4)
 		}
@@ -56,10 +56,31 @@ class ConnectorForwardPickerClearTest {
 		val filters = ForwardFilters(server = "b.org", direct = true)
 		val restored = show(filters)
 		assertState(restored, View.VISIBLE, filters, 1)
-		restored.findViewById<Button>(R.id.connectorForwardClear)!!.performClick()
+		restored.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
 		ShadowLooper.idleMainLooper()
 		val cleared = show(ConnectorForwardTargetPicker.currentFilters(restored)!!)
 		assertState(cleared, View.GONE, ForwardFilters(), 4)
+	}
+
+	@Test
+	@Config(qualifiers = "w731dp-h411dp-land")
+	fun showingClearTakesNoHeightFromTheRoomList() {
+		val picker = show()
+		val unfiltered = listHeight(picker)
+		assertTrue("list is not laid out", unfiltered > 0)
+		apply(picker, ForwardFilters(server = "b.org"))
+		assertEquals(View.VISIBLE, picker.getButton(AlertDialog.BUTTON_NEUTRAL).visibility)
+		assertEquals(unfiltered, listHeight(picker))
+	}
+
+	private fun listHeight(picker: AlertDialog): Int {
+		val decor = picker.window!!.decorView
+		decor.measure(
+			View.MeasureSpec.makeMeasureSpec(731, View.MeasureSpec.EXACTLY),
+			View.MeasureSpec.makeMeasureSpec(411, View.MeasureSpec.EXACTLY),
+		)
+		decor.layout(0, 0, 731, 411)
+		return picker.findViewById<ListView>(android.R.id.list)!!.height
 	}
 
 	private fun apply(picker: AlertDialog, filters: ForwardFilters) {
@@ -77,7 +98,7 @@ class ConnectorForwardPickerClearTest {
 		filters: ForwardFilters,
 		shown: Int,
 	) {
-		val button = picker.findViewById<Button>(R.id.connectorForwardClear)!!
+		val button = picker.getButton(AlertDialog.BUTTON_NEUTRAL)
 		assertEquals(visibility, button.visibility)
 		assertEquals(filters, ConnectorForwardTargetPicker.currentFilters(picker))
 		assertEquals(shown, picker.findViewById<ListView>(android.R.id.list)!!.adapter.count)
@@ -98,13 +119,8 @@ class ConnectorForwardPickerClearTest {
 				isDirect = it[1] == 'd',
 			)
 		}
-		val picker = ConnectorForwardTargetPicker.showTargetPickerDialog(
-			activity,
-			rooms,
-			{},
-			initialFilters = filters,
-		)
-		ShadowLooper.idleMainLooper()
-		return picker
+		return ConnectorForwardTargetPicker
+			.showTargetPickerDialog(activity, rooms, {}, initialFilters = filters)
+			.also { ShadowLooper.idleMainLooper() }
 	}
 }

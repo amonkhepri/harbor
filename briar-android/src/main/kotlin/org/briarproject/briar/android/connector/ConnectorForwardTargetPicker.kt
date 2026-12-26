@@ -131,13 +131,14 @@ internal object ConnectorForwardTargetPicker {
 			id = R.id.connectorForwardRoomCount
 			accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
 		}
-		val clear = Button(context).apply {
-			id = R.id.connectorForwardClear
-			setText(R.string.connector_forward_clear)
+		// Clear lives in the dialog's button bar, so it takes no height from the list.
+		var clear: Button? = null
+		fun updateClear(query: String) {
+			val filtered = query.isNotEmpty() || selectedServer != null || selectedDirect != null
+			clear?.visibility = if (filtered) View.VISIBLE else View.GONE
 		}
 		fun updateResults(query: String) {
-			val filtered = query.isNotEmpty() || selectedServer != null || selectedDirect != null
-			clear.visibility = if (filtered) View.VISIBLE else View.GONE
+			updateClear(query)
 			val visible = snapshot.indices.filter {
 				(selectedServer == null || domains[it] == selectedServer) &&
 					(selectedDirect == null || snapshot[it].isDirect == selectedDirect) &&
@@ -211,16 +212,6 @@ internal object ConnectorForwardTargetPicker {
 					}
 				}
 			}
-			val spinners = listOf(R.id.connectorForwardServerFilter, R.id.connectorForwardKindFilter)
-				.mapNotNull { findViewById<Spinner>(it) }
-			clear.setOnClickListener {
-				// Spinner callbacks arrive later, so reset the filter state before the text.
-				selectedServer = null
-				selectedDirect = null
-				spinners.forEach { it.setSelection(0) }
-				search.setText("")
-			}
-			addView(clear)
 			addView(roomCount)
 			addView(
 				list,
@@ -243,6 +234,7 @@ internal object ConnectorForwardTargetPicker {
 		val dialog = AlertDialog.Builder(context, R.style.BriarDialogTheme)
 			.setTitle(R.string.connector_forward_target_title)
 			.setView(content)
+			.setNeutralButton(R.string.connector_forward_clear, null)
 			.setNegativeButton(R.string.cancel) { _, _ ->
 				if (!handled) {
 					handled = true
@@ -265,6 +257,17 @@ internal object ConnectorForwardTargetPicker {
 			}
 		}
 		dialog.show()
+		// Set after show() so that clearing does not dismiss the picker.
+		clear = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+		clear?.setOnClickListener {
+			// Spinner callbacks arrive later, so reset the filter state before the text.
+			selectedServer = null
+			selectedDirect = null
+			content.findViewById<Spinner>(R.id.connectorForwardServerFilter)?.setSelection(0)
+			content.findViewById<Spinner>(R.id.connectorForwardKindFilter)?.setSelection(0)
+			search.setText("")
+		}
+		updateClear(search.text.toString())
 		return dialog
 	}
 

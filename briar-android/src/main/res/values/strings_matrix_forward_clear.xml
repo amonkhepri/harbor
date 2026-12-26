@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 	<string name="connector_forward_clear">Clear</string>
-	<item name="connectorForwardClear" type="id" />
 </resources>
