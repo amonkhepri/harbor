@@ -1,12 +1,15 @@
 package org.briarproject.briar.android.contact
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Resources
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
+import android.os.PersistableBundle
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
@@ -37,6 +40,17 @@ internal fun matrixDraftPreview(item: ConnectorInboxThreadItem): String? {
 	val line = draft.replace(draftBreaks, " ").trim()
 	if (line.codePointCount(0, line.length) <= MAX_DRAFT_PREVIEW_CODE_POINTS) return line
 	return line.substring(0, line.offsetByCodePoints(0, MAX_DRAFT_PREVIEW_CODE_POINTS))
+}
+
+/** The matrix.to link for a Matrix room ID, or null if the ID cannot form a valid link. */
+internal fun matrixRoomLink(roomId: String): String? {
+	if (roomId.length <= 1 || roomId[0] != '!') return null
+	if (draftInvisibles.containsMatchIn(roomId) ||
+		roomId.any { it.isSurrogate() || it == '\uFFFD' }
+	) {
+		return null
+	}
+	return "https://matrix.to/#/${Uri.encode(roomId)}"
 }
 
 @UiThread
@@ -275,8 +289,16 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		val popup = PopupMenu(itemView.context, itemView)
 		val copyId = R.string.matrix_inbox_copy_room_id
 		popup.menu.add(0, copyId, 0, copyId).setOnMenuItemClickListener {
-			copyRoomId(roomId)
+			copyText(copyId, roomId, R.string.connector_room_id_copied, sensitive = false)
 			true
+		}
+		val roomLink = if (item.isInvited) null else matrixRoomLink(roomId)
+		if (roomLink != null) {
+			val copyLinkId = R.string.matrix_inbox_copy_room_link
+			popup.menu.add(0, copyLinkId, 0, copyLinkId).setOnMenuItemClickListener {
+				copyText(copyLinkId, roomLink, R.string.connector_link_copied_toast, sensitive = true)
+				true
+			}
 		}
 		if (!item.isInvited && onMarkRead != null && canMarkRead(item)) {
 			val readId = R.string.matrix_inbox_mark_read
@@ -314,14 +336,19 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		popup.show()
 	}
 
-	private fun copyRoomId(roomId: String) {
+	private fun copyText(labelRes: Int, text: String, toastRes: Int, sensitive: Boolean) {
 		val context = itemView.context
 		val clipboard =
 			context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-		val label = context.getString(R.string.matrix_inbox_copy_room_id)
-		clipboard.setPrimaryClip(ClipData.newPlainText(label, roomId))
+		val clip = ClipData.newPlainText(context.getString(labelRes), text)
+		if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+			clip.description.extras = PersistableBundle().apply {
+				putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+			}
+		}
+		clipboard.setPrimaryClip(clip)
 		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-			Toast.makeText(context, R.string.connector_room_id_copied, Toast.LENGTH_SHORT).show()
+			Toast.makeText(context, toastRes, Toast.LENGTH_SHORT).show()
 		}
 	}
 
