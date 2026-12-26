@@ -29,6 +29,18 @@ internal object ConnectorDraftStore {
 		restoreListeners.remove(listener)
 	}
 
+	private val appended = ConcurrentHashMap<Key, String>()
+	val appendListeners = CopyOnWriteArraySet<(String, String, String) -> Unit>()
+
+	/** Adds unsent [text] after any draft; open composers must add it too, or they save over it. */
+	@Synchronized
+	fun appendUnsentDraft(sourceId: String, threadId: String, text: String, send: Int) {
+		if (send < (clearedAt[sourceId] ?: 0)) return
+		val key = Key(sourceId, threadId)
+		drafts[key] = drafts[key]?.let { "$it\n$text" } ?: text.also { appended[key] = it }
+		appendListeners.forEach { it(sourceId, threadId, text) }
+	}
+
 	fun getDraft(sourceId: String?, threadId: String?): String? {
 		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty()) return null
 		return drafts[Key(sourceId, threadId)]
@@ -86,6 +98,13 @@ internal object ConnectorDraftStore {
 		if (send < (clearedAt[sourceId] ?: 0)) return
 		val key = Key(sourceId, threadId)
 		val current = drafts[key]
+		if (current != null && current == appended.remove(key)) {
+			// Only appended text is stored, so this older unsent text goes in front of it.
+			drafts[key] = "$draft\n$current"
+			setReply(sourceId, threadId, reply)
+			restoreListeners.forEach { it(current) }
+			return
+		}
 		val (text, from) = restored[key] ?: (null to 0)
 		if (current != null && (current != text || send < from)) return
 		drafts[key] = draft
@@ -99,6 +118,7 @@ internal object ConnectorDraftStore {
 		if (sourceId.isNullOrEmpty()) return
 		clearedAt[sourceId] = nextSend()
 		restored.keys.removeAll { it.sourceId == sourceId }
+		appended.keys.removeAll { it.sourceId == sourceId }
 		replies.keys.removeAll { it.sourceId == sourceId }
 		val iterator = drafts.entries.iterator()
 		while (iterator.hasNext()) {
@@ -112,5 +132,6 @@ internal object ConnectorDraftStore {
 		drafts.clear()
 		replies.clear()
 		restored.clear()
+		appended.clear()
 	}
 }

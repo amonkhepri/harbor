@@ -6,10 +6,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.os.Bundle
+import android.widget.EditText
 import androidx.core.app.RemoteInput
+import androidx.core.widget.doAfterTextChanged
 import java.util.concurrent.Executor
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState.RUNNING
 import org.briarproject.briar.android.AndroidComponent
+import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.api.connector.ConnectorSources.MATRIX_ID
 import org.briarproject.briar.api.connector.ConnectorTextSender
@@ -22,6 +25,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
@@ -77,6 +81,7 @@ class MatrixNotificationReplyTest {
 	@After fun cleanup() {
 		MatrixPostedNotifications.cancelAll()
 		ConnectorDraftStore.clearSource(MATRIX_ID)
+		ConnectorDraftStore.appendListeners.clear()
 		assertFalse(
 			ShadowLog.getLogs().any {
 				text in it.msg.orEmpty() ||
@@ -147,6 +152,38 @@ class MatrixNotificationReplyTest {
 		deliver()
 		runWorker()
 		assertEquals("existing\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+	}
+
+	private fun composer(shown: String): Pair<ConnectorConversationActivity, EditText> {
+		org.briarproject.briar.android.Localizer.initialize(app.getSharedPreferences("test", 0))
+		val source = Intent().putExtra(ConnectorConversationActivity.SOURCE_ID, MATRIX_ID)
+		val type = ConnectorConversationActivity::class.java
+		val activity = Robolectric.buildActivity(type, source).get()
+		val view = EditText(app).apply { setText(shown) }
+		fun set(name: String, value: Any) = type.getDeclaredField(name).apply { isAccessible = true }.set(activity, value)
+		set("composeText", view)
+		set("threadId", "room")
+		view.doAfterTextChanged { activity.saveDraft() }
+		ConnectorDraftStore.setDraft(MATRIX_ID, "room", shown)
+		activity.restoreDraft(Bundle())
+		return activity to view
+	}
+
+	@Test fun liveComposerKeepsFailedReplyWhenItSaves() {
+		val (activity, view) = composer("existing")
+		deliver()
+		runWorker()
+		activity.saveDraft()
+		assertEquals("existing\n$text", view.text.toString())
+		assertEquals("existing\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+	}
+
+	@Test fun olderComposerSendGoesBeforeReply() {
+		val older = ConnectorDraftStore.nextSend()
+		deliver()
+		runWorker()
+		ConnectorDraftStore.restoreUnsentDraft(MATRIX_ID, "room", "older", older)
+		assertEquals("older\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
 	}
 
 	@Test fun signedOutAccount() {

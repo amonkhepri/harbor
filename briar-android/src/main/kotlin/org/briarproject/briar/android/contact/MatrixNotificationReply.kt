@@ -52,23 +52,14 @@ internal class MatrixNotificationReply(
 
 	private fun canSend() = activeSession() && !component.lockManager().isLocked
 
-	private fun saveDraft(text: String, number: Int) = synchronized(ConnectorDraftStore) {
-		if (!activeSession()) return@synchronized
-		val draft = ConnectorDraftStore.getDraft(MATRIX_ID, room)
-		if (draft == null) {
-			ConnectorDraftStore.restoreUnsentDraft(MATRIX_ID, room, text, number)
-		} else {
-			// A room may already have a draft and reply target when the alert arrives.
-			ConnectorDraftStore.setDraft(MATRIX_ID, room, "$draft\n$text")
-		}
-	}
-
 	fun send(text: String, done: () -> Unit) {
 		val number = ConnectorDraftStore.nextSend()
 		val main = Handler(Looper.getMainLooper())
 		fun complete(sent: Boolean) {
 			try {
-				if (!sent) saveDraft(text, number)
+				if (!sent && activeSession()) {
+					ConnectorDraftStore.appendUnsentDraft(MATRIX_ID, room, text, number)
+				}
 			} finally {
 				done()
 			}
