@@ -188,6 +188,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			menu.addImageBackdrop(loaded, lightBackdrop, ::toggleBackdrop)
 			menu.addImageDetails(this, loaded)
 			menu.addImageShare(viewer.image.value as? ImageState.Loaded, ::shareImage)
+			menu.addImageCopy(viewer.image.value as? ImageState.Loaded, ::copyImage)
 			menu.addImageSave(viewer.image.value, stagedSource(), ::saveCopy)
 		}
 		return true
@@ -236,7 +237,13 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	private fun attachmentName(staged: File) = staged.name.replaceFirst(STAGING_PREFIX, "")
 
 	/** Shares the staged file as downloaded, without the viewer's rotation. */
-	internal fun shareImage(mimeType: String?) {
+	internal fun shareImage(mimeType: String?) = withSharableImage(mimeType, ::sendImage)
+
+	/** Puts the staged file on the clipboard as downloaded, without the viewer's rotation. */
+	internal fun copyImage(mimeType: String?, sdkInt: Int = Build.VERSION.SDK_INT) =
+		withSharableImage(mimeType) { source, type -> clipImage(source, type, sdkInt) }
+
+	private fun withSharableImage(mimeType: String?, action: (File, String) -> Unit) {
 		val source = stagedSource()?.takeIf { it.isFile }
 			?: return showShareError(R.string.connector_downloaded_file_unavailable)
 		val type = ConnectorCachedFileCopy.mimeType(mimeType, source.name)
@@ -251,7 +258,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 					if (executable) {
 						showShareError(R.string.error_start_activity)
 					} else {
-						sendImage(source, type)
+						action(source, type)
 					}
 				}
 			}
@@ -261,8 +268,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	private fun sendImage(source: File, type: String) {
 		if (!source.isFile) return showShareError(R.string.connector_downloaded_file_unavailable)
 		try {
-			val authority = "${applicationContext.packageName}.connector.fileprovider"
-			val uri = FileProvider.getUriForFile(this, authority, source)
+			val uri = providerUri(source)
 			val send = Intent(Intent.ACTION_SEND).setType(type)
 				.putExtra(Intent.EXTRA_STREAM, uri)
 				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -276,6 +282,30 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			showShareError(R.string.error_start_activity)
 		} catch (e: SecurityException) {
 			showShareError(R.string.error_start_activity)
+		}
+	}
+
+	private fun providerUri(source: File) = FileProvider.getUriForFile(
+		this,
+		"${applicationContext.packageName}.connector.fileprovider",
+		source,
+	)
+
+	/** The system grants the pasting app read access to the clip's content URI. */
+	private fun clipImage(source: File, type: String, sdkInt: Int) {
+		if (!source.isFile) return showShareError(R.string.connector_downloaded_file_unavailable)
+		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		try {
+			val item = ClipData.Item(providerUri(source))
+			clipboard.setPrimaryClip(ClipData(null, arrayOf(type), item))
+		} catch (e: IllegalArgumentException) {
+			return showShareError(R.string.error_start_activity)
+		} catch (e: SecurityException) {
+			return showShareError(R.string.error_start_activity)
+		}
+		// Android 13 and later confirm clipboard writes themselves.
+		if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+			Toast.makeText(this, R.string.matrix_image_copied, Toast.LENGTH_SHORT).show()
 		}
 	}
 
@@ -386,6 +416,14 @@ internal fun Menu.addImageShare(image: ImageState.Loaded?, onShare: (String?) ->
 	if (image == null) return
 	add(R.string.share_button).setOnMenuItemClickListener {
 		onShare(image.mimeType)
+		true
+	}
+}
+
+internal fun Menu.addImageCopy(image: ImageState.Loaded?, onCopy: (String?) -> Unit) {
+	if (image == null) return
+	add(R.string.matrix_image_copy).setOnMenuItemClickListener {
+		onCopy(image.mimeType)
 		true
 	}
 }
