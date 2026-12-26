@@ -76,6 +76,7 @@ class ConnectorDownloadedFilesRemoveAllTest {
 			"${message.text}",
 		)
 		click(confirm, DialogInterface.BUTTON_POSITIVE)
+		assertNull(activity.activeDownloadedFilesDialog)
 		assertFiles(false, false, false, true)
 		assertEquals(1, ShadowToast.shownToastCount())
 		assertEquals(
@@ -86,8 +87,16 @@ class ConnectorDownloadedFilesRemoveAllTest {
 
 	@Test fun cancelRemovesNothing() {
 		click(openConfirmation(), DialogInterface.BUTTON_NEGATIVE)
+		assertNull(activity.activeDownloadedFilesDialog)
 		assertFiles(true, true, true, true)
 		assertEquals(0, ShadowToast.shownToastCount())
+	}
+
+	@Test fun backOnTheConfirmationReleasesIt() {
+		openConfirmation().onBackPressed()
+		idle()
+		assertNull(activity.activeDownloadedFilesDialog)
+		assertFiles(true, true, true, true)
 	}
 
 	@Test fun failuresAreCountedAndTheRestAreRemoved() {
@@ -108,7 +117,7 @@ class ConnectorDownloadedFilesRemoveAllTest {
 		val confirm = openConfirmation()
 		Mockito.`when`(connector.isEnabled()).thenReturn(false)
 		click(confirm, DialogInterface.BUTTON_POSITIVE)
-		activity.activeDownloadedFilesDialog = null
+		assertNull(activity.activeDownloadedFilesDialog)
 		Mockito.`when`(connector.isEnabled()).thenReturn(true)
 		activity.showDownloadedFiles()
 		idle()

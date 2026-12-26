@@ -5608,6 +5608,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			.setNegativeButton(R.string.cancel, null)
 			.create()
+		dialog.setOnDismissListener {
+			if (activeDownloadedFilesDialog === dialog) {
+				activeDownloadedFilesDialog = null
+			}
+		}
 		// Tracked like the list itself, so session teardown dismisses it.
 		activeDownloadedFilesDialog = dialog
 		dialog.show()
