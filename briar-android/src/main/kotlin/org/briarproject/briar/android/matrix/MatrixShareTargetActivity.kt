@@ -18,6 +18,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.Spinner
 import android.widget.TextView
@@ -67,8 +68,9 @@ import org.briarproject.briar.api.connector.ConnectorThread
  * A single file of an application (MX-307), video, audio (MX-359) or text (MX-360) type is
  * confirmed, sent and retried the same way, within the connector's file size limit and under a
  * neutral name. A text share that also carries usable text is drafted as text instead.
- * Up to [MAX_IMAGES] images shared at once (MX-335) are confirmed once and sent in order without a
- * preview or Retry; failures are counted and reported.
+ * Up to [MAX_IMAGES] images shared at once (MX-335) are confirmed once and sent in order without
+ * Retry; failures are counted and reported. The confirmation shows a row of their thumbnails
+ * (MX-362), leaving out any that cannot be decoded.
  * The share intent is never modified.
  */
 class MatrixShareTargetActivity : BriarActivity() {
@@ -524,6 +526,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		}
 		val image = (content as? SharedContent.Stream)?.takeUnless { it.isFile || it.batch }
 		val preview = image?.let { imagePreview() }
+		val thumbnails = batch?.let { imageThumbnails(it.uris.size) }.orEmpty()
 		val dismissed = AtomicBoolean()
 		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 			.setTitle(R.string.matrix_share_confirm_title)
@@ -557,11 +560,15 @@ class MatrixShareTargetActivity : BriarActivity() {
 				dismissed.set(true)
 				if (activeConfirmDialog === it) activeConfirmDialog = null
 			}
-		(editor ?: preview)?.let { builder.setView(padded(it)) }
+		val row = thumbnails.takeIf { it.isNotEmpty() }?.let(::thumbnailRow)
+		(editor ?: preview ?: row)?.let { builder.setView(padded(it)) }
 		val dialog = builder.show()
 		activeConfirmDialog = dialog
 		editor?.let { rejectBlank(it, dialog.getButton(AlertDialog.BUTTON_POSITIVE)) }
-		if (image != null && preview != null) loadPreview(image.uris[0], preview, dialog, dismissed)
+		if (image != null && preview != null) {
+			loadPreviews(image.uris, listOf(preview), dialog, dismissed)
+		}
+		if (batch != null) loadPreviews(batch.uris, thumbnails, dialog, dismissed)
 		val file = (content as? SharedContent.Stream)?.takeIf { it.isFile }
 		if (file != null) loadFileDetails(file.uris[0], thread, dialog, dismissed)
 	}
@@ -610,10 +617,36 @@ class MatrixShareTargetActivity : BriarActivity() {
 		visibility = View.GONE
 	}
 
-	/** Decodes off the UI thread; a [dialog] that is gone or replaced gets no picture. */
-	private fun loadPreview(
-		uri: Uri,
-		preview: ImageView,
+	/** One hidden view per shared image, each shown once its own thumbnail has been decoded. */
+	private fun imageThumbnails(count: Int): List<ImageView> = List(count) { index ->
+		ImageView(this).apply {
+			scaleType = ImageView.ScaleType.CENTER_CROP
+			contentDescription =
+				getString(R.string.matrix_share_thumbnail_preview, index + 1, count)
+			visibility = View.GONE
+		}
+	}
+
+	/** Room for [MAX_IMAGES] equal cells, so a few thumbnails are not stretched across it. */
+	private fun thumbnailRow(thumbnails: List<ImageView>) = LinearLayout(this).apply {
+		id = R.id.matrixShareThumbnails
+		weightSum = MAX_IMAGES.toFloat()
+		val height = (THUMBNAIL_HEIGHT_DP * resources.displayMetrics.density).toInt()
+		val gap = (THUMBNAIL_GAP_DP * resources.displayMetrics.density).toInt()
+		thumbnails.forEach {
+			val params = LinearLayout.LayoutParams(0, height, 1f)
+			params.marginEnd = gap
+			addView(it, params)
+		}
+	}
+
+	/**
+	 * Decodes [uris] into [previews] one at a time off the UI thread; a [dialog] that is gone or
+	 * replaced gets no more pictures.
+	 */
+	private fun loadPreviews(
+		uris: List<Uri>,
+		previews: List<ImageView>,
 		dialog: AlertDialog,
 		dismissed: AtomicBoolean,
 	) {
@@ -621,14 +654,16 @@ class MatrixShareTargetActivity : BriarActivity() {
 		// Without a preview the text-only confirmation still works, so failures are dropped.
 		runCatching {
 			ioExecutor.execute {
-				if (dismissed.get()) return@execute
-				val bitmap = runCatching {
-					resolver.openInputStream(uri)?.use(::decodePreview)
-				}.getOrNull() ?: return@execute
-				runOnUiThread {
-					if (!isFinishing && !isDestroyed && activeConfirmDialog === dialog) {
-						preview.setImageBitmap(bitmap)
-						preview.visibility = View.VISIBLE
+				for ((uri, preview) in uris.zip(previews)) {
+					if (dismissed.get()) return@execute
+					val bitmap = runCatching {
+						resolver.openInputStream(uri)?.use(::decodePreview)
+					}.getOrNull() ?: continue
+					runOnUiThread {
+						if (!isFinishing && !isDestroyed && activeConfirmDialog === dialog) {
+							preview.setImageBitmap(bitmap)
+							preview.visibility = View.VISIBLE
+						}
 					}
 				}
 			}
@@ -814,6 +849,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 		private const val LINE_BREAKS = "\n\u000B\u000C\r\u0085\u2028\u2029"
 		internal const val PREVIEW_MAX_DIMENSION = 480
 		private const val PREVIEW_MAX_HEIGHT_DP = 200
+		private const val THUMBNAIL_HEIGHT_DP = 56
+		private const val THUMBNAIL_GAP_DP = 4
 		private val SERVER_NAME_PATTERN =
 			Regex("(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?")
 

@@ -19,6 +19,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.Spinner
 import android.widget.TextView
@@ -2277,5 +2278,93 @@ class MatrixShareTargetActivityTest {
 		shadowOf(activity.mainLooper).idle()
 		assertFalse(activity.isFinishing)
 		assertEquals(2, connector.sentImages.size)
+	}
+
+	private fun thumbnails(activity: MatrixShareTargetActivity): List<ImageView> {
+		val row = activity.getActiveConfirmDialog()!!
+			.findViewById<LinearLayout>(R.id.matrixShareThumbnails)!!
+		return (0 until row.childCount).map { row.getChildAt(it) as ImageView }
+	}
+
+	/** Valid synthetic PNGs; [onOpen] is told each one's position before it is read. */
+	private fun pngUris(count: Int, onOpen: (Int) -> Unit): List<Uri> {
+		val bytes = png(2000, 1000)
+		return (1..count).map { number ->
+			val uri = Uri.parse("content://synthetic.images/thumbnail/$number")
+			shadowOf(application.contentResolver).registerInputStreamSupplier(uri) {
+				onOpen(number)
+				bytes.inputStream()
+			}
+			uri
+		}
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun multipleShareShowsFiveThumbnailsAndSkipsAnUnreadableOne() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		val uris = pngUris(5) { if (it == 2) throw SecurityException("revoked") }
+		val activity = launchImage(
+			Uri.EMPTY,
+			Executor { if (queue) tasks.add(it) else it.run() },
+			batchShare(uris),
+		).get()
+		queue = true
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertEquals(List(5) { View.GONE }, thumbnails(activity).map { it.visibility })
+
+		tasks.single().run()
+		shadowOf(activity.mainLooper).idle()
+
+		val shown = thumbnails(activity)
+		assertEquals(
+			listOf(View.VISIBLE, View.GONE, View.VISIBLE, View.VISIBLE, View.VISIBLE),
+			shown.map { it.visibility },
+		)
+		assertNull(shown[1].drawable)
+		val bitmap = (shown[4].drawable as BitmapDrawable).bitmap
+		val limit = MatrixShareTargetActivity.PREVIEW_MAX_DIMENSION
+		assertTrue(bitmap.width in 1..limit && bitmap.height in 1..limit)
+		assertTrue(
+			activity.getActiveConfirmDialog()!!
+				.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled,
+		)
+		assertTrue(connector.sentImages.isEmpty())
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun dismissDuringThumbnailDecodeStopsReadingAndShowsNothingLate() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		val opened = mutableListOf<Int>()
+		var onSecond = {}
+		val uris = pngUris(3) {
+			opened.add(it)
+			if (it == 2) onSecond()
+		}
+		val activity = launchImage(
+			Uri.EMPTY,
+			Executor { if (queue) tasks.add(it) else it.run() },
+			batchShare(uris),
+		).get()
+		queue = true
+		shadowOf(rooms(activity)).performItemClick(0)
+		val stale = thumbnails(activity)
+		onSecond = {
+			activity.getActiveConfirmDialog()!!
+				.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+			shadowOf(activity.mainLooper).idle()
+		}
+		tasks.single().run()
+		shadowOf(activity.mainLooper).idle()
+
+		assertEquals(listOf(1, 2), opened)
+		assertNull(stale[1].drawable)
+		assertNull(stale[2].drawable)
+		assertTrue(connector.sentImages.isEmpty())
 	}
 }
