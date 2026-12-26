@@ -125,6 +125,11 @@ internal object ConnectorForwardTargetPicker {
 			override fun areAllItemsEnabled() = false
 			override fun isEnabled(position: Int) = visibleTargets.isNotEmpty()
 		}
+		// A live region, so screen readers announce the count when a filter changes it.
+		val roomCount = TextView(context).apply {
+			id = R.id.connectorForwardRoomCount
+			accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+		}
 		fun updateResults(query: String) {
 			val visible = snapshot.indices.filter {
 				(selectedServer == null || domains[it] == selectedServer) &&
@@ -135,6 +140,12 @@ internal object ConnectorForwardTargetPicker {
 						)
 			}
 			visibleTargets = visible.map { snapshot[it] }
+			roomCount.text = context.resources.getQuantityString(
+				R.plurals.connector_forward_room_count,
+				snapshot.size,
+				visible.size,
+				snapshot.size,
+			)
 			adapter.clear()
 			if (visibleTargets.isEmpty()) {
 				adapter.add(context.getString(R.string.connector_forward_filter_no_matches))
@@ -193,6 +204,7 @@ internal object ConnectorForwardTargetPicker {
 					}
 				}
 			}
+			addView(roomCount)
 			addView(
 				list,
 				LinearLayout.LayoutParams(

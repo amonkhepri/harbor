@@ -9,6 +9,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ListView
 import android.widget.Spinner
+import android.widget.TextView
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
@@ -823,7 +824,7 @@ class ConnectorForwardTargetPickerTest {
 
 		targets = rooms.take(2) + createThread("!gc:c.org", "GC", isDirect = false)
 		val fourth = recreate(third)
-		assertFilters(fourth, server = 0, kind = 2, shown = 2)
+		assertFilters(fourth, server = 0, kind = 2, shown = 2, total = 3)
 		// The dropped server does not come back with its rooms.
 		targets = rooms
 		assertFilters(recreate(fourth), server = 0, kind = 2, shown = 2)
@@ -864,12 +865,15 @@ class ConnectorForwardTargetPickerTest {
 		server: Int,
 		kind: Int,
 		shown: Int,
+		total: Int = 4,
 	) {
 		val serverSpinner = spinner(from, R.id.connectorForwardServerFilter)
 		assertEquals(server, serverSpinner.selectedItemPosition)
 		assertEquals(kind, spinner(from, R.id.connectorForwardKindFilter).selectedItemPosition)
 		val picker = from.get().getActiveForwardDialog()!!
 		assertEquals(shown, picker.findViewById<ListView>(android.R.id.list)!!.adapter.count)
+		val count = picker.findViewById<TextView>(R.id.connectorForwardRoomCount)!!
+		assertEquals("$shown of $total rooms", count.text.toString())
 	}
 
 	private fun syntheticSource() = ConnectorMessage(
