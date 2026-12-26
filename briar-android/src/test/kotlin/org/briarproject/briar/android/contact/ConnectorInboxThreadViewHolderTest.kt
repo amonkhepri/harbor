@@ -345,7 +345,7 @@ class ConnectorInboxThreadViewHolderTest {
 	}
 
 	@Test
-	fun longPressCopiesRoomIdOfJoinedMatrixRowsOnlyAcrossRecycling() {
+	fun longPressCopiesRoomIdOfMatrixRowsOnlyAcrossRecycling() {
 		val controller = Robolectric.buildActivity(Activity::class.java)
 		val activity = controller.get()
 		activity.setTheme(R.style.BriarTheme)
@@ -363,7 +363,6 @@ class ConnectorInboxThreadViewHolderTest {
 		fun clip() = clipboard.primaryClip!!.getItemAt(0).text.toString()
 		val room = matrixItem(null).copy(connectorThreadId = "!first:example.org")
 		val others = listOf(
-			room.copy(isInvited = true),
 			room.copy(connectorSource = ConnectorSources.TELEGRAM),
 			room.copy(connectorSource = ConnectorSource("messenger", "Messenger")),
 		)
@@ -451,7 +450,8 @@ class ConnectorInboxThreadViewHolderTest {
 		assertTrue(leaveMenu.performIdentifierAction(leaveMenu.getItem(1).itemId, 0))
 		assertEquals(listOf("!first:example.org"), leftRooms)
 		bindLeave(FakeConnectorInboxThreadItem(ConnectorSources.MATRIX, "!i:e", isInvited = true))
-		assertFalse(view.performLongClick())
+		assertTrue(view.performLongClick())
+		assertNull(holder.copyMenu!!.menu.findItem(R.string.connector_leave_room))
 
 		val toggled = mutableListOf<Boolean?>()
 		var canMute = true
@@ -481,6 +481,35 @@ class ConnectorInboxThreadViewHolderTest {
 		holder.copyMenu!!.setOnDismissListener { dismissed = true }
 		bindMute(room.copy(isMuted = true))
 		assertTrue(dismissed)
+
+		val invitation = room.copy(isInvited = true, isMuted = true)
+		dismissed = false
+		assertTrue(view.performLongClick())
+		holder.copyMenu!!.setOnDismissListener { dismissed = true }
+		fun bindInvitation(item: ConnectorInboxThreadItem) {
+			val unexpected: (ConnectorInboxThreadItem) -> Unit = { error("Unexpected action") }
+			holder.bind(
+				item, { _, _ -> clicks++ }, unexpected, { true }, unexpected, { true },
+				unexpected, { true }, unexpected, { true },
+			)
+		}
+		bindInvitation(invitation)
+		assertTrue(dismissed)
+		assertTrue(view.performLongClick())
+		val inviteMenu = holder.copyMenu!!.menu
+		assertEquals(1, inviteMenu.size())
+		assertTrue(inviteMenu.performIdentifierAction(R.string.matrix_inbox_copy_room_id, 0))
+		assertEquals(invitation.connectorThreadId, clip())
+
+		assertTrue(view.performLongClick())
+		dismissed = false
+		holder.copyMenu!!.setOnDismissListener { dismissed = true }
+		bindInvitation(invitation.copy(connectorThreadId = "!other:example.org"))
+		assertTrue(dismissed)
+		assertTrue(view.performLongClick())
+		bind(room.copy(connectorSource = ConnectorSources.TELEGRAM))
+		assertFalse(view.isLongClickable)
+		assertFalse(view.performLongClick())
 	}
 
 	@After

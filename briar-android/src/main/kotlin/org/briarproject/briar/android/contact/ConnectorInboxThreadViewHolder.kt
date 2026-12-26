@@ -49,6 +49,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 	internal var copyMenu: PopupMenu? = null
 		private set
 	private var copyMenuRoomId: String? = null
+	private var copyMenuInvited = false
 	private var copyMenuMuted: Boolean? = null
 
 	fun bind(
@@ -226,10 +227,15 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		canLeave: (ConnectorInboxThreadItem) -> Boolean,
 	) {
 		val roomId = item.connectorThreadId.takeIf {
-			!item.isInvited && item.connectorSource.id == ConnectorSources.MATRIX_ID
+			item.connectorSource.id == ConnectorSources.MATRIX_ID
 		}
 		// An open menu must not stay anchored to a row that now shows something else
-		if (roomId != copyMenuRoomId || item.isMuted != copyMenuMuted) copyMenu?.dismiss()
+		if (roomId != copyMenuRoomId ||
+			item.isMuted != copyMenuMuted ||
+			item.isInvited != copyMenuInvited
+		) {
+			copyMenu?.dismiss()
+		}
 		if (roomId == null) {
 			itemView.setOnLongClickListener(null)
 			// Setting a listener, even null, makes the view long-clickable
@@ -270,14 +276,14 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			copyRoomId(roomId)
 			true
 		}
-		if (onMarkRead != null && canMarkRead(item)) {
+		if (!item.isInvited && onMarkRead != null && canMarkRead(item)) {
 			val readId = R.string.matrix_inbox_mark_read
 			popup.menu.add(0, readId, 0, readId).setOnMenuItemClickListener {
 				onMarkRead(item)
 				true
 			}
 		}
-		if (onMarkUnread != null && canMarkUnread(item)) {
+		if (!item.isInvited && onMarkUnread != null && canMarkUnread(item)) {
 			val markId = R.string.matrix_inbox_mark_unread
 			popup.menu.add(0, markId, 0, markId).setOnMenuItemClickListener {
 				onMarkUnread(item)
@@ -285,14 +291,14 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			}
 		}
 		val muted = item.isMuted
-		if (muted != null && onToggleMute != null && canToggleMute(item)) {
+		if (!item.isInvited && muted != null && onToggleMute != null && canToggleMute(item)) {
 			val muteId = if (muted) R.string.matrix_inbox_unmute else R.string.matrix_inbox_mute
 			popup.menu.add(0, muteId, 0, muteId).setOnMenuItemClickListener {
 				onToggleMute(item)
 				true
 			}
 		}
-		if (onLeave != null && canLeave(item)) {
+		if (!item.isInvited && onLeave != null && canLeave(item)) {
 			val leaveId = R.string.connector_leave_room
 			popup.menu.add(0, leaveId, 0, leaveId).setOnMenuItemClickListener {
 				onLeave(item)
@@ -301,6 +307,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		}
 		copyMenu = popup
 		copyMenuRoomId = roomId
+		copyMenuInvited = item.isInvited
 		copyMenuMuted = muted
 		popup.show()
 	}
