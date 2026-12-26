@@ -273,7 +273,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	private val tags = HashSet<String>()
 
 	// In memory only: an alert that outlived its process has no session to act in.
-	private val replies = HashMap<String, MatrixNotificationReply>()
+	private val replies = HashMap<String, MutableList<MatrixNotificationReply>>()
 	private val markReadActions = HashMap<String, MatrixMarkRead>()
 
 	@Synchronized
@@ -287,22 +287,23 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		val tag = "$ROOM_TAG_PREFIX$room"
 		if (!postTag(application, tag, notification)) return
 		reply?.open = notification.contentIntent
+		// A replaced alert's reply may still arrive, so replies last until the room is cancelled.
+		if (reply != null) replies.getOrPut(tag) { mutableListOf() }.add(reply)
 		// An alert without an action must not inherit the one it replaces.
-		if (reply == null) replies.remove(tag) else replies[tag] = reply
 		if (markRead == null) markReadActions.remove(tag) else markReadActions[tag] = markRead
 	}
 
 	fun reply(room: String, action: String?, text: String, done: () -> Unit) {
 		val tag = "$ROOM_TAG_PREFIX$room"
 		val reply = synchronized(this) {
-			replies[tag]?.takeIf { it.id == action && it.claim() }
+			replies[tag]?.firstOrNull { it.id == action && it.claim() }
 		} ?: return done()
-		reply.send(text) { kept ->
+		reply.send(text) { sent ->
 			try {
 				synchronized(this) {
 					val application = app
-					if (replies[tag] !== reply) return@synchronized
-					if (!kept || application == null) return@synchronized cancelTag(tag)
+					if (replies[tag]?.lastOrNull() !== reply) return@synchronized
+					if (sent || application == null) return@synchronized cancelTag(tag)
 					post(application, room, reply.failedAlert(application))
 				}
 			} finally {

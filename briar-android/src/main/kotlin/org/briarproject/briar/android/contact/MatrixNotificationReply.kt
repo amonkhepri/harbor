@@ -68,15 +68,16 @@ internal class MatrixNotificationReply(
 
 	private fun canSend() = signedIn() && current() && !component.lockManager().isLocked
 
-	/** [done] is told whether the text was not sent and is now the room's draft. */
+	/** [done] is told whether the text was sent. */
 	fun send(text: String, done: (Boolean) -> Unit) {
 		val main = Handler(Looper.getMainLooper())
 		fun complete(sent: Boolean) {
-			val kept = !sent && signedIn()
 			try {
-				if (kept) ConnectorDraftStore.appendUnsentDraft(MATRIX_ID, room, text, number)
+				if (!sent && signedIn()) {
+					ConnectorDraftStore.appendUnsentDraft(MATRIX_ID, room, text, number)
+				}
 			} finally {
-				done(kept)
+				done(sent)
 			}
 		}
 		if (!canSend()) return complete(false)

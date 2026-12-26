@@ -16,6 +16,14 @@ import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.api.connector.ConnectorSources.MATRIX_ID
 import org.briarproject.briar.api.connector.ConnectorTextSender
+import org.briarproject.briar.api.matrix.MatrixAuthSession
+import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
+import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.NONE
+import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.SESSION_EXPIRED
+import org.briarproject.briar.api.matrix.MatrixAuthState
+import org.briarproject.briar.matrix.MatrixMessageSendClient
+import org.briarproject.briar.matrix.MatrixRoomConnector
+import org.briarproject.briar.matrix.MatrixRoomSnapshotClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,8 +63,12 @@ class MatrixNotificationReplyTest {
 		intent = post("room")
 	}
 
-	private fun post(room: String): Intent {
-		val reply = MatrixNotificationReply(component, room, sender) { current }
+	private fun post(
+		room: String,
+		via: ConnectorTextSender = sender,
+		live: () -> Boolean = { current },
+	): Intent {
+		val reply = MatrixNotificationReply(component, room, via, live)
 		val action = reply.action(app)
 		val open = createMatrixRoomPendingIntent(app, room, null)
 		val notification = Notification.Builder(
@@ -117,33 +129,61 @@ class MatrixNotificationReplyTest {
 		assertTrue(work.isEmpty())
 	}
 
-	@Test fun signedOutAccountOrMatrixLogoutNeitherSendsNorSaves() {
-		deliver()
-		Mockito.`when`(component.accountManager().hasDatabaseKey()).thenReturn(false)
-		runWorker()
-		deliver(target = post("room"))
-		assertTrue(manager.activeNotifications.isEmpty())
-		Mockito.`when`(component.accountManager().hasDatabaseKey()).thenReturn(true)
-		val stale = post("room")
-		ConnectorDraftStore.clearSource(MATRIX_ID)
-		current = false
-		deliver(target = stale)
-		Mockito.verifyNoInteractions(sender)
-		assertNull(ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+	// Every unsent reply says so; its text is kept only while signed in and not logged out.
+	@Test fun unsentRepliesFromARealConnector() {
+		val auth = Mockito.mock(MatrixAuthSession::class.java)
+		val rooms = Mockito.mock(MatrixRoomSnapshotClient::class.java, Mockito.RETURNS_DEEP_STUBS)
+		val client = Mockito.mock(MatrixMessageSendClient::class.java)
+		val connector = MatrixRoomConnector(rooms, auth, Mockito.mock(), client, Mockito.mock())
+		Mockito.`when`(rooms.prepareRoomNotifications("room")!!.isCurrent()).thenReturn(true)
+		fun session(state: MatrixAuthState, error: RecoverableErrorDetail = NONE) {
+			Mockito.`when`(auth.getSnapshot()).thenReturn(MatrixAuthSession.Snapshot(state, error))
+		}
+		fun signedIn(value: Boolean) {
+			Mockito.`when`(component.accountManager().hasDatabaseKey()).thenReturn(value)
+		}
+		Mockito.`when`(client.sendTextMessage("room", text)).thenReturn(false)
+		for (row in listOf("signedOut", "loggedOut", "expired", "locked", "refused")) {
+			ConnectorDraftStore.clearAll()
+			signedIn(true)
+			session(MatrixAuthState.READY)
+			val preferences = connector.prepareRoomNotifications("room")!!
+			val target = post("room", connector, preferences::isCurrent)
+			Mockito.`when`(component.lockManager().isLocked).thenReturn(row == "locked")
+			if (row == "signedOut") signedIn(false)
+			if (row == "expired") session(MatrixAuthState.RECOVERABLE_ERROR, SESSION_EXPIRED)
+			if (row == "loggedOut") {
+				ConnectorDraftStore.clearSource(MATRIX_ID)
+				session(MatrixAuthState.CREDENTIAL_ENTRY)
+			}
+			deliver(target = target)
+			if (row == "refused") runWorker()
+			val kept = text.takeUnless { row == "signedOut" || row == "loggedOut" }
+			assertEquals(row, kept, ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+			val alert = manager.activeNotifications.single().notification
+			val shown = alert.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+			val failed = app.getString(org.briarproject.briar.R.string.matrix_alert_reply_failed)
+			assertEquals(row, failed, shown)
+			assertEquals(createMatrixRoomPendingIntent(app, "room", null), alert.contentIntent)
+			assertNull(alert.actions)
+		}
+		Mockito.verify(client).sendTextMessage("room", text)
 	}
 
-	@Test fun expiredSessionKeepsTheDraftAndSaysNotSent() {
-		deliver()
-		current = false
-		runWorker()
-		deliver(target = post("room"))
-		Mockito.verifyNoInteractions(sender)
-		assertEquals("$text\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
-		val alert = manager.activeNotifications.single().notification
-		val shown = alert.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
-		assertEquals(app.getString(org.briarproject.briar.R.string.matrix_alert_reply_failed), shown)
-		assertEquals(createMatrixRoomPendingIntent(app, "room", null), alert.contentIntent)
-		assertNull(alert.actions)
+	@Test fun replacedAlertStillDeliversItsReplyOnce() {
+		for (sent in listOf(false, true)) {
+			work.clear()
+			ConnectorDraftStore.clearAll()
+			Mockito.`when`(sender.sendText("room", text)).thenReturn(sent)
+			val replaced = post("room")
+			post("room")
+			deliver(target = replaced)
+			deliver(target = replaced)
+			runWorker()
+			assertEquals(text.takeUnless { sent }, ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+			val newer = manager.activeNotifications.single().notification
+			assertNull(newer.extras.getCharSequence(Notification.EXTRA_TEXT))
+		}
 	}
 
 	@Test fun lockBlocksQueuedAndNewSendsAndKeepsDrafts() {
