@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_direct_invitation">Direct chat invitation</string>
+	<string name="matrix_direct_invitation_with_topic">Direct chat invitation: %1$s</string>
+	<string name="matrix_group_invitation">Group room invitation</string>
+	<string name="matrix_group_invitation_with_topic">Group room invitation: %1$s</string>
+</resources>

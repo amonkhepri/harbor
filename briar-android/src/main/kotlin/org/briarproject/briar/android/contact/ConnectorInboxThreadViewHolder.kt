@@ -169,15 +169,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		preview.text = when {
 			draft != null ->
 				preview.resources.getString(R.string.matrix_inbox_draft_preview, draft)
-			item.isInvited ->
-				if (item.hasPreviewText() && item.previewText.isNotBlank()) {
-					preview.resources.getString(
-						R.string.connector_thread_invitation_with_topic,
-						previewText(preview.resources, item),
-					)
-				} else {
-					preview.resources.getString(R.string.connector_thread_invitation)
-				}
+			item.isInvited -> invitationPreview(preview.resources, item)
 			item.previewType == ConnectorMessageType.PHOTO &&
 				item.connectorSource == ConnectorSources.TELEGRAM &&
 				item.hasPreviewText() &&
@@ -410,6 +402,24 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			val latestActivityMillis = item.latestActivityMillis
 			if (item.isInvited || latestActivityMillis <= 0) return ""
 			return formatDate(context, latestActivityMillis)
+		}
+
+		fun invitationPreview(resources: Resources, item: ConnectorInboxThreadItem): String {
+			val direct = item.isDirect.takeIf { item.connectorSource.id == ConnectorSources.MATRIX_ID }
+			if (item.hasPreviewText() && item.previewText.isNotBlank()) {
+				val format = when (direct) {
+					true -> R.string.matrix_direct_invitation_with_topic
+					false -> R.string.matrix_group_invitation_with_topic
+					null -> R.string.connector_thread_invitation_with_topic
+				}
+				return resources.getString(format, previewText(resources, item))
+			}
+			val label = when (direct) {
+				true -> R.string.matrix_direct_invitation
+				false -> R.string.matrix_group_invitation
+				null -> R.string.connector_thread_invitation
+			}
+			return resources.getString(label)
 		}
 
 		fun previewText(resources: Resources, item: ConnectorInboxThreadItem): CharSequence =
