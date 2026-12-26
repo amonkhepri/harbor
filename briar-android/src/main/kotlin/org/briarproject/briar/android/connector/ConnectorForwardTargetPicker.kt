@@ -6,6 +6,7 @@ import android.text.TextWatcher
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -130,7 +131,13 @@ internal object ConnectorForwardTargetPicker {
 			id = R.id.connectorForwardRoomCount
 			accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
 		}
+		val clear = Button(context).apply {
+			id = R.id.connectorForwardClear
+			setText(R.string.connector_forward_clear)
+		}
 		fun updateResults(query: String) {
+			val filtered = query.isNotEmpty() || selectedServer != null || selectedDirect != null
+			clear.visibility = if (filtered) View.VISIBLE else View.GONE
 			val visible = snapshot.indices.filter {
 				(selectedServer == null || domains[it] == selectedServer) &&
 					(selectedDirect == null || snapshot[it].isDirect == selectedDirect) &&
@@ -204,6 +211,16 @@ internal object ConnectorForwardTargetPicker {
 					}
 				}
 			}
+			val spinners = listOf(R.id.connectorForwardServerFilter, R.id.connectorForwardKindFilter)
+				.mapNotNull { findViewById<Spinner>(it) }
+			clear.setOnClickListener {
+				// Spinner callbacks arrive later, so reset the filter state before the text.
+				selectedServer = null
+				selectedDirect = null
+				spinners.forEach { it.setSelection(0) }
+				search.setText("")
+			}
+			addView(clear)
 			addView(roomCount)
 			addView(
 				list,
