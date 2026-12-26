@@ -3778,10 +3778,27 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (visible && attachButton.visibility == View.VISIBLE) composeImageInserter else null
 	}
 
-	/** Ctrl+Enter sends and plain Escape cancels a reply once per press. */
+	/** Ctrl+Enter sends, Escape cancels a reply and Up edits the last eligible message. */
 	internal fun bindSendShortcut() {
 		var escapeHeld = false
 		composeText.setOnKeyListener { _, keyCode, event ->
+			if (keyCode == KeyEvent.KEYCODE_DPAD_UP &&
+				event.action == KeyEvent.ACTION_DOWN &&
+				event.repeatCount == 0 &&
+				event.hasNoModifiers() &&
+				composeText.length() == 0 &&
+				connector is ConnectorMessageEditor &&
+				!supportFragmentManager.isStateSaved
+			) {
+				val target = messageState.messages.lastOrNull {
+					it.connectorThreadId == threadId &&
+						it.isOutgoing &&
+						it.localEchoStatus == null &&
+						it.type == ConnectorMessageType.TEXT
+				} ?: return@setOnKeyListener false
+				showEditDialog(target)
+				return@setOnKeyListener true
+			}
 			if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
 				if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
 					escapeHeld = event.hasNoModifiers() && replyTarget != null && !sendInFlight
@@ -4870,16 +4887,20 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private fun showEditDialog(item: ConnectorConversationMessageItem) {
+		ConnectorEditMessageDialogFragment.newInstance(
+			item.connectorThreadId,
+			item.connectorMessageId,
+			item.text,
+		)
+			.show(supportFragmentManager, ConnectorEditMessageDialogFragment.TAG)
+	}
+
 	private fun onDeleteMessageClicked(item: ConnectorConversationMessageItem) {
 		if (threadId.isEmpty()) return
 		// MX-058: own text messages open an edit dialog that also offers Delete when supported.
 		if (connector is ConnectorMessageEditor && item.type == ConnectorMessageType.TEXT) {
-			ConnectorEditMessageDialogFragment.newInstance(
-				item.connectorThreadId,
-				item.connectorMessageId,
-				item.text,
-			)
-				.show(supportFragmentManager, ConnectorEditMessageDialogFragment.TAG)
+			showEditDialog(item)
 			return
 		}
 		// MX-020: Prompt to delete an outgoing message
