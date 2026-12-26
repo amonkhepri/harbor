@@ -1,5 +1,6 @@
 package org.briarproject.briar.android.contact
 
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -12,6 +13,8 @@ import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState.RU
 import org.briarproject.briar.R
 import org.briarproject.briar.android.AndroidComponent
 import org.briarproject.briar.android.connector.ConnectorDraftStore
+import org.briarproject.briar.android.util.BriarNotificationBuilder
+import org.briarproject.briar.api.android.AndroidNotificationManager.CONTACT_CHANNEL_ID
 import org.briarproject.briar.api.connector.ConnectorSources.MATRIX_ID
 import org.briarproject.briar.api.connector.ConnectorTextSender
 
@@ -23,6 +26,10 @@ internal class MatrixNotificationReply(
 ) {
 	val id = "matrix-reply:" + UUID.randomUUID()
 	private var claimed = false
+	var open: PendingIntent? = null
+
+	// Taken when the alert is prepared, so a later logout also drops a reply typed after it.
+	private val number = ConnectorDraftStore.nextSend()
 
 	// Called under the posted-alert lock. A replacement gets a fresh PendingIntent identity.
 	fun claim(): Boolean {
@@ -46,22 +53,30 @@ internal class MatrixNotificationReply(
 			.build()
 	}
 
-	private fun activeSession() = component.lifecycleManager().lifecycleState == RUNNING &&
-		component.accountManager().hasDatabaseKey() &&
-		current()
+	fun failedAlert(context: Context): Notification =
+		BriarNotificationBuilder(context, CONTACT_CHANNEL_ID)
+			.setSmallIcon(R.drawable.notification_private_message)
+			.setContentTitle(context.getString(R.string.app_name))
+			.setContentText(context.getString(R.string.matrix_alert_reply_failed))
+			.setContentIntent(open)
+			.setOnlyAlertOnce(true)
+			.build()
 
-	private fun canSend() = activeSession() && !component.lockManager().isLocked
+	// An expired Matrix session may not send, but its text is still kept.
+	private fun signedIn() = component.lifecycleManager().lifecycleState == RUNNING &&
+		component.accountManager().hasDatabaseKey()
 
-	fun send(text: String, done: () -> Unit) {
-		val number = ConnectorDraftStore.nextSend()
+	private fun canSend() = signedIn() && current() && !component.lockManager().isLocked
+
+	/** [done] is told whether the text was not sent and is now the room's draft. */
+	fun send(text: String, done: (Boolean) -> Unit) {
 		val main = Handler(Looper.getMainLooper())
 		fun complete(sent: Boolean) {
+			val kept = !sent && signedIn()
 			try {
-				if (!sent && activeSession()) {
-					ConnectorDraftStore.appendUnsentDraft(MATRIX_ID, room, text, number)
-				}
+				if (kept) ConnectorDraftStore.appendUnsentDraft(MATRIX_ID, room, text, number)
 			} finally {
-				done()
+				done(kept)
 			}
 		}
 		if (!canSend()) return complete(false)

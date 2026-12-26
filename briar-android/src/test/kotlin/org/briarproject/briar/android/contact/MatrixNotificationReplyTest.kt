@@ -58,7 +58,11 @@ class MatrixNotificationReplyTest {
 	private fun post(room: String): Intent {
 		val reply = MatrixNotificationReply(component, room, sender) { current }
 		val action = reply.action(app)
-		val notification = Notification.Builder(app, "contacts").setSmallIcon(1).build()
+		val open = createMatrixRoomPendingIntent(app, room, null)
+		val notification = Notification.Builder(
+			app,
+			"contacts",
+		).setSmallIcon(1).setContentIntent(open).build()
 		MatrixPostedNotifications.post(app, room, notification, reply = reply)
 		return Intent(Shadows.shadowOf(action.actionIntent!!).savedIntent)
 	}
@@ -113,17 +117,33 @@ class MatrixNotificationReplyTest {
 		assertTrue(work.isEmpty())
 	}
 
-	@Test fun signedOutAccountOrSessionNeitherSendsNorSaves() {
-		Mockito.`when`(component.accountManager().hasDatabaseKey()).thenReturn(false)
+	@Test fun signedOutAccountOrMatrixLogoutNeitherSendsNorSaves() {
 		deliver()
-		Mockito.`when`(component.accountManager().hasDatabaseKey()).thenReturn(true)
+		Mockito.`when`(component.accountManager().hasDatabaseKey()).thenReturn(false)
+		runWorker()
 		deliver(target = post("room"))
+		assertTrue(manager.activeNotifications.isEmpty())
+		Mockito.`when`(component.accountManager().hasDatabaseKey()).thenReturn(true)
+		val stale = post("room")
+		ConnectorDraftStore.clearSource(MATRIX_ID)
+		current = false
+		deliver(target = stale)
+		Mockito.verifyNoInteractions(sender)
+		assertNull(ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+	}
+
+	@Test fun expiredSessionKeepsTheDraftAndSaysNotSent() {
+		deliver()
 		current = false
 		runWorker()
 		deliver(target = post("room"))
 		Mockito.verifyNoInteractions(sender)
-		assertEquals(1, work.size)
-		assertNull(ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+		assertEquals("$text\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+		val alert = manager.activeNotifications.single().notification
+		val shown = alert.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+		assertEquals(app.getString(org.briarproject.briar.R.string.matrix_alert_reply_failed), shown)
+		assertEquals(createMatrixRoomPendingIntent(app, "room", null), alert.contentIntent)
+		assertNull(alert.actions)
 	}
 
 	@Test fun lockBlocksQueuedAndNewSendsAndKeepsDrafts() {
@@ -153,7 +173,8 @@ class MatrixNotificationReplyTest {
 		val type = ConnectorConversationActivity::class.java
 		val activity = Robolectric.buildActivity(type, source).get()
 		val view = EditText(app).apply { setText(shown) }
-		fun set(name: String, value: Any) = type.getDeclaredField(name).apply { isAccessible = true }.set(activity, value)
+		fun set(name: String, value: Any) =
+			type.getDeclaredField(name).apply { isAccessible = true }.set(activity, value)
 		set("composeText", view)
 		set("threadId", "room")
 		set("sendButton", android.widget.Button(app))

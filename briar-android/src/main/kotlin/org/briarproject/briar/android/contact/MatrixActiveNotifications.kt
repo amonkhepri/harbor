@@ -286,6 +286,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	) {
 		val tag = "$ROOM_TAG_PREFIX$room"
 		if (!postTag(application, tag, notification)) return
+		reply?.open = notification.contentIntent
 		// An alert without an action must not inherit the one it replaces.
 		if (reply == null) replies.remove(tag) else replies[tag] = reply
 		if (markRead == null) markReadActions.remove(tag) else markReadActions[tag] = markRead
@@ -296,10 +297,13 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		val reply = synchronized(this) {
 			replies[tag]?.takeIf { it.id == action && it.claim() }
 		} ?: return done()
-		reply.send(text) {
+		reply.send(text) { kept ->
 			try {
 				synchronized(this) {
-					if (replies[tag] === reply) cancelTag(tag)
+					val application = app
+					if (replies[tag] !== reply) return@synchronized
+					if (!kept || application == null) return@synchronized cancelTag(tag)
+					post(application, room, reply.failedAlert(application))
 				}
 			} finally {
 				done()
