@@ -268,6 +268,7 @@ internal class MatrixMarkRead(val executor: Executor, val markRead: () -> Boolea
 internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbacks {
 	private const val ROOM_TAG_PREFIX = "matrix:"
 	private const val INVITE_TAG_PREFIX = "matrix-invite:"
+	private const val FAILED_TAG_PREFIX = "matrix-reply-failed:"
 
 	private var app: Application? = null
 	private val tags = HashSet<String>()
@@ -275,6 +276,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	// In memory only: an alert that outlived its process has no session to act in.
 	private val replies = HashMap<String, MutableList<MatrixNotificationReply>>()
 	private val markReadActions = HashMap<String, MatrixMarkRead>()
+	private var logouts = 0
 
 	@Synchronized
 	fun post(
@@ -287,7 +289,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		val tag = "$ROOM_TAG_PREFIX$room"
 		if (!postTag(application, tag, notification)) return
 		reply?.open = notification.contentIntent
-		// A replaced alert's reply may still arrive, so replies last until the room is cancelled.
+		// A replaced or removed alert's reply may still arrive, so replies last until logout.
 		if (reply != null) replies.getOrPut(tag) { mutableListOf() }.add(reply)
 		// An alert without an action must not inherit the one it replaces.
 		if (markRead == null) markReadActions.remove(tag) else markReadActions[tag] = markRead
@@ -295,16 +297,21 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 
 	fun reply(room: String, action: String?, text: String, done: () -> Unit) {
 		val tag = "$ROOM_TAG_PREFIX$room"
-		val reply = synchronized(this) {
-			replies[tag]?.firstOrNull { it.id == action && it.claim() }
+		val (reply, logout) = synchronized(this) {
+			replies[tag]?.firstOrNull { it.id == action && it.claim() }?.let { it to logouts }
 		} ?: return done()
 		reply.send(text) { sent ->
 			try {
 				synchronized(this) {
+					// Only an explicit logout may discard the outcome.
+					if (logout != logouts) return@synchronized
+					// A newer alert stays; the failure notice is separate from it.
+					if (replies[tag]?.lastOrNull() === reply) cancelTag(tag)
 					val application = app
-					if (replies[tag]?.lastOrNull() !== reply) return@synchronized
-					if (sent || application == null) return@synchronized cancelTag(tag)
-					post(application, room, reply.failedAlert(application))
+					if (!sent && application != null) {
+						val failed = reply.failedAlert(application)
+						postTag(application, "$FAILED_TAG_PREFIX$room", failed)
+					}
 				}
 			} finally {
 				done()
@@ -363,6 +370,8 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 
 	@Synchronized
 	fun cancelAll() {
+		logouts++
+		replies.clear()
 		tags.toList().forEach(::cancelTag)
 	}
 
@@ -383,7 +392,6 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 
 	private fun cancelTag(tag: String) {
 		val application = app ?: return
-		replies.remove(tag)
 		markReadActions.remove(tag)
 		if (tags.remove(tag)) NotificationManagerCompat.from(application).cancel(tag, 0)
 	}
@@ -400,6 +408,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		intent.getStringExtra(ConnectorConversationActivity.THREAD_ID)?.let {
 			cancelTag("$ROOM_TAG_PREFIX$it")
 			cancelTag("$INVITE_TAG_PREFIX$it")
+			cancelTag("$FAILED_TAG_PREFIX$it")
 		}
 	}
 

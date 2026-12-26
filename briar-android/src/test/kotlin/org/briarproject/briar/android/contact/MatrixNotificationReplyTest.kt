@@ -170,20 +170,59 @@ class MatrixNotificationReplyTest {
 		Mockito.verify(client).sendTextMessage("room", text)
 	}
 
-	@Test fun replacedAlertStillDeliversItsReplyOnce() {
-		for (sent in listOf(false, true)) {
-			work.clear()
-			ConnectorDraftStore.clearAll()
-			Mockito.`when`(sender.sendText("room", text)).thenReturn(sent)
-			val replaced = post("room")
-			post("room")
-			deliver(target = replaced)
-			deliver(target = replaced)
-			runWorker()
-			assertEquals(text.takeUnless { sent }, ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
-			val newer = manager.activeNotifications.single().notification
-			assertNull(newer.extras.getCharSequence(Notification.EXTRA_TEXT))
+	// Alert state before delivery or mid-send x send result: sent, or kept and reported.
+	@Test fun everyDeliveredReplyIsSentOrKeptAndReported() {
+		val failed = app.getString(org.briarproject.briar.R.string.matrix_alert_reply_failed)
+		for (state in listOf("latest", "replaced", "removed", "expired")) {
+			for ((midSend, sent) in listOf(false to false, false to true, true to false, true to true)) {
+				MatrixPostedNotifications.cancelAll()
+				ConnectorDraftStore.clearAll()
+				work.clear()
+				current = true
+				Mockito.`when`(sender.sendText("room", text)).thenReturn(sent)
+				val target = post("room")
+				fun change() {
+					if (state == "replaced") post("room")
+					if (state == "removed") MatrixPostedNotifications.cancel("room")
+					if (state == "expired") current = false
+				}
+				if (!midSend) change()
+				deliver(target = target)
+				if (midSend) change()
+				if (work.isNotEmpty()) runWorker()
+				deliver(target = target)
+				val delivered = sent && state != "expired"
+				val cell = "$state midSend=$midSend sent=$sent"
+				assertTrue(cell, work.size <= 1)
+				val kept = text.takeUnless { delivered }
+				assertEquals(cell, kept, ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+				val expected = mutableMapOf<String, String?>()
+				if (state == "replaced") expected["matrix:room"] = null
+				if (!delivered) expected["matrix-reply-failed:room"] = failed
+				val shown = manager.activeNotifications.associate {
+					it.tag to it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+				}
+				assertEquals(cell, expected, shown)
+			}
 		}
+	}
+
+	@Test fun logoutDiscardsAReplyInFlight() {
+		deliver()
+		MatrixPostedNotifications.cancelAll()
+		ConnectorDraftStore.clearSource(MATRIX_ID)
+		runWorker()
+		assertNull(ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+		assertEquals(0, manager.activeNotifications.size)
+	}
+
+	@Test fun openingTheRoomDismissesItsFailureNotice() {
+		current = false
+		deliver()
+		val room = composer("").first
+		room.intent.putExtra(ConnectorConversationActivity.THREAD_ID, "room")
+		MatrixPostedNotifications.onActivityResumed(room)
+		assertEquals(0, manager.activeNotifications.size)
 	}
 
 	@Test fun lockBlocksQueuedAndNewSendsAndKeepsDrafts() {
@@ -283,16 +322,6 @@ class MatrixNotificationReplyTest {
 				}
 			}
 		}
-	}
-
-	@Test fun failureRestoresTextAndPreservesReplacementAlert() {
-		deliver()
-		post("room")
-		runWorker()
-		assertEquals(text, ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
-		assertEquals(1, manager.activeNotifications.size)
-		deliver()
-		assertEquals(1, work.size)
 	}
 
 	@Test fun exceptionKeepsNewDraftAndReplyWithoutLoggingText() {
