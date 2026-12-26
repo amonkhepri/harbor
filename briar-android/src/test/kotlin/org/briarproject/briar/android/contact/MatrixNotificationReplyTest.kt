@@ -113,34 +113,27 @@ class MatrixNotificationReplyTest {
 		assertTrue(work.isEmpty())
 	}
 
-	@Test fun signedOutMatrixSession() {
-		current = false
+	@Test fun signedOutAccountOrSessionNeitherSendsNorSaves() {
+		Mockito.`when`(component.accountManager().hasDatabaseKey()).thenReturn(false)
 		deliver()
-		assertTrue(work.isEmpty())
+		Mockito.`when`(component.accountManager().hasDatabaseKey()).thenReturn(true)
+		deliver(target = post("room"))
+		current = false
+		runWorker()
+		deliver(target = post("room"))
+		Mockito.verifyNoInteractions(sender)
+		assertEquals(1, work.size)
 		assertNull(ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
 	}
 
-	@Test fun sessionExpiresWhileQueued() {
-		deliver()
-		current = false
-		runWorker()
-		Mockito.verifyNoInteractions(sender)
-		assertNull(ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
-	}
-
-	@Test fun lockedReplyBecomesDraftWithoutQueueing() {
-		Mockito.`when`(component.lockManager().isLocked).thenReturn(true)
-		deliver()
-		assertTrue(work.isEmpty())
-		assertEquals(text, ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
-	}
-
-	@Test fun lockWhileQueuedBlocksSendAndKeepsDraft() {
+	@Test fun lockBlocksQueuedAndNewSendsAndKeepsDrafts() {
 		deliver()
 		Mockito.`when`(component.lockManager().isLocked).thenReturn(true)
 		runWorker()
+		deliver(target = post("room"))
 		Mockito.verifyNoInteractions(sender)
-		assertEquals(text, ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+		assertEquals(1, work.size)
+		assertEquals("$text\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
 	}
 
 	@Test fun lockDuringFailedSendKeepsBothTexts() {
@@ -163,6 +156,9 @@ class MatrixNotificationReplyTest {
 		fun set(name: String, value: Any) = type.getDeclaredField(name).apply { isAccessible = true }.set(activity, value)
 		set("composeText", view)
 		set("threadId", "room")
+		set("sendButton", android.widget.Button(app))
+		set("attachButton", android.widget.ImageButton(app))
+		set("fileButton", android.widget.ImageButton(app))
 		view.doAfterTextChanged { activity.saveDraft() }
 		ConnectorDraftStore.setDraft(MATRIX_ID, "room", shown)
 		activity.restoreDraft(Bundle())
@@ -178,19 +174,23 @@ class MatrixNotificationReplyTest {
 		assertEquals("existing\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
 	}
 
+	@Test fun repliesHeldDuringUploadAppearOnce() {
+		val (activity, view) = composer("")
+		val sending = activity.javaClass.getDeclaredField("sendInFlight").apply { isAccessible = true }
+		sending.set(activity, true)
+		repeat(2) { ConnectorDraftStore.appendUnsentDraft(MATRIX_ID, "room", "r$it", ConnectorDraftStore.nextSend()) }
+		sending.set(activity, false)
+		activity.javaClass.getDeclaredMethod("setComposeEnabled", Boolean::class.javaPrimitiveType)
+			.apply { isAccessible = true }.invoke(activity, true)
+		assertEquals("r0\nr1", view.text.toString())
+	}
+
 	@Test fun olderComposerSendGoesBeforeReply() {
 		val older = ConnectorDraftStore.nextSend()
 		deliver()
 		runWorker()
 		ConnectorDraftStore.restoreUnsentDraft(MATRIX_ID, "room", "older", older)
 		assertEquals("older\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
-	}
-
-	@Test fun signedOutAccount() {
-		Mockito.`when`(component.accountManager().hasDatabaseKey()).thenReturn(false)
-		deliver()
-		assertTrue(work.isEmpty())
-		assertNull(ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
 	}
 
 	@Test fun failureRestoresTextAndPreservesReplacementAlert() {

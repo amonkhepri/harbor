@@ -4453,7 +4453,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		)
 		updateDiscardDraftItem()
 		if (enabled) {
-			pendingAppends.forEach(::appendUnsentText)
+			if (composeText.length() > 0) pendingAppends.forEach(::appendUnsentText)
 			pendingAppends.clear()
 			showRestoredDraft()
 		}
