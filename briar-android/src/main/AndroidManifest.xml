@@ -66,6 +66,10 @@
 			</intent-filter>
 		</receiver>
 
+		<receiver
+			android:name="org.briarproject.briar.android.contact.MatrixNotificationActionReceiver"
+			android:exported="false" />
+
 		<service
 			android:name="org.briarproject.briar.android.BriarService"
 			android:exported="false"
@@ -174,7 +178,7 @@
 			<intent-filter>
 				<action android:name="android.intent.action.SEND" />
 				<category android:name="android.intent.category.DEFAULT" />
-				<data android:mimeType="text/plain" />
+				<data android:mimeType="text/*" />
 			</intent-filter>
 			<intent-filter>
 				<action android:name="android.intent.action.SEND" />
@@ -185,6 +189,13 @@
 				<action android:name="android.intent.action.SEND" />
 				<category android:name="android.intent.category.DEFAULT" />
 				<data android:mimeType="application/*" />
+				<data android:mimeType="video/*" />
+				<data android:mimeType="audio/*" />
+			</intent-filter>
+			<intent-filter>
+				<action android:name="android.intent.action.SEND_MULTIPLE" />
+				<category android:name="android.intent.category.DEFAULT" />
+				<data android:mimeType="image/*" />
 			</intent-filter>
 		</activity>
 		<activity
@@ -605,6 +616,9 @@
 		<intent>
 			<action android:name="android.intent.action.VIEW" />
 			<data android:mimeType="*/*" />
+		</intent>
+		<intent>
+			<action android:name="android.media.action.IMAGE_CAPTURE" />
 		</intent>
 	</queries>
 

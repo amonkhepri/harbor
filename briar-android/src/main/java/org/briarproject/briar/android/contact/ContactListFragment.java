@@ -40,6 +40,7 @@ import javax.inject.Inject;
 
 import androidx.annotation.UiThread;
 import androidx.appcompat.app.AlertDialog;
+import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import io.github.kobakei.materialfabspeeddial.FabSpeedDial;
@@ -151,8 +152,15 @@ public class ContactListFragment extends BaseFragment
 					if (hasPending) showSnackBar();
 					else dismissSnackBar();
 				});
+		observeConnectorMuteFeedback(getViewLifecycleOwner());
 
 		return contentView;
+	}
+
+	void observeConnectorMuteFeedback(LifecycleOwner owner) {
+		viewModel.getConnectorMuteFeedback().observeEvent(owner, res -> {
+			if (getView() != null) Snackbar.make(getView(), res, Snackbar.LENGTH_LONG).show();
+		});
 	}
 
 	@Override
@@ -209,6 +217,62 @@ public class ContactListFragment extends BaseFragment
 		if (i != null) {
 			startActivity(i);
 		}
+	}
+
+	@Override
+	public boolean canMarkConnectorThreadUnread(ConnectorInboxThreadItem item) {
+		return viewModel != null && viewModel.canMarkUnread(item);
+	}
+
+	@Override
+	public void onMarkConnectorThreadUnread(ConnectorInboxThreadItem item) {
+		if (viewModel == null) return;
+		viewModel.markThreadUnread(item, success -> {
+			if (!success && isAdded() && getView() != null) {
+				Snackbar.make(getView(), R.string.connector_mark_unread_failed,
+						Snackbar.LENGTH_LONG).show();
+			}
+		});
+	}
+
+	@Override
+	public boolean canMarkConnectorThreadRead(ConnectorInboxThreadItem item) {
+		return viewModel != null && viewModel.canMarkRead(item);
+	}
+
+	@Override
+	public void onMarkConnectorThreadRead(ConnectorInboxThreadItem item) {
+		if (viewModel != null) viewModel.markThreadRead(item);
+	}
+
+	@Override
+	public boolean canLeaveConnectorThread(ConnectorInboxThreadItem item) {
+		return viewModel != null && viewModel.canLeaveRoom(item);
+	}
+
+	@Override
+	public void onLeaveConnectorThread(ConnectorInboxThreadItem item) {
+		if (viewModel == null) return;
+		ContactListViewModel.LeaveRoomRequest leave = viewModel.prepareLeaveRoom(item);
+		if (leave == null) return;
+		new AlertDialog.Builder(requireContext())
+				.setMessage(getString(R.string.connector_leave_room_confirm_named,
+						leave.getRoomName()))
+				.setNegativeButton(R.string.cancel, null)
+				.setPositiveButton(R.string.connector_leave_room_action,
+						(dialog, which) -> leave.getConfirm().run())
+				.show();
+	}
+
+	@Override
+	public boolean canToggleConnectorThreadMute(ConnectorInboxThreadItem item) {
+		return viewModel != null && viewModel.canToggleMute(item);
+	}
+
+	@Override
+	public void onToggleConnectorThreadMute(ConnectorInboxThreadItem item) {
+		if (viewModel == null) return;
+		viewModel.toggleThreadMute(item);
 	}
 
 	@Nullable

@@ -1,5 +1,11 @@
 package org.briarproject.briar.android.matrix
 
+import org.robolectric.shadows.ShadowContentResolver
+import android.text.format.Formatter
+import android.provider.OpenableColumns
+import android.database.MatrixCursor
+import android.content.ContentValues
+import android.content.ContentProvider
 import android.app.Application
 import android.content.ComponentName
 import android.content.DialogInterface
@@ -54,6 +60,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.Executor
@@ -96,6 +103,7 @@ class MatrixShareTargetActivityTest {
 			}
 		var threadLoads = 0
 		var sendResult = true
+		var rejectedBytes: List<Byte>? = null
 		val sentImages = mutableListOf<SentImage>()
 		override fun sendImage(
 			threadId: String,
@@ -104,7 +112,7 @@ class MatrixShareTargetActivityTest {
 			mimeType: String,
 		): Boolean {
 			sentImages.add(SentImage(threadId, bytes.toList(), fileName, mimeType))
-			return sendResult
+			return sendResult && bytes.toList() != rejectedBytes
 		}
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
@@ -631,6 +639,53 @@ class MatrixShareTargetActivityTest {
 		assertTrue(saveSelection(rotated).isEmpty)
 		shadowOf(rooms(rotated)).performItemClick(0)
 		assertEquals("https://example.org", confirmText(rotated).text.toString())
+	}
+
+	private fun titledShare(subject: String?, text: String = "https://example.org/page") =
+		share(text).putExtra(Intent.EXTRA_SUBJECT, subject)
+
+	@Test fun pageTitleIsPrefilledAboveALoneLinkOnly() {
+		val link = "https://example.org/page"
+		fun shared(subject: String?, text: String = link) =
+			MatrixShareTargetActivity.sharedText(titledShare(subject, text))
+
+		assertEquals("Synthetic page\n$link", shared(" Synthetic page ", " $link\n"))
+		val longest = "a".repeat(MatrixShareTargetActivity.MAX_TITLE_LENGTH)
+		assertEquals("$longest\n$link", shared(longest))
+		val ignored = listOf(
+			null,
+			" ",
+			"\u200B",
+			link,
+			link.uppercase(),
+			"Page $link",
+			longest + "a",
+		) + "\n\u000B\u000C\r\u0085\u2028\u2029".map { "Two${it}lines" }
+		ignored.forEach { assertEquals(link, shared(it)) }
+		listOf("plain words", "See $link", "$link $link", "$link\n$link", "https://").forEach {
+			assertEquals(it, shared("Synthetic page", it))
+		}
+	}
+
+	@Test fun titledLinkIsEditableSurvivesRotationAndBecomesTheDraft() {
+		connector.threads = listOf(room("!a:example.org", "Room"))
+		val intent = titledShare("Synthetic page")
+		val prefilled = "Synthetic page\nhttps://example.org/page"
+		val first = show(intent)
+		shadowOf(rooms(first)).performItemClick(0)
+		assertEquals(prefilled, confirmText(first).text.toString())
+
+		val untouched = show(intent, savedInstanceState = saveSelection(first))
+		assertEquals(prefilled, confirmText(untouched).text.toString())
+		confirmText(untouched).setText("$prefilled edited")
+
+		val restored = show(intent, savedInstanceState = saveSelection(untouched))
+		assertEquals("$prefilled edited", confirmText(restored).text.toString())
+		confirmSelectedRoom(restored)
+		assertEquals(
+			"$prefilled edited",
+			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"),
+		)
 	}
 
 	@Test fun sharedTextIsAppendedToAnExistingDraft() {
@@ -1767,24 +1822,63 @@ class MatrixShareTargetActivityTest {
 		val own = "content://${application.packageName}.connector.fileprovider/a.pdf"
 		assertTrue(show(fileShare(Uri.parse(own))).isFinishing)
 		assertTrue(show(fileShare(Uri.parse("content://0@${own.substring(10)}"))).isFinishing)
-		assertTrue(show(fileShare(imageUri(), "audio/ogg")).isFinishing)
-		assertTrue(show(fileShare(imageUri(), "video/mp4")).isFinishing)
-		val multiple = fileShare(imageUri()).setAction(Intent.ACTION_SEND_MULTIPLE)
-		assertTrue(show(multiple).isFinishing)
+		assertTrue(show(fileShare(imageUri(), "message/rfc822")).isFinishing)
+		for (type in listOf("application/pdf", "video/mp4", "audio/ogg")) {
+			assertTrue(show(fileShare(Uri.parse(own), type)).isFinishing)
+			val multiple = fileShare(imageUri(), type).setAction(Intent.ACTION_SEND_MULTIPLE)
+			assertTrue(show(multiple).isFinishing)
+		}
 		assertFalse(show(fileShare(imageUri())).isFinishing)
 		assertTrue(connector.sentFiles.isEmpty())
 	}
 
 	@Test fun fileTargetIsOfferedOnlyWhenTheConnectorIsBuiltIn() {
-		val handlers = application.packageManager.queryIntentActivities(
-			Intent(Intent.ACTION_SEND).setType("application/pdf")
-				.setPackage(application.packageName),
-			0,
-		).map { it.activityInfo.name }
-		assertEquals(
-			BuildConfig.MATRIX_CONNECTOR_ENABLED,
-			MatrixShareTargetActivity::class.java.name in handlers,
+		val types = listOf(
+			"application/pdf",
+			"video/mp4",
+			"audio/ogg",
+			"text/plain",
+			"text/csv",
+			"text/x-vcard",
 		)
+		for (type in types) {
+			val handlers = application.packageManager.queryIntentActivities(
+				Intent(Intent.ACTION_SEND).setType(type).setPackage(application.packageName),
+				0,
+			).map { it.activityInfo.name }
+			assertEquals(
+				type,
+				BuildConfig.MATRIX_CONNECTOR_ENABLED,
+				MatrixShareTargetActivity::class.java.name in handlers,
+			)
+		}
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun videoAndAudioAreSentAsFilesOnlyAfterConfirmation() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		// The test provider reports no type, so the intent's type is what gets sent.
+		val shared = mapOf(
+			"video/mp4" to "video/mp4",
+			"audio/ogg" to "audio/ogg",
+			"video/*" to "application/octet-stream",
+			"audio/*" to "application/octet-stream",
+		)
+		for ((type, sentType) in shared) {
+			connector.sentFiles.clear()
+			val activity = launchFile(imageUri(), type)
+			shadowOf(rooms(activity)).performItemClick(0)
+			assertTrue(type, connector.sentFiles.isEmpty())
+
+			confirmSelectedRoom(activity)
+
+			val sent = connector.sentFiles.single()
+			assertEquals(listOf<Byte>(1, 2, 3), sent.bytes)
+			assertEquals("document", sent.fileName)
+			assertEquals(sentType, sent.mimeType)
+			assertTrue(connector.sentImages.isEmpty())
+		}
 	}
 
 	@Test
@@ -1818,6 +1912,106 @@ class MatrixShareTargetActivityTest {
 		assertEquals("application/pdf", sent.mimeType)
 		assertTrue(connector.sentImages.isEmpty())
 		assertTrue(activity.isFinishing)
+	}
+
+	/** Answers metadata queries for the shared file; [row] may throw like a broken provider. */
+	private fun namedFile(row: () -> Array<Any?>): Uri {
+		val provider = object : ContentProvider() {
+			override fun onCreate() = true
+			override fun query(
+				uri: Uri,
+				projection: Array<out String>?,
+				selection: String?,
+				selectionArgs: Array<out String>?,
+				sortOrder: String?,
+			) = MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE))
+				.apply { addRow(row()) }
+			override fun getType(uri: Uri): String? = null
+			override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+			override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
+			override fun update(
+				uri: Uri,
+				values: ContentValues?,
+				selection: String?,
+				args: Array<out String>?,
+			) = 0
+		}
+		ShadowContentResolver.registerProviderInternal("synthetic.files", provider)
+		return Uri.parse("content://synthetic.files/1")
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun fileConfirmationNamesTheSanitizedFileAndItsSizeWhenKnown() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		var row = arrayOf<Any?>("../private/re\u202Eport.pdf", 2048L)
+		var broken = false
+		val activity = launchFile(namedFile { if (broken) error("synthetic") else row })
+		val destination = "Room A (!a:example.org)"
+		fun question(): String {
+			shadowOf(rooms(activity)).performItemClick(0)
+			shadowOf(activity.mainLooper).idle()
+			return confirmMessage(activity)
+		}
+		assertEquals(
+			activity.getString(
+				R.string.connector_attach_confirm_file_details,
+				"report.pdf",
+				Formatter.formatFileSize(activity, 2048L),
+				destination,
+			),
+			question(),
+		)
+		row = arrayOf("notes.txt", null)
+		assertEquals(
+			activity.getString(R.string.matrix_share_file_confirm_name, "notes.txt", destination),
+			question(),
+		)
+		val generic = activity.getString(R.string.matrix_share_file_confirm_message, destination)
+		row = arrayOf(null, 2048L)
+		assertEquals(generic, question())
+		broken = true
+		assertEquals(generic, question())
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun dismissedOrReplacedFileConfirmationGetsNoLateDetails() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		var queries = 0
+		var duringQuery = {}
+		val uri = namedFile {
+			queries++
+			duringQuery()
+			arrayOf("report.pdf", 1L)
+		}
+		val executor = Executor { if (queue) tasks.add(it) else it.run() }
+		val activity = launchImage(uri, executor, fileShare(uri)).get()
+		queue = true
+		fun cancel() {
+			activity.getActiveConfirmDialog()!!
+				.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+			shadowOf(activity.mainLooper).idle()
+		}
+		shadowOf(rooms(activity)).performItemClick(0)
+		cancel()
+		tasks.removeAt(0).run()
+		assertEquals(0, queries)
+
+		shadowOf(rooms(activity)).performItemClick(0)
+		val stale = activity.getActiveConfirmDialog()!!
+		val before = confirmMessage(activity)
+		duringQuery = {
+			cancel()
+			shadowOf(rooms(activity)).performItemClick(0)
+		}
+		tasks.removeAt(0).run()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(1, queries)
+		assertEquals(before, stale.findViewById<TextView>(android.R.id.message)!!.text.toString())
+		assertEquals(before, confirmMessage(activity))
 	}
 
 	@Test
@@ -1865,6 +2059,70 @@ class MatrixShareTargetActivityTest {
 		assertTrue(activity.isFinishing)
 	}
 
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun textFilesWithoutUsableTextAreSentOnlyAfterConfirmation() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val shared = mapOf(
+			"text/plain" to "text/plain",
+			"text/csv" to "text/csv",
+			"text/x-vcard" to "text/x-vcard",
+			"text/*" to "application/octet-stream",
+		)
+		for ((type, sentType) in shared) {
+			for (text in listOf(null, " ")) {
+				connector.sentFiles.clear()
+				val uri = imageUri()
+				val intent = fileShare(uri, type).putExtra(Intent.EXTRA_TEXT, text)
+				val activity = launchImage(uri, intent = intent).get()
+				shadowOf(rooms(activity)).performItemClick(0)
+				assertTrue(type, connector.sentFiles.isEmpty())
+
+				confirmSelectedRoom(activity)
+
+				assertEquals(sentType, connector.sentFiles.single().mimeType)
+				assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"))
+			}
+		}
+	}
+
+	@Test fun usableTextWinsOverAStreamForEveryTextType() {
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		for (type in listOf("text/plain", "text/csv")) {
+			ConnectorDraftStore.clearAll()
+			val intent = fileShare(imageUri(), type).putExtra(Intent.EXTRA_TEXT, "synthetic text")
+			val activity = show(intent)
+			shadowOf(rooms(activity)).performItemClick(0)
+			confirmSelectedRoom(activity)
+
+			assertEquals(
+				"synthetic text",
+				ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"),
+			)
+			assertTrue(connector.sentFiles.isEmpty())
+		}
+	}
+
+	@Test fun textStreamRefusesNonContentAndOwnProviderUris() {
+		val own = "content://${application.packageName}.connector.fileprovider/a.txt"
+		for (uri in listOf("file:///synthetic/a.txt", own)) {
+			val intent = fileShare(Uri.parse(uri), "text/plain")
+			assertTrue(uri, show(intent).isFinishing)
+		}
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun unreadableTextStreamShowsFailure() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val activity = launchFile(imageUri { throw SecurityException("synthetic") }, "text/csv")
+		chooseRoomAndSend(activity)
+
+		assertTrue(connector.sentFiles.isEmpty())
+		assertNotNull(activity.getImageDialog())
+		assertFalse(activity.isFinishing)
+	}
+
 	@Test fun pickerPromptPromisesADraftOnlyForTextAlsoAfterFiltering() {
 		connector.threads = listOf(room("!a:example.org", "Room A"))
 		val cases = listOf(
@@ -1881,5 +2139,143 @@ class MatrixShareTargetActivityTest {
 			filter.setText("")
 			assertEquals(activity.getString(prompt), status(activity))
 		}
+	}
+
+	/** Synthetic images whose single byte is their position, typed like a real provider's. */
+	private fun batchUris(count: Int) = (1..count).map { number ->
+		val uri = Uri.parse("content://synthetic.images/batch/$number")
+		shadowOf(application.contentResolver)
+			.registerInputStreamSupplier(uri) { byteArrayOf(number.toByte()).inputStream() }
+		uri
+	}
+
+	private fun batchShare(uris: List<Uri>) = Intent(Intent.ACTION_SEND_MULTIPLE)
+		.setType("image/png")
+		.putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+
+	private fun launchBatch(count: Int, executor: Executor = Executor { it.run() }) =
+		launchImage(Uri.EMPTY, executor, batchShare(batchUris(count)))
+
+	private fun imageDialogText(activity: MatrixShareTargetActivity) = activity.getImageDialog()!!
+		.findViewById<TextView>(android.R.id.message)!!.text.toString()
+
+	@Test fun multipleShareAcceptsAtMostFiveForeignContentImages() {
+		assertFalse(show(batchShare(batchUris(5))).isFinishing)
+		assertTrue(show(batchShare(emptyList())).isFinishing)
+		assertTrue(show(batchShare(batchUris(6))).isFinishing)
+		assertEquals(
+			application.getString(R.string.matrix_share_too_many_images, 5),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		val own = "content://${application.packageName}.connector.fileprovider/a.png"
+		listOf("file:///synthetic/image.png", own).forEach {
+			assertTrue(show(batchShare(batchUris(1) + Uri.parse(it))).isFinishing)
+		}
+		assertTrue(show(batchShare(batchUris(2)).setType("application/pdf")).isFinishing)
+		assertTrue(connector.sentImages.isEmpty())
+	}
+
+	@Test fun multipleShareRefusesElementsThatAreNotUris() {
+		val strings = batchShare(emptyList())
+			.putStringArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(batchUris(1)[0].toString()))
+		assertTrue(show(strings).isFinishing)
+		val numbers = batchShare(emptyList())
+			.putIntegerArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(1))
+		assertTrue(show(numbers).isFinishing)
+		assertTrue(connector.sentImages.isEmpty())
+	}
+
+	@Test fun multipleImageTargetIsOfferedOnlyWhenTheConnectorIsBuiltIn() {
+		val handlers = application.packageManager.queryIntentActivities(
+			Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/*")
+				.setPackage(application.packageName),
+			0,
+		).map { it.activityInfo.name }
+		assertEquals(
+			BuildConfig.MATRIX_CONNECTOR_ENABLED,
+			MatrixShareTargetActivity::class.java.name in handlers,
+		)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun imagesAreConfirmedByCountAndSentInOrderOnceAcrossRecreation() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		val controller = launchBatch(3) { if (queue) tasks.add(it) else it.run() }
+		val activity = controller.get()
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertEquals(
+			activity.resources.getQuantityString(
+				R.plurals.matrix_share_images_confirm_message,
+				3,
+				3,
+				"Room A (!a:example.org)",
+			),
+			confirmMessage(activity),
+		)
+		assertNull(
+			activity.getActiveConfirmDialog()!!
+				.findViewById<ImageView>(R.id.matrixShareImagePreview),
+		)
+		assertTrue(connector.sentImages.isEmpty())
+		queue = true
+		confirmSelectedRoom(activity)
+		queue = false
+		controller.recreate()
+		val recreated = controller.get()
+		shadowOf(recreated.mainLooper).idle()
+		shadowOf(rooms(recreated)).performItemClick(0)
+		assertNull(recreated.getActiveConfirmDialog())
+
+		tasks.single().run()
+		shadowOf(recreated.mainLooper).idle()
+		assertEquals(
+			listOf<Byte>(1, 2, 3),
+			connector.sentImages.map { it.bytes.single() },
+		)
+		assertTrue(recreated.isFinishing)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun partialFailureIsCountedWithoutRetryAndOkOpensTheRoom() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		connector.rejectedBytes = listOf<Byte>(2)
+		val controller = launchBatch(3)
+		chooseRoomAndSend(controller.get())
+		controller.recreate()
+		val activity = controller.get()
+		shadowOf(activity.mainLooper).idle()
+		assertEquals(3, connector.sentImages.size)
+		assertEquals(
+			activity.resources.getQuantityString(R.plurals.matrix_share_images_failed, 3, 1, 3),
+			imageDialogText(activity),
+		)
+		val dialog = activity.getImageDialog()!!
+		assertFalse(dialog.getButton(DialogInterface.BUTTON_POSITIVE).isShown)
+		assertFalse(activity.isFinishing)
+		dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertTrue(activity.isFinishing)
+		assertEquals(3, connector.sentImages.size)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun completeBatchFailureKeepsThePicker() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		connector.sendResult = false
+		val activity = launchBatch(2).get()
+		chooseRoomAndSend(activity)
+		assertEquals(
+			activity.resources.getQuantityString(R.plurals.matrix_share_images_failed, 2, 2, 2),
+			imageDialogText(activity),
+		)
+		activity.getImageDialog()!!.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+		shadowOf(activity.mainLooper).idle()
+		assertFalse(activity.isFinishing)
+		assertEquals(2, connector.sentImages.size)
 	}
 }

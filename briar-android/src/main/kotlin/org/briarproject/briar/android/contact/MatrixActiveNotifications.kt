@@ -7,15 +7,19 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.TaskStackBuilder
+import java.util.concurrent.Executor
 import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
+import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.android.util.BriarNotificationBuilder
 import org.briarproject.briar.api.android.AndroidNotificationManager.CONTACT_CHANNEL_ID
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.Success
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
@@ -60,12 +64,39 @@ internal class MatrixNotificationBaseline {
 	}
 }
 
+/** Initial invitation snapshots and repeated refreshes never alert. */
+internal class MatrixInvitationBaseline {
+	internal data class Update(val newInvitations: List<String>, val sessionChanged: Boolean)
+
+	private var initialized = false
+	private var fence: Any? = null
+	private val seen = HashSet<String>()
+
+	@Synchronized
+	fun update(session: Any?, invitations: Set<String>): Update {
+		val sessionChanged = initialized && fence !== session
+		if (!initialized || sessionChanged) {
+			initialized = true
+			fence = session
+			seen.clear()
+			seen.addAll(invitations)
+			return Update(emptyList(), sessionChanged)
+		}
+		// Invitation snapshots are capped and omit failed reads, so keep seen IDs for the session.
+		val added = invitations.filter { it !in seen }
+		seen.addAll(added)
+		return Update(added, false)
+	}
+}
+
 /** Uses the inbox's existing event-driven refreshes; owns no sync loop or background service. */
 internal class MatrixActiveNotifications(
 	private val app: Application,
+	private val markReadExecutor: Executor = Executor { Thread(it, "MatrixMarkRead").start() },
 	private val onUiThread: (() -> Unit) -> Unit,
 ) : Application.ActivityLifecycleCallbacks {
 	private val baseline = MatrixNotificationBaseline()
+	private val invitationBaseline = MatrixInvitationBaseline()
 	private var resumed: Activity? = null
 
 	@Volatile private var closed = false
@@ -82,7 +113,25 @@ internal class MatrixActiveNotifications(
 		isCurrent: () -> Boolean,
 	) {
 		if (closed || connector.source != ConnectorSources.MATRIX || !isCurrent()) return
-		val rooms = threads.filterNot { it.isInvited }
+		val (invitations, rooms) = threads.partition { it.isInvited }
+		val invitedIds = invitations.mapTo(LinkedHashSet()) { it.threadId }
+		val inviteUpdate = synchronized(invitationBaseline) {
+			if (closed || !isCurrent()) return
+			invitationBaseline.update(fence, invitedIds)
+		}
+		if (closed || !isCurrent()) return
+		if (inviteUpdate.sessionChanged) {
+			MatrixPostedNotifications.cancelInvites()
+		} else {
+			rooms.forEach { MatrixPostedNotifications.cancelInvite(it.threadId) }
+		}
+		if (inviteUpdate.newInvitations.isNotEmpty()) {
+			onUiThread {
+				if (!closed && isCurrent()) {
+					inviteUpdate.newInvitations.forEach(::postInvite)
+				}
+			}
+		}
 		synchronized(baseline) {
 			if (closed || !isCurrent()) return
 			baseline.retain(rooms.mapTo(HashSet()) { it.threadId })
@@ -103,16 +152,24 @@ internal class MatrixActiveNotifications(
 			val preferences = (connector as? ConnectorRoomNotifications)
 				?.prepareRoomNotifications(room.threadId) ?: return@forEach
 			if (preferences.readMuted() != false) return@forEach
+			// Outlives this notifier, so it is fenced by the session rather than this refresh.
+			val markRead = (connector as? ConnectorReadMarker)?.let { marker ->
+				MatrixMarkRead(markReadExecutor) {
+					preferences.isCurrent() &&
+						marker.markThreadRead(room.threadId) &&
+						preferences.isCurrent()
+				}
+			}
 			onUiThread {
 				if (!closed && isCurrent() && preferences.isCurrent()) {
-					post(room, incoming.size)
+					post(room, incoming.size, markRead)
 				}
 			}
 		}
 	}
 
 	// One room-scoped notification per burst; it replaces any earlier alert for the room.
-	private fun post(room: ConnectorThread, count: Int) {
+	private fun post(room: ConnectorThread, count: Int, markRead: MatrixMarkRead?) {
 		val activity = resumed ?: return
 		val openRoom = if (activity is ConnectorConversationActivity &&
 			activity.intent.getStringExtra(ConnectorConversationActivity.SOURCE_ID) ==
@@ -125,19 +182,39 @@ internal class MatrixActiveNotifications(
 		val manager = NotificationManagerCompat.from(app)
 		if (!shouldNotifyMatrixRoom(room.threadId, openRoom, manager.areNotificationsEnabled())) return
 		val pending = createMatrixRoomPendingIntent(app, room.threadId, room.title)
-		val notification = BriarNotificationBuilder(app, CONTACT_CHANNEL_ID)
+		val builder = BriarNotificationBuilder(app, CONTACT_CHANNEL_ID)
 			.setSmallIcon(R.drawable.notification_private_message)
 			.setContentTitle(app.getString(R.string.app_name))
 			.setContentText(
 				app.resources.getQuantityString(
-					R.plurals.private_message_notification_text,
+					R.plurals.matrix_message_notification_text,
 					count,
 					count,
 				),
 			)
+			.setCategory(NotificationCompat.CATEGORY_MESSAGE)
 			.setContentIntent(pending)
+		if (markRead != null) {
+			builder.addAction(
+				R.drawable.notification_private_message,
+				app.getString(R.string.matrix_alert_mark_read),
+				createMatrixMarkReadPendingIntent(app, room.threadId),
+			)
+		}
+		MatrixPostedNotifications.post(app, room.threadId, builder.build(), markRead)
+	}
+
+	private fun postInvite(roomId: String) {
+		if (resumed == null) return
+		val manager = NotificationManagerCompat.from(app)
+		if (!manager.areNotificationsEnabled()) return
+		val notification = BriarNotificationBuilder(app, CONTACT_CHANNEL_ID)
+			.setSmallIcon(R.drawable.notification_private_message)
+			.setContentTitle(app.getString(R.string.app_name))
+			.setContentText(app.getString(R.string.matrix_room_invitation_notification_text))
+			.setContentIntent(createMatrixInvitationPendingIntent(app))
 			.build()
-		MatrixPostedNotifications.post(app, room.threadId, notification)
+		MatrixPostedNotifications.postInvite(app, roomId, notification)
 	}
 
 	fun close() {
@@ -159,43 +236,111 @@ internal class MatrixActiveNotifications(
 	override fun onActivityDestroyed(activity: Activity) = Unit
 }
 
+/** The read marker captured for one room alert; [markRead] is false once its session is stale. */
+internal class MatrixMarkRead(val executor: Executor, val markRead: () -> Boolean)
+
 /**
  * Remembers which room alerts this process posted, so they can be dismissed once stale. It outlives
  * the inbox-scoped notifier: tapping an alert rebuilds the task and closes that notifier.
  */
 internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbacks {
+	private const val ROOM_TAG_PREFIX = "matrix:"
+	private const val INVITE_TAG_PREFIX = "matrix-invite:"
+
 	private var app: Application? = null
-	private val rooms = HashSet<String>()
+	private val tags = HashSet<String>()
+
+	// In memory only: an alert that outlived its process has no session to act in.
+	private val markReadActions = HashMap<String, MatrixMarkRead>()
 
 	@Synchronized
-	fun post(application: Application, room: String, notification: Notification) {
+	fun post(
+		application: Application,
+		room: String,
+		notification: Notification,
+		markRead: MatrixMarkRead? = null,
+	) {
+		val tag = "$ROOM_TAG_PREFIX$room"
+		if (!postTag(application, tag, notification)) return
+		// An alert without an action must not inherit the one it replaces.
+		if (markRead == null) markReadActions.remove(tag) else markReadActions[tag] = markRead
+	}
+
+	/** Dismisses the alert only on success. [done] always runs once the attempt is over. */
+	fun markRead(room: String, done: () -> Unit) {
+		val tag = "$ROOM_TAG_PREFIX$room"
+		val action = synchronized(this) { markReadActions[tag] } ?: return done()
+		try {
+			action.executor.execute {
+				try {
+					val marked = try {
+						action.markRead()
+					} catch (_: RuntimeException) {
+						false
+					}
+					synchronized(this) {
+						// A newer alert for the room may have replaced this one meanwhile.
+						if (marked && markReadActions[tag] === action) cancelTag(tag)
+					}
+				} finally {
+					done()
+				}
+			}
+		} catch (_: RuntimeException) {
+			done()
+		}
+	}
+
+	@Synchronized
+	fun postInvite(application: Application, room: String, notification: Notification) {
+		postTag(application, "$INVITE_TAG_PREFIX$room", notification)
+	}
+
+	private fun postTag(application: Application, tag: String, notification: Notification): Boolean {
 		if (app !== application) {
 			app?.unregisterActivityLifecycleCallbacks(this)
 			application.registerActivityLifecycleCallbacks(this)
 			app = application
-			rooms.clear()
+			tags.clear()
+			markReadActions.clear()
 		}
 		try {
-			NotificationManagerCompat.from(application).notify(tag(room), 0, notification)
-			rooms.add(room)
+			NotificationManagerCompat.from(application).notify(tag, 0, notification)
+			tags.add(tag)
+			return true
 		} catch (e: SecurityException) {
 			// Permission can be revoked between the check and notify().
+			return false
 		}
 	}
 
 	@Synchronized
 	fun cancelAll() {
-		rooms.toList().forEach(::cancel)
+		tags.toList().forEach(::cancelTag)
 	}
 
 	@Synchronized
 	fun cancel(room: String) {
-		val application = app ?: return
-		if (rooms.remove(room)) NotificationManagerCompat.from(application).cancel(tag(room), 0)
+		cancelTag("$ROOM_TAG_PREFIX$room")
 	}
 
-	private fun tag(room: String) = "matrix:$room"
+	@Synchronized
+	fun cancelInvite(room: String) {
+		cancelTag("$INVITE_TAG_PREFIX$room")
+	}
 
+	@Synchronized
+	fun cancelInvites() {
+		tags.filter { it.startsWith(INVITE_TAG_PREFIX) }.forEach(::cancelTag)
+	}
+
+	private fun cancelTag(tag: String) {
+		val application = app ?: return
+		markReadActions.remove(tag)
+		if (tags.remove(tag)) NotificationManagerCompat.from(application).cancel(tag, 0)
+	}
+
+	@Synchronized
 	override fun onActivityResumed(activity: Activity) {
 		if (activity !is ConnectorConversationActivity) return
 		val intent = activity.intent
@@ -204,7 +349,10 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		) {
 			return
 		}
-		intent.getStringExtra(ConnectorConversationActivity.THREAD_ID)?.let(::cancel)
+		intent.getStringExtra(ConnectorConversationActivity.THREAD_ID)?.let {
+			cancelTag("$ROOM_TAG_PREFIX$it")
+			cancelTag("$INVITE_TAG_PREFIX$it")
+		}
 	}
 
 	override fun onActivityPaused(activity: Activity) = Unit
@@ -216,6 +364,27 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 }
 
 internal const val MATRIX_ROOM_ACTION_PREFIX = "matrix-room:"
+internal const val MATRIX_INVITATION_ACTION = "matrix-invite"
+internal const val MATRIX_MARK_READ_ACTION_PREFIX = "matrix-mark-read:"
+
+internal fun createMatrixInvitationNotificationIntent(context: Context): Intent =
+	Intent(context, NavDrawerActivity::class.java).apply {
+		action = MATRIX_INVITATION_ACTION
+		flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+		data = NavDrawerActivity.CONTACT_URI
+	}
+
+internal fun createMatrixInvitationPendingIntent(context: Context): PendingIntent {
+	val intent = createMatrixInvitationNotificationIntent(context)
+	return checkNotNull(
+		PendingIntent.getActivity(
+			context,
+			MATRIX_INVITATION_ACTION.hashCode(),
+			intent,
+			PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+		),
+	)
+}
 
 internal fun createMatrixRoomNotificationIntent(
 	context: Context,
@@ -243,6 +412,21 @@ internal fun createMatrixRoomPendingIntent(
 				threadId.hashCode(),
 				PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
 			),
+	)
+}
+
+internal fun createMatrixMarkReadPendingIntent(context: Context, threadId: String): PendingIntent {
+	val intent = Intent(context, MatrixNotificationActionReceiver::class.java).apply {
+		action = "$MATRIX_MARK_READ_ACTION_PREFIX$threadId"
+		putExtra(MatrixNotificationActionReceiver.THREAD_ID, threadId)
+	}
+	return checkNotNull(
+		PendingIntent.getBroadcast(
+			context,
+			threadId.hashCode(),
+			intent,
+			PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+		),
 	)
 }
 

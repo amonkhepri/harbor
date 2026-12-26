@@ -3,6 +3,7 @@ package org.briarproject.briar.android.connector
 import android.app.Activity
 import android.app.Application
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.DialogInterface
@@ -1054,6 +1055,88 @@ class ConnectorConversationAdapterTest {
 			view.performLongClick()
 			assertNull(holder.latestPopupMenu?.menu?.findItem(action))
 		}
+	}
+
+	@Test
+	fun copySenderIdIsOfferedForIncomingRowsAndMarksTheClipSensitive() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		val parent = FrameLayout(activity)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, parent, false).also(parent::addView)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view, onDeleteClicked = null)
+		val incoming = ConnectorConversationMessageItem(
+			connectorSource = ConnectorSources.MATRIX,
+			connectorThreadId = "!room:example.org",
+			connectorMessageId = "\$m",
+			dateMillis = 1_000L,
+			isOutgoing = false,
+			text = "synthetic",
+			type = ConnectorMessageType.TEXT,
+			sender = "Alice",
+			senderId = "@alice:example.org",
+		)
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		val action = ConnectorConversationAdapter.MessageViewHolder.ACTION_COPY_SENDER_ID
+
+		val ineligible = listOf(
+			incoming.copy(isOutgoing = true),
+			incoming.copy(type = ConnectorMessageType.DELETED),
+			incoming.copy(senderId = null),
+			incoming.copy(senderId = " "),
+		)
+		for (item in ineligible) {
+			holder.bind(item)
+			assertFalse(view.performLongClick())
+		}
+		assertNull(clipboard.primaryClip)
+
+		ShadowLog.clear()
+		// A single action runs directly, without a menu.
+		holder.bind(incoming)
+		assertTrue(view.performLongClick())
+		assertNull(holder.latestPopupMenu)
+		assertEquals("@alice:example.org", clipboard.primaryClip?.getItemAt(0)?.text.toString())
+
+		clipboard.setPrimaryClip(ClipData.newPlainText(null, "other"))
+		holder.onReplyClicked = { }
+		holder.bind(incoming)
+		assertTrue(view.performLongClick())
+		val menu = holder.latestPopupMenu!!.menu
+		assertEquals(
+			activity.getString(R.string.connector_message_copy_sender_id),
+			menu.findItem(action).title,
+		)
+		menu.performIdentifierAction(action, 0)
+		assertEquals("@alice:example.org", clipboard.primaryClip?.getItemAt(0)?.text.toString())
+		assertTrue(ShadowLog.getLogs().none { it.msg.contains("@alice:example.org") })
+	}
+
+	@Test
+	@Config(sdk = [28])
+	fun copiedSenderIdIsFlaggedSensitive() {
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		activity.setTheme(R.style.BriarTheme)
+		val view = LayoutInflater.from(activity)
+			.inflate(R.layout.list_item_connector_message, FrameLayout(activity), false)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(view, onDeleteClicked = null)
+		holder.bind(
+			ConnectorConversationMessageItem(
+				connectorSource = ConnectorSources.MATRIX,
+				connectorThreadId = "!room:example.org",
+				connectorMessageId = "\$m",
+				dateMillis = 1_000L,
+				isOutgoing = false,
+				text = "synthetic",
+				type = ConnectorMessageType.TEXT,
+				senderId = "@alice:example.org",
+			),
+		)
+
+		assertTrue(view.performLongClick())
+
+		val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		val extras = clipboard.primaryClip!!.description.extras
+		assertTrue(extras!!.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE))
 	}
 
 	@Test

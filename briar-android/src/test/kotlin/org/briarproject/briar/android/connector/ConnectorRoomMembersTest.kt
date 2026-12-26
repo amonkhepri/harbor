@@ -401,7 +401,7 @@ class ConnectorRoomMembersTest {
 		`when`(activity.matrixAuthSession.getSnapshot()).thenReturn(
 			Snapshot(MatrixAuthState.READY, RecoverableErrorDetail.NONE, userId = "@me:example.org"),
 		)
-		for (label in listOf("Me", "Mallory")) {
+		for (label in listOf("Me (You)", "Mallory")) {
 			val dialog = showMembersAndSelect(activity, label)
 			val button = ConnectorConversationActivity.MemberListView.findIn(dialog)!!.directChat
 			assertEquals(View.VISIBLE, button.visibility)
@@ -422,6 +422,39 @@ class ConnectorRoomMembersTest {
 			"@alice:example.org",
 			started.getStringExtra(MatrixSetupActivity.EXTRA_DIRECT_CHAT_USER_ID),
 		)
+	}
+
+	@Test
+	fun marksOnlyOwnRowAcrossDuplicatesFilteringAndSessionChange() {
+		val page = MemberPage(
+			listOf(
+				Member("@other:example.org", "Sam", JOINED),
+				Member("@me:example.org", "Sam", INVITED),
+			),
+		)
+		val activity = newActivity(FakeMembersConnector(pages = ArrayDeque(List(3) { page })))
+		activity.matrixAuthSession = mock(MatrixAuthSession::class.java)
+		val mine = "Sam (@me:example.org) (Invited) (You)"
+		val other = "Sam (@other:example.org)"
+		for ((own, expected) in listOf(
+			"@me:example.org" to "$other\n$mine",
+			"@other:example.org" to "$other (You)\n${mine.removeSuffix(" (You)")}",
+			null to "$other\n${mine.removeSuffix(" (You)")}",
+		)) {
+			`when`(activity.matrixAuthSession.getSnapshot()).thenReturn(
+				Snapshot(MatrixAuthState.READY, RecoverableErrorDetail.NONE, userId = own),
+			)
+			activity.showRoomMembers()
+			shadowOf(activity.mainLooper).idle()
+			val dialog = activity.activeMembersDialog!!
+			assertEquals(expected, memberText(dialog))
+			val content = ConnectorConversationActivity.MemberListView.findIn(dialog)!!
+			content.filter.setText("@me:")
+			assertEquals(own == "@me:example.org", content.renderedText().endsWith("(You)"))
+			assertFalse(content.renderedText().contains("@other:"))
+			dialog.dismiss()
+			shadowOf(activity.mainLooper).idle()
+		}
 	}
 
 	private fun membersPages(count: Int): ArrayDeque<MemberPage?> {

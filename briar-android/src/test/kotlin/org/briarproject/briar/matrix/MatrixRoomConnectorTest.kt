@@ -667,6 +667,11 @@ class MatrixRoomConnectorTest {
 		// 5. Outgoing messages have null sender when display name is null
 		assertNull(messages[4].sender)
 		assertNull(messages[4].senderLabel)
+
+		assertEquals(
+			listOf("@alice:example.org", "@bob:example.org", "@charlie:example.org", null, null),
+			messages.map { it.senderId },
+		)
 	}
 
 	@Test

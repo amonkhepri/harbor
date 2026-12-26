@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_attach_choose_image">Choose image</string>
+	<string name="connector_attach_take_photo">Take photo</string>
+	<string name="connector_take_photo_permission_denied">Camera permission is needed to take a photo.</string>
+	<string name="connector_take_photo_no_camera">No camera app is available.</string>
+	<string name="connector_take_photo_failed">Could not capture photo.</string>
+</resources>

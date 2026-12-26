@@ -2,9 +2,12 @@ package org.briarproject.briar.android.connector
 
 import android.app.Application
 import android.content.Intent
+import android.view.MenuItem
+import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -27,6 +30,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.fakes.RoboMenuItem
 import org.robolectric.shadows.ShadowLooper
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
@@ -257,6 +261,149 @@ class ConnectorSearchOlderTest {
 		assertEquals(1, fakeConnector.calls)
 		assertEquals(listOf("1", "2"), messageState(activity).messages.map { it.connectorMessageId })
 	}
+
+	private fun loadEarlier(activity: ConnectorConversationActivity) {
+		val id = R.id.action_load_earlier_connector_conversation
+		assertEquals(true, activity.onOptionsItemSelected(RoboMenuItem(id)))
+	}
+
+	private fun loadEarlierItem(activity: ConnectorConversationActivity): MenuItem {
+		val menu = PopupMenu(activity, View(activity)).menu
+		activity.menuInflater.inflate(R.menu.connector_conversation_actions, menu)
+		activity.onPrepareOptionsMenu(menu)
+		return menu.findItem(R.id.action_load_earlier_connector_conversation)
+	}
+
+	private fun activityWithMessage(): ConnectorConversationActivity {
+		val activity = createActivity()
+		val current = ConnectorConversationMessageItem.fromMessages(listOf(message("2", "current")))
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = current))
+		return activity
+	}
+
+	private fun ids(activity: ConnectorConversationActivity) =
+		messageState(activity).messages.map { it.connectorMessageId }
+
+	@Test fun loadEarlierRequestsOnePagePerTapUntilStartReached() {
+		val activity = activityWithMessage()
+		assertEquals(true, loadEarlierItem(activity).isEnabled)
+		fakeConnector.result = ConnectorOlderMessageReadResult.Success(
+			listOf(message("1", "older"), message("2", "current")),
+			false,
+		)
+		loadEarlier(activity)
+		assertEquals(false, loadEarlierItem(activity).isEnabled)
+		loadEarlier(activity)
+		drainWork()
+		assertEquals(1, fakeConnector.calls)
+		assertEquals(listOf("1", "2"), ids(activity))
+		fakeConnector.result =
+			ConnectorOlderMessageReadResult.Success(listOf(message("0", "first")), true)
+		loadEarlier(activity)
+		drainWork()
+		assertEquals(listOf("0", "1", "2"), ids(activity))
+		assertEquals(false, loadEarlierItem(activity).isEnabled)
+		loadEarlier(activity)
+		drainWork()
+		assertEquals(2, fakeConnector.calls)
+	}
+
+	@Test fun loadEarlierCanBeRetriedAfterFailureExpiryAndRejection() {
+		val activity = activityWithMessage()
+		for (result in listOf(
+			ConnectorOlderMessageReadResult.LoadFailed,
+			ConnectorOlderMessageReadResult.SessionExpired,
+		)) {
+			fakeConnector.result = result
+			loadEarlier(activity)
+			drainWork()
+			assertEquals(listOf("2"), ids(activity))
+			assertEquals(true, loadEarlierItem(activity).isEnabled)
+		}
+		activity.ioExecutor = Executor { throw RejectedExecutionException() }
+		loadEarlier(activity)
+		assertEquals(true, loadEarlierItem(activity).isEnabled)
+		assertEquals(2, fakeConnector.calls)
+	}
+
+	@Test fun loadEarlierDropsResultAfterRoomSwitch() {
+		val activity = activityWithMessage()
+		fakeConnector.result =
+			ConnectorOlderMessageReadResult.Success(listOf(message("1", "older")), true)
+		loadEarlier(activity)
+		// onNewIntent() advances the generation in the same way.
+		setField(activity, "olderGeneration", 100)
+		drainWork()
+		assertEquals(listOf("2"), ids(activity))
+	}
+
+	@Test fun loadEarlierSharesTheInFlightPageWithFind() {
+		val activity = activityWithMessage()
+		val findOlder = Button(activity)
+		setField(activity, "findOlder", findOlder)
+		val current = messageState(activity).messages
+		setField(activity, "searchState", ConnectorConversationSearchState().withQuery("hit", current))
+		fakeConnector.result =
+			ConnectorOlderMessageReadResult.Success(listOf(message("1", "hit")), false)
+		loadEarlier(activity)
+		assertEquals(false, findOlder.isEnabled)
+		invoke(activity, "searchOlder")
+		drainWork()
+		assertEquals(1, fakeConnector.calls)
+		assertEquals(true, findOlder.isEnabled)
+		assertEquals(listOf("1", "2"), ids(activity))
+	}
+
+	@Test fun loadEarlierKeepsScrollPosition() {
+		val activity = createActivity()
+		val adapter = activity.findAdapter()
+		val current = (100..160).map { message("$it", "current $it") }
+		val items = ConnectorConversationMessageItem.fromMessages(current)
+		setField(activity, "messageState", ConnectorConversationMessageListState(messages = items))
+		adapter.submitList(items.toTimelineRows(unreadAnchorId = null))
+		val list = ConnectorConversationActivity::class.java.getDeclaredField("list").apply {
+			isAccessible = true
+		}.get(activity) as BriarRecyclerView
+		val manager = list.recyclerView.layoutManager as LinearLayoutManager
+		fun layOut() {
+			ShadowLooper.idleMainLooper()
+			val root = list.parent as View
+			root.measure(
+				View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+				View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+			)
+			root.layout(0, 0, 480, 800)
+		}
+		fun firstVisibleText(): String {
+			val row = adapter.currentList[manager.findFirstVisibleItemPosition()]
+			return (row as ConnectorConversationRow.Message).item.text
+		}
+		layOut()
+		manager.scrollToPositionWithOffset(20, 0)
+		layOut()
+		val before = firstVisibleText()
+		val rowCount = adapter.itemCount
+		fakeConnector.result = ConnectorOlderMessageReadResult.Success(
+			(1..30).map { message("$it", "older $it") },
+			false,
+		)
+		loadEarlier(activity)
+		drainWork()
+		// The adapter diffs on a background thread.
+		for (attempt in 1..200) {
+			if (adapter.itemCount > rowCount) break
+			Thread.sleep(10)
+			ShadowLooper.idleMainLooper()
+		}
+		layOut()
+		assertEquals(rowCount + 30, adapter.itemCount)
+		assertEquals(before, firstVisibleText())
+	}
+
+	private fun ConnectorConversationActivity.findAdapter() =
+		ConnectorConversationActivity::class.java.getDeclaredField("adapter").apply {
+			isAccessible = true
+		}.get(this) as ConnectorConversationAdapter
 
 	@Test fun failedAndExpiredRequestsCanBeRetried() {
 		val activity = createActivity()

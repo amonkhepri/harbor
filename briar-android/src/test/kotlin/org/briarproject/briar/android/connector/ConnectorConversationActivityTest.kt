@@ -16,6 +16,7 @@ import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
 import android.text.style.URLSpan
 import android.view.KeyEvent
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -31,25 +32,32 @@ import androidx.appcompat.app.ActionBar
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.view.menu.MenuBuilder
 import androidx.appcompat.view.menu.MenuItemImpl
+import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentController
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.savedstate.SavedStateRegistryController
+import com.google.android.material.R as MaterialR
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.android.util.UiUtils.formatDate
 import org.briarproject.briar.android.view.BriarRecyclerView
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorDecryptionRetry
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
+import org.briarproject.briar.api.connector.ConnectorFileDownloader.FailureCause
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorNavigationContext
 import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
+import org.briarproject.briar.api.connector.ConnectorReconnectAction
+import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorReplySender
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
@@ -997,6 +1005,76 @@ class ConnectorConversationActivityTest {
 		button.performClick()
 		assertFalse(dialog.isShowing)
 		assertEquals("Bea Lee", sender.text.toString())
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun findFromSenderMessageMenuFillsSenderFilter() {
+		val messages = listOf(
+			matrixMessage("\$first", 1_700_000_000).copy(sender = "Alex"),
+			matrixMessage("\$namesake", 1_700_000_010).copy(sender = "Alex"),
+			matrixMessage("\$other", 1_700_000_020).copy(sender = "Bea"),
+			matrixMessage("\$own", 1_700_000_030, isOutgoing = true).copy(sender = "Me"),
+			matrixMessage("\$gone", 1_700_000_040, type = ConnectorMessageType.DELETED)
+				.copy(sender = "Alex"),
+			matrixMessage("\$nameless", 1_700_000_050).copy(sender = " "),
+		)
+		val connector = SyntheticMatrixReplyConnector({ messages })
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!room:example.org")
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+			.also { it.get().setTheme(R.style.BriarTheme) }
+			.setup().get()
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		awaitAdapterRows(adapter) { rows ->
+			rows.filterIsInstance<ConnectorConversationRow.Message>().size == messages.size
+		}
+		fun menuFor(messageId: String): PopupMenu? {
+			val index = adapter.currentList.indexOfFirst {
+				(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == messageId
+			}
+			val parent = FrameLayout(activity)
+			val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(index))
+				as ConnectorConversationAdapter.MessageViewHolder
+			parent.addView(holder.itemView)
+			adapter.onBindViewHolder(holder, index)
+			holder.itemView.performLongClick()
+			return holder.latestPopupMenu
+		}
+		val action = ConnectorConversationAdapter.MessageViewHolder.ACTION_FIND_FROM_SENDER
+		for (id in listOf("\$own", "\$gone", "\$nameless")) {
+			assertNull(menuFor(id)?.menu?.findItem(action))
+		}
+
+		val bar = activity.findViewById<View>(R.id.connectorConversationFindBar)
+		val query = activity.findViewById<EditText>(R.id.connectorConversationFindQuery)
+		val sender = activity.findViewById<EditText>(R.id.connectorConversationFindSender)
+		val count = activity.findViewById<TextView>(R.id.connectorConversationFindCount)
+		val menu = menuFor("\$first")!!.menu
+		assertTrue(menu.performIdentifierAction(action, 0))
+		assertEquals(View.VISIBLE, bar.visibility)
+		assertEquals("Alex", sender.text.toString())
+		// Namesakes share a label, and the deleted row is not searchable.
+		val both = activity.getString(R.string.connector_conversation_find_count, 1, 2)
+		assertEquals(both, count.text.toString())
+
+		// An open find bar starts over with only the sender filled in.
+		query.setText("absent")
+		assertTrue(menuFor("\$other")!!.menu.performIdentifierAction(action, 0))
+		assertEquals("Bea", sender.text.toString())
+		assertEquals("", query.text.toString())
+
+		val staleMenu = menuFor("\$first")!!.menu
+		setField(activity, "threadId", "!other:example.org")
+		sender.setText("")
+		assertTrue(staleMenu.performIdentifierAction(action, 0))
+		assertEquals("", sender.text.toString())
 	}
 
 	@Test
@@ -2173,8 +2251,12 @@ class ConnectorConversationActivityTest {
 		return activity
 	}
 
-	private fun fakeMatrixDownloader(fetched: MutableList<String>): ReadOnlyConnector =
-		object : ReadOnlyConnector, ConnectorFileDownloader {
+	private fun fakeMatrixDownloader(
+		fetched: MutableList<String>,
+		failure: () -> FailureCause? = { null },
+		onReconnect: () -> Unit = {},
+	): ReadOnlyConnector =
+		object : ReadOnlyConnector, ConnectorFileDownloader, ConnectorReconnectAction {
 			override val source = ConnectorSources.MATRIX
 			override fun isEnabled() = true
 			override fun isAuthorized() = true
@@ -2190,6 +2272,7 @@ class ConnectorConversationActivityTest {
 				isCancelled: () -> Boolean,
 			): ConnectorFileDownloader.DownloadResult {
 				fetched.add(messageId)
+				failure()?.let { return ConnectorFileDownloader.DownloadResult.Failure(it) }
 				val size = attachment.size
 				if (size == null || size <= 0L || size > ConnectorFileDownloader.MAX_FILE_BYTES) {
 					return ConnectorFileDownloader.DownloadResult.Failure(
@@ -2200,6 +2283,13 @@ class ConnectorConversationActivityTest {
 				val file = File(destinationDir, "downloaded.bin").apply { writeText("ok") }
 				return ConnectorFileDownloader.DownloadResult.Success(file)
 			}
+
+			override fun prepareReconnect(navigationContext: ConnectorNavigationContext?) =
+				object : ConnectorReconnectAction.PreparedReconnect {
+					override val navigationContext = navigationContext
+					override fun isCurrent() = true
+					override fun reconnect() = true.also { onReconnect() }
+				}
 		}
 
 	private fun matrixFileItem(
@@ -2311,6 +2401,146 @@ class ConnectorConversationActivityTest {
 		ShadowLooper.idleMainLooper()
 		assertEquals(ConnectorDownloadState.IDLE, state())
 		assertFalse(stagingDirs.last().exists())
+		assertTrue(activity.ownedDownloadDirs.isEmpty())
+	}
+
+	@Test
+	fun matrixDownloadFailureCausesRetryCancelAndRoomSwitch() {
+		val causes = listOf(
+			FailureCause.LOGGED_OUT to R.string.connector_file_download_failed_logged_out,
+			FailureCause.NETWORK_ERROR to R.string.connector_file_download_failed_network,
+			FailureCause.NOT_FOUND to R.string.connector_file_download_failed_not_found,
+			FailureCause.OVERSIZE to R.string.connector_file_download_failed_oversize,
+		)
+		var failure: FailureCause? = null
+		val fetched = mutableListOf<String>()
+		var reconnects = 0
+		val items = listOf(
+			matrixFileItem("\$f1", "report.pdf", 512L, ConnectorMessageType.FILE),
+			matrixFileItem("\$p1", "photo.jpg", 512L, ConnectorMessageType.PHOTO),
+		)
+		val downloader = fakeMatrixDownloader(fetched, { failure }, { reconnects++ })
+		val queued = mutableListOf<Runnable>()
+		val activity = attachActivityForDownloads(downloader, items).apply {
+			val listView = getField<BriarRecyclerView>(this, "list")
+			FrameLayout(this).apply {
+				id = android.R.id.content
+				addView(listView)
+			}
+			connectorRegistry = object : ConnectorRegistry {
+				override val connectors = listOf(downloader)
+			}
+			setField(this, "fileUpload", ConnectorFileUploadState())
+			setField(this, "imageUpload", ConnectorImageUploadState())
+			ioExecutor = Executor { queued.add(it) }
+		}
+		val rowView = LayoutInflater.from(activity).inflate(R.layout.list_item_connector_message, null)
+		val holder = ConnectorConversationAdapter.MessageViewHolder(rowView, onFileClicked = {})
+		fun state() = getField<ConnectorConversationMessageListState>(activity, "messageState")
+		fun msg(id: String) = state().messages.first { it.connectorMessageId == id }
+		fun drain() {
+			queued.removeAt(0).run()
+			ShadowLooper.idleMainLooper()
+		}
+		fun switchRoom(roomId: String) {
+			val intent = ConnectorConversationActivity.intent(activity, ConnectorSources.MATRIX_ID, roomId)
+			activity.javaClass.getDeclaredMethod("onNewIntent", Intent::class.java)
+				.apply { isAccessible = true }.invoke(activity, intent)
+		}
+
+		for ((cause, res) in causes) {
+			failure = cause
+			val expected = activity.getString(res)
+			for (target in items) {
+				val before = fetched.size
+				activity.onFileClicked(target)
+				drain()
+				assertEquals(before + 1, fetched.size)
+				val updated = msg(target.connectorMessageId)
+				assertEquals(ConnectorDownloadState.FAILED, updated.downloadState)
+				assertEquals(cause, updated.downloadFailureCause)
+				holder.bind(updated)
+				val rendered = if (target.type == ConnectorMessageType.FILE) {
+					val desc = rowView.findViewById<View>(R.id.connectorFileLayout).contentDescription
+					assertTrue(desc.contains(expected))
+					rowView.findViewById<TextView>(R.id.connectorFileDetails).text
+				} else {
+					rowView.findViewById<TextView>(R.id.connectorMessageText).text
+				}
+				assertTrue(rendered.contains(expected))
+
+				val view = activity.getDownloadFailedSnackbar()!!.view
+				assertEquals(expected, view.findViewById<TextView>(MaterialR.id.snackbar_text).text)
+				val action = view.findViewById<Button>(MaterialR.id.snackbar_action)
+				if (cause == FailureCause.LOGGED_OUT) {
+					assertEquals(View.VISIBLE, action.visibility)
+					assertEquals(activity.getString(R.string.connector_reconnect), action.text.toString())
+					val beforeReconnect = reconnects
+					action.performClick()
+					assertEquals(beforeReconnect + 1, reconnects)
+					assertEquals(
+						MatrixSetupActivity::class.java.name,
+						shadowOf(activity).nextStartedActivity.component?.className,
+					)
+				} else {
+					assertTrue(action.visibility != View.VISIBLE)
+				}
+			}
+		}
+		assertEquals(
+			FailureCause.OVERSIZE,
+			state().reconcile(items).messages.first().downloadFailureCause,
+		)
+
+		for (target in items) {
+			failure = FailureCause.NETWORK_ERROR
+			activity.onFileClicked(target)
+			drain()
+			assertNotNull(activity.getDownloadFailedSnackbar())
+			failure = null
+			activity.onFileClicked(target)
+			assertNull(activity.getDownloadFailedSnackbar())
+			assertEquals(ConnectorDownloadState.DOWNLOADING, msg(target.connectorMessageId).downloadState)
+			assertNull(msg(target.connectorMessageId).downloadFailureCause)
+			drain()
+			assertEquals(ConnectorDownloadState.DOWNLOADED, msg(target.connectorMessageId).downloadState)
+			assertNull(msg(target.connectorMessageId).downloadFailureCause)
+			assertNull(activity.getDownloadFailedSnackbar())
+		}
+		activity.clearOwnedDownloads()
+
+		val cancelItem = items.first()
+		setField(activity, "messageState", ConnectorConversationMessageListState(listOf(cancelItem)))
+		fun assertSilentIdle() {
+			assertEquals(ConnectorDownloadState.IDLE, msg(cancelItem.connectorMessageId).downloadState)
+			assertNull(msg(cancelItem.connectorMessageId).downloadFailureCause)
+			assertNull(activity.getDownloadFailedSnackbar())
+		}
+		failure = FailureCause.CANCELLED
+		activity.onFileClicked(cancelItem)
+		drain()
+		assertSilentIdle()
+
+		failure = FailureCause.NETWORK_ERROR
+		activity.onFileClicked(cancelItem)
+		activity.onFileClicked(cancelItem)
+		drain()
+		assertSilentIdle()
+
+		activity.onFileClicked(cancelItem)
+		drain()
+		assertNotNull(activity.getDownloadFailedSnackbar())
+		switchRoom("!other:example.org")
+		assertNull(activity.getDownloadFailedSnackbar())
+
+		val other = cancelItem.copy(connectorThreadId = "!other:example.org", connectorMessageId = "\$f2")
+		setField(activity, "messageState", ConnectorConversationMessageListState(listOf(other)))
+		failure = FailureCause.LOGGED_OUT
+		queued.clear()
+		activity.onFileClicked(other)
+		switchRoom("!third:example.org")
+		drain()
+		assertNull(activity.getDownloadFailedSnackbar())
 		assertTrue(activity.ownedDownloadDirs.isEmpty())
 	}
 

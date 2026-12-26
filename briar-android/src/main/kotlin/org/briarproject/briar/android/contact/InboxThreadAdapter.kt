@@ -89,6 +89,14 @@ class InboxThreadAdapter(private val listener: OnInboxThreadClickListener) :
 			(holder as ConnectorInboxThreadViewHolder).bind(
 				connectorItem,
 				connectorClickListener,
+				listener::onMarkConnectorThreadUnread,
+				listener::canMarkConnectorThreadUnread,
+				listener::onToggleConnectorThreadMute,
+				listener::canToggleConnectorThreadMute,
+				listener::onMarkConnectorThreadRead,
+				listener::canMarkConnectorThreadRead,
+				listener::onLeaveConnectorThread,
+				listener::canLeaveConnectorThread,
 			)
 		}
 	}
@@ -111,7 +119,8 @@ class InboxThreadAdapter(private val listener: OnInboxThreadClickListener) :
 					i1.unreadCount == t2.unreadCount &&
 					i1.isMarkedUnread == t2.isMarkedUnread &&
 					i1.isInvited == t2.isInvited &&
-					i1.isDirect == t2.isDirect
+					i1.isDirect == t2.isDirect &&
+					i1.isMuted == t2.isMuted
 			}
 			val c1 = (i1 as BriarInboxThreadItem).item
 			val c2 = (i2 as BriarInboxThreadItem).item

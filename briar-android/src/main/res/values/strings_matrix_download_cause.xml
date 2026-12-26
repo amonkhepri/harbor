@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_file_download_failed_logged_out">Download failed: signed out</string>
+	<string name="connector_file_download_failed_network">Download failed: network error</string>
+	<string name="connector_file_download_failed_not_found">Download failed: file not found</string>
+	<string name="connector_file_download_failed_oversize">Download failed: file too large</string>
+</resources>

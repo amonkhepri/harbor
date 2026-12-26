@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_mention_suggestions">Mention suggestions</string>
+	<string name="connector_mention_suggest_insert">Mention %1$s</string>
+	<item name="connectorConversationMentionSuggestions" type="id" />
+</resources>

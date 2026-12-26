@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<plurals name="matrix_message_notification_text">
+		<item quantity="one">New Matrix message.</item>
+		<item quantity="other">%d new Matrix messages.</item>
+	</plurals>
+</resources>

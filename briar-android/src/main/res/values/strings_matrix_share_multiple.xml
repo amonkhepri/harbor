@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_share_too_many_images">Share at most %1$d images at once</string>
+	<plurals name="matrix_share_images_confirm_message">
+		<item quantity="one">Send %1$d shared image to %2$s?</item>
+		<item quantity="other">Send %1$d shared images to %2$s?</item>
+	</plurals>
+	<plurals name="matrix_share_images_sending">
+		<item quantity="one">Sending %1$d image…</item>
+		<item quantity="other">Sending %1$d images…</item>
+	</plurals>
+	<plurals name="matrix_share_images_failed">
+		<item quantity="one">Could not send %1$d of %2$d image</item>
+		<item quantity="other">Could not send %1$d of %2$d images</item>
+	</plurals>
+</resources>

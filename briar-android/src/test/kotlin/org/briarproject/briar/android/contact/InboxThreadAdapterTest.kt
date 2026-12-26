@@ -42,6 +42,8 @@ class InboxThreadAdapterTest {
 		assertContentsChanged(item.copy(unreadCount = 2))
 		assertContentsChanged(item.copy(isMarkedUnread = true))
 		assertContentsChanged(item.copy(isInvited = true))
+		assertContentsChanged(item.copy(isMuted = true))
+		assertContentsChanged(item.copy(isMuted = false))
 	}
 
 	@Test

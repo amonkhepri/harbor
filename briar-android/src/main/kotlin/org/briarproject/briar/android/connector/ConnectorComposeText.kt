@@ -1,12 +1,17 @@
 package org.briarproject.briar.android.connector
 
+import android.content.ClipDescription
 import android.content.Context
+import android.net.Uri
 import android.util.AttributeSet
 import android.view.KeyEvent
+import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import androidx.appcompat.widget.AppCompatEditText
+import androidx.core.view.ContentInfoCompat
+import androidx.core.view.ViewCompat
 
 /** Advertise edits only inside input dispatch, never setText or saved-state restoration. */
 class ConnectorComposeText @JvmOverloads constructor(
@@ -14,7 +19,22 @@ class ConnectorComposeText @JvmOverloads constructor(
 	attrs: AttributeSet? = null,
 	defStyleAttr: Int = androidx.appcompat.R.attr.editTextStyle,
 ) : AppCompatEditText(context, attrs, defStyleAttr) {
+	internal enum class ImageInsertResult { ACCEPTED, REJECTED_IMAGE, NOT_IMAGE }
+
 	var onUserEdit: ((Boolean) -> Unit)? = null
+	internal var onImageInserted:
+		((Uri, ClipDescription, ConnectorImageGrant) -> ImageInsertResult)? = null
+		set(value) {
+			val changed = (field != null) != (value != null)
+			field = value
+			if (changed) {
+				ViewCompat.setOnReceiveContentListener(
+					this,
+					if (value != null) IMAGE_MIME_TYPES else null,
+					if (value != null) ::onReceiveRichContent else null,
+				)
+			}
+		}
 	private var inputDepth = 0
 
 	override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {
@@ -36,6 +56,34 @@ class ConnectorComposeText @JvmOverloads constructor(
 		}
 	}
 
+	private fun onReceiveRichContent(
+		@Suppress("UNUSED_PARAMETER") view: View,
+		payload: ContentInfoCompat,
+	): ContentInfoCompat? {
+		if (payload.flags and ContentInfoCompat.FLAG_CONVERT_TO_PLAIN_TEXT != 0) {
+			return payload
+		}
+		val split = payload.partition { it.uri != null }
+		val uriContent = split.first ?: return payload
+		val grant = ConnectorImageGrant(payload)
+		val uri = if (uriContent.clip.itemCount == 1) uriContent.clip.getItemAt(0).uri else null
+		val result = if (uri != null) {
+			onImageInserted?.invoke(uri, uriContent.clip.description, grant)
+				?: ImageInsertResult.NOT_IMAGE
+		} else {
+			ImageInsertResult.NOT_IMAGE
+		}
+		if (result == ImageInsertResult.ACCEPTED) return split.second
+		grant.release()
+		return if (result == ImageInsertResult.REJECTED_IMAGE &&
+			payload.source != ContentInfoCompat.SOURCE_INPUT_METHOD
+		) {
+			split.second
+		} else {
+			payload
+		}
+	}
+
 	override fun dispatchKeyEvent(event: KeyEvent) = input { super.dispatchKeyEvent(event) }
 	override fun onTextContextMenuItem(id: Int) = input { super.onTextContextMenuItem(id) }
 	override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
@@ -50,5 +98,9 @@ class ConnectorComposeText @JvmOverloads constructor(
 			override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int) =
 				input { super.deleteSurroundingTextInCodePoints(beforeLength, afterLength) }
 		}
+	}
+
+	private companion object {
+		private val IMAGE_MIME_TYPES = arrayOf("image/*")
 	}
 }

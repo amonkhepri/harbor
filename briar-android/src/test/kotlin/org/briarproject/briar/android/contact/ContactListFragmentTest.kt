@@ -6,6 +6,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.PopupMenu
 import androidx.fragment.app.FragmentActivity
+import androidx.appcompat.app.AlertDialog
 import org.briarproject.briar.R
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
@@ -481,5 +482,99 @@ class ContactListFragmentTest {
 			InboxSourceFilter.All,
 			ContactListFragment.effectiveFilter(true, InboxSourceFilter.All),
 		)
+	}
+
+	@Test
+	fun testMarkUnreadFailureShowsSnackbarAndSuccessDoesNot() {
+		val controller = Robolectric.buildActivity(TestActivity::class.java)
+		val host = controller.get().apply { setTheme(R.style.BriarTheme) }
+		controller.setup()
+		val fragment = TestContactListFragment()
+		host.supportFragmentManager.beginTransaction()
+			.add(android.R.id.content, fragment, "tag").commitNow()
+		val vm = mock(ContactListViewModel::class.java)
+		ContactListFragment::class.java.getDeclaredField("viewModel")
+			.apply { isAccessible = true }.set(fragment, vm)
+		val item = FakeConnectorInboxThreadItem(ConnectorSources.MATRIX, "!room:example.org")
+		org.mockito.Mockito.`when`(vm.canMarkUnread(item)).thenReturn(true, false)
+		assertEquals(true, fragment.canMarkConnectorThreadUnread(item))
+		assertEquals(false, fragment.canMarkConnectorThreadUnread(item))
+		for (success in listOf(true, false)) {
+			fragment.onMarkConnectorThreadUnread(item)
+			val call = org.mockito.Mockito.mockingDetails(vm).invocations
+				.last { it.method.name == "markThreadUnread" }
+			@Suppress("UNCHECKED_CAST")
+			(call.arguments[1] as androidx.core.util.Consumer<Boolean>).accept(success)
+			org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+			val textView = host.findViewById<android.widget.TextView>(
+				com.google.android.material.R.id.snackbar_text,
+			)
+			val expected = if (success) null else host.getString(R.string.connector_mark_unread_failed)
+			assertEquals(expected, textView?.text?.toString())
+		}
+	}
+
+	@Test
+	fun testLeaveRoomNamesRoomAndOnlyLeavesOnConfirm() {
+		val controller = Robolectric.buildActivity(TestActivity::class.java)
+		val host = controller.get().apply { setTheme(R.style.BriarTheme) }
+		controller.setup()
+		val fragment = TestContactListFragment()
+		host.supportFragmentManager.beginTransaction()
+			.add(android.R.id.content, fragment, "tag").commitNow()
+		val vm = mock(ContactListViewModel::class.java)
+		ContactListFragment::class.java.getDeclaredField("viewModel")
+			.apply { isAccessible = true }.set(fragment, vm)
+		val item = FakeConnectorInboxThreadItem(ConnectorSources.MATRIX, "!room:example.org")
+		var leaves = 0
+		org.mockito.Mockito.`when`(vm.prepareLeaveRoom(item))
+			.thenReturn(ContactListViewModel.LeaveRoomRequest("Room") { leaves++ })
+		for (button in listOf(AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_POSITIVE)) {
+			fragment.onLeaveConnectorThread(item)
+			val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog() as AlertDialog
+			assertEquals(
+				host.getString(R.string.connector_leave_room_confirm_named, "Room"),
+				dialog.findViewById<android.widget.TextView>(android.R.id.message)!!.text.toString(),
+			)
+			assertEquals(0, leaves)
+			dialog.getButton(button).performClick()
+			org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+		}
+		assertEquals(1, leaves)
+	}
+
+	@Test
+	fun testMuteToggleActionAndFeedbackSurviveRotationWithoutReplaying() {
+		val feedback = org.briarproject.briar.android.viewmodel.MutableLiveEvent<Int>()
+		val vm = mock(ContactListViewModel::class.java)
+		org.mockito.Mockito.`when`(vm.connectorMuteFeedback).thenReturn(feedback)
+		val item = FakeConnectorInboxThreadItem(ConnectorSources.MATRIX, "!r:e", isMuted = false)
+		org.mockito.Mockito.`when`(vm.canToggleMute(item)).thenReturn(true, false)
+		fun mount(): Pair<TestActivity, TestContactListFragment> {
+			val host = Robolectric.buildActivity(TestActivity::class.java).setup().get()
+			host.setTheme(R.style.BriarTheme)
+			val f = TestContactListFragment()
+			host.supportFragmentManager.beginTransaction().add(android.R.id.content, f, "t").commitNow()
+			ContactListFragment::class.java.getDeclaredField("viewModel")
+				.apply { isAccessible = true }.set(f, vm)
+			f.observeConnectorMuteFeedback(f.viewLifecycleOwner)
+			return host to f
+		}
+		fun snackbar(h: TestActivity): String? {
+			org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+			val id = com.google.android.material.R.id.snackbar_text
+			return h.findViewById<android.widget.TextView>(id)?.text?.toString()
+		}
+		val (h1, f1) = mount()
+		assertEquals(true, f1.canToggleConnectorThreadMute(item))
+		f1.onToggleConnectorThreadMute(item)
+		org.mockito.Mockito.verify(vm).toggleThreadMute(item)
+		h1.supportFragmentManager.beginTransaction().remove(f1).commitNow()
+		feedback.setEvent(R.string.connector_room_notifications_failed)
+		assertNull(snackbar(h1))
+		val (h2, f2) = mount()
+		assertEquals(false, f2.canToggleConnectorThreadMute(item))
+		assertEquals(h2.getString(R.string.connector_room_notifications_failed), snackbar(h2))
+		assertNull(snackbar(mount().first))
 	}
 }

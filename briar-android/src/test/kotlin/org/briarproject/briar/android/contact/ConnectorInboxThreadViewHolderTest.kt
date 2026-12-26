@@ -395,6 +395,92 @@ class ConnectorInboxThreadViewHolderTest {
 		val second = holder.copyMenu!!.menu
 		second.performIdentifierAction(second.getItem(0).itemId, 0)
 		assertEquals("!second:example.org", clip())
+
+		val marked = mutableListOf<String>()
+		var allowed = true
+		fun bindMark(item: ConnectorInboxThreadItem) =
+			holder.bind(item, { _, _ -> clicks++ }, { marked.add(it.connectorThreadId) }) { allowed }
+		bindMark(room)
+		assertTrue(view.performLongClick())
+		val unreadMenu = holder.copyMenu!!.menu
+		assertEquals("Copy room ID", unreadMenu.getItem(0).title.toString())
+		assertEquals("Mark unread", unreadMenu.getItem(1).title.toString())
+		assertTrue(unreadMenu.performIdentifierAction(unreadMenu.getItem(1).itemId, 0))
+		assertEquals(listOf("!first:example.org"), marked)
+		assertEquals(1, clicks)
+		allowed = false
+		assertTrue(view.performLongClick())
+		assertEquals(1, holder.copyMenu!!.menu.size())
+		allowed = true
+		for (other in others) {
+			bindMark(room)
+			bindMark(other)
+			assertFalse(view.isLongClickable)
+			assertFalse(view.performLongClick())
+		}
+
+		val readRooms = mutableListOf<String>()
+		var unread = true
+		fun bindRead() = holder.bind(room, { _, _ -> }, null, { false }, null, { false }, {
+			readRooms.add(it.connectorThreadId)
+		}) { unread }
+		bindRead()
+		assertTrue(view.performLongClick())
+		val readMenu = holder.copyMenu!!.menu
+		assertEquals("Mark read", readMenu.getItem(1).title.toString())
+		assertTrue(readMenu.performIdentifierAction(readMenu.getItem(1).itemId, 0))
+		assertEquals(listOf("!first:example.org"), readRooms)
+		unread = false
+		bindRead()
+		assertTrue(view.performLongClick())
+		assertEquals(1, holder.copyMenu!!.menu.size())
+		// A request that fails after this bind restores the action without a rebind.
+		unread = true
+		assertTrue(view.performLongClick())
+		assertEquals(2, holder.copyMenu!!.menu.size())
+
+		val leftRooms = mutableListOf<String>()
+		fun bindLeave(item: ConnectorInboxThreadItem) =
+			holder.bind(item, { _, _ -> }, null, { false }, null, { false }, null, { false }, {
+				leftRooms.add(it.connectorThreadId)
+			})
+		bindLeave(room)
+		assertTrue(view.performLongClick())
+		val leaveMenu = holder.copyMenu!!.menu
+		assertEquals("Leave room", leaveMenu.getItem(1).title.toString())
+		assertTrue(leaveMenu.performIdentifierAction(leaveMenu.getItem(1).itemId, 0))
+		assertEquals(listOf("!first:example.org"), leftRooms)
+		bindLeave(FakeConnectorInboxThreadItem(ConnectorSources.MATRIX, "!i:e", isInvited = true))
+		assertFalse(view.performLongClick())
+
+		val toggled = mutableListOf<Boolean?>()
+		var canMute = true
+		fun bindMute(item: ConnectorInboxThreadItem) =
+			holder.bind(item, { _, _ -> clicks++ }, null, { false }, { toggled.add(it.isMuted) }) {
+				canMute
+			}
+		bindMute(room.copy(isMuted = null))
+		assertTrue(view.performLongClick())
+		assertEquals(1, holder.copyMenu!!.menu.size())
+		for ((muted, label) in listOf(false to "Mute", true to "Unmute")) {
+			bindMute(room.copy(isMuted = muted))
+			assertTrue(view.performLongClick())
+			val muteMenu = holder.copyMenu!!.menu
+			assertEquals(2, muteMenu.size())
+			assertEquals(label, muteMenu.getItem(1).title.toString())
+			assertTrue(muteMenu.performIdentifierAction(muteMenu.getItem(1).itemId, 0))
+		}
+		assertEquals(listOf(false, true), toggled)
+		canMute = false
+		assertTrue(view.performLongClick())
+		assertEquals(1, holder.copyMenu!!.menu.size())
+		canMute = true
+		var dismissed = false
+		bindMute(room.copy(isMuted = false))
+		assertTrue(view.performLongClick())
+		holder.copyMenu!!.setOnDismissListener { dismissed = true }
+		bindMute(room.copy(isMuted = true))
+		assertTrue(dismissed)
 	}
 
 	@After
@@ -460,6 +546,30 @@ class ConnectorInboxThreadViewHolderTest {
 			holder.bind(other) { _, _ -> }
 			val expected = if (other.isInvited) "Invitation" else "No recent text"
 			assertEquals(expected, preview.text.toString())
+		}
+	}
+
+	@Test
+	fun mutedLabelShowsOnlyOnJoinedMatrixRowsWithAccessibleTextAndResetsOnRecycle() {
+		val holder = createHolder()
+		val badge = holder.itemView.findViewById<TextView>(R.id.connectorThreadBadge)
+
+		holder.bind(matrixItem(null).copy(isMuted = true)) { _, _ -> }
+		assertEquals("Matrix · Muted", badge.text.toString())
+		assertEquals("Matrix, muted", badge.contentDescription.toString())
+
+		val unmutedRows = listOf(
+			matrixItem(null).copy(isMuted = false) to "Matrix",
+			matrixItem(null).copy(isMuted = null) to "Matrix",
+			matrixItem(null).copy(isInvited = true, isMuted = true) to "Matrix",
+			telegramItem(null).copy(isMuted = true) to "Telegram",
+			FakeConnectorInboxThreadItem(isMuted = true) to "Messenger",
+		)
+		for ((item, expectedLabel) in unmutedRows) {
+			holder.bind(matrixItem(null).copy(isMuted = true)) { _, _ -> }
+			holder.bind(item) { _, _ -> }
+			assertEquals(expectedLabel, badge.text.toString())
+			assertNull(badge.contentDescription)
 		}
 	}
 

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_email_link_confirm">Write an email to %1$s?</string>
+	<string name="connector_email_link_open">Open mail app</string>
+</resources>

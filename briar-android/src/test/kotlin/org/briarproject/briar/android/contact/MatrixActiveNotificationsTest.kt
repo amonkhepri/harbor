@@ -6,18 +6,32 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import org.briarproject.bramble.api.connection.ConnectionRegistry
+import org.briarproject.bramble.api.contact.ContactManager
+import org.briarproject.bramble.api.db.TransactionManager
+import org.briarproject.bramble.api.event.EventBus
+import org.briarproject.bramble.api.lifecycle.LifecycleManager
+import org.briarproject.bramble.test.ImmediateExecutor
 import org.briarproject.briar.R
+import org.briarproject.briar.android.AndroidExecutorTestImpl
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
+import org.briarproject.briar.api.android.AndroidNotificationManager
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.LoadFailed
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.Success
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorRegistry
+import org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter
+import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ReadOnlyConnector
+import org.briarproject.briar.api.conversation.ConversationManager
+import org.briarproject.briar.api.identity.AuthorManager
+import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -216,7 +230,9 @@ class MatrixActiveNotificationsTest {
 			Mockito.`when`(prefs.readMuted()).thenReturn(room.threadId == muted)
 		}
 		fun read(room: String, count: Int) {
-			val events = (0..count).map { message("$room-$it") }
+			val events = (0..count).map {
+				message("$room-$it").copy(text = "Secret body", sender = "Secret sender")
+			}
 			Mockito.`when`(connector.getRecentMessageReadResult(room, 50)).thenReturn(Success(events))
 		}
 		val session = Any()
@@ -232,16 +248,17 @@ class MatrixActiveNotificationsTest {
 			val active = manager.activeNotifications.associateBy { it.tag }
 			assertEquals(setOf("matrix:room-a", "matrix:room-b"), active.keys)
 			assertEquals(
-				"3 new private messages.",
+				"3 new Matrix messages.",
 				active.getValue("matrix:room-a").notification.extras.getCharSequence("android.text").toString(),
 			)
 			assertEquals(
-				"New private message.",
+				"New Matrix message.",
 				active.getValue("matrix:room-b").notification.extras.getCharSequence("android.text").toString(),
 			)
 			active.values.forEach {
 				val text = it.notification.extras.toString()
-				assertFalse(text.contains("Secret title"))
+				assertFalse(text.contains("Secret"))
+				assertEquals(Notification.CATEGORY_MESSAGE, it.notification.category)
 				assertFalse(text.contains("-1"))
 			}
 			listOf("room-a", "room-b").forEach { id ->
@@ -560,6 +577,329 @@ class MatrixActiveNotificationsTest {
 			assertEquals("matrix-room:room", started.action)
 		} finally {
 			notifier.close()
+		}
+	}
+
+	private fun contactsNotificationManager(app: Application): NotificationManager =
+		app.getSystemService(NotificationManager::class.java).apply {
+			createNotificationChannel(
+				NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
+			)
+		}
+
+	private fun invitation(
+		id: String,
+		title: String = "Secret Room $id",
+		preview: String = "Alice invited you",
+	) = ConnectorThread(
+		ConnectorSources.MATRIX,
+		id,
+		title,
+		0,
+		preview,
+		false,
+		ConnectorMessageType.TEXT,
+		isInvited = true,
+	)
+
+	private fun invitations(vararg ids: String) = ids.map { invitation(it) }
+
+	@Test fun newInvitationAlertsOnceWithoutRoomOrSenderNamesAndTapOpensHarbor() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = contactsNotificationManager(app)
+		var scheduled = 0
+		val notifier = MatrixActiveNotifications(app) {
+			scheduled++
+			it()
+		}
+		val activityController = Robolectric.buildActivity(Activity::class.java).setup()
+		notifier.onActivityResumed(activityController.get())
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		val session = Any()
+		val initial = invitation("!inv-initial:example.org", "Existing Secret", "Bob invited you")
+		val incoming = invitation("!inv-new:example.org", "Secret Board Room", "Alice invited you")
+		try {
+			notifier.update(connector, session, listOf(initial)) { true }
+			assertEquals(0, manager.activeNotifications.size)
+			assertEquals(0, scheduled)
+
+			notifier.update(connector, session, listOf(initial, incoming)) { true }
+			assertEquals(1, scheduled)
+			val active = manager.activeNotifications
+			assertEquals(1, active.size)
+			assertEquals("matrix-invite:!inv-new:example.org", active.single().tag)
+			val notification = active.single().notification
+			assertEquals(
+				app.getString(R.string.app_name),
+				notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString(),
+			)
+			assertEquals(
+				"New Matrix room invitation.",
+				notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString(),
+			)
+			val serializedExtras = notification.extras.toString()
+			assertFalse(serializedExtras.contains("Secret Board Room"))
+			assertFalse(serializedExtras.contains("Alice"))
+			assertFalse(serializedExtras.contains("!inv-new:example.org"))
+
+			// Repeat refresh must not re-alert.
+			notifier.update(connector, session, listOf(initial, incoming)) { true }
+			assertEquals(1, scheduled)
+			assertEquals(1, manager.activeNotifications.size)
+
+			// Tapping opens Harbor's inbox without exposing room or sender details.
+			activityController.stop()
+			notification.contentIntent.send()
+			val started = Shadows.shadowOf(app).nextStartedActivity
+			assertNotNull(started)
+			assertEquals(NavDrawerActivity::class.java.name, started.component?.className)
+			assertEquals(MATRIX_INVITATION_ACTION, started.action)
+			assertEquals(NavDrawerActivity.CONTACT_URI, started.data)
+			assertEquals(
+				Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+				started.flags and (Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+			)
+			assertEquals(null, started.extras)
+		} finally {
+			notifier.close()
+			MatrixPostedNotifications.cancelAll()
+		}
+	}
+
+	@Test fun acceptedInvitationCancelsItsAlertWhileOmittedInvitationsDoNotReAlertOnReturn() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = contactsNotificationManager(app)
+		var scheduled = 0
+		val notifier = MatrixActiveNotifications(app) {
+			scheduled++
+			it()
+		}
+		notifier.onActivityResumed(Robolectric.buildActivity(Activity::class.java).setup().get())
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		Mockito.`when`(connector.getRecentMessageReadResult("inv-accept", 50))
+			.thenReturn(Success(listOf(message("initial"))))
+		val unrelated = Notification.Builder(app, "contacts")
+			.setSmallIcon(R.drawable.notification_private_message)
+			.build()
+		manager.notify(7, unrelated)
+		manager.notify("matrix-invite:earlier", 0, unrelated)
+		val session = Any()
+		fun tags() = manager.activeNotifications.map { it.tag }.toSet()
+		try {
+			notifier.update(connector, session, invitations("inv-initial")) { true }
+			notifier.update(
+				connector,
+				session,
+				invitations("inv-initial", "inv-accept", "inv-omitted", "inv-keep"),
+			) { true }
+			assertEquals(1, scheduled)
+			assertEquals(
+				setOf(
+					null,
+					"matrix-invite:earlier",
+					"matrix-invite:inv-accept",
+					"matrix-invite:inv-omitted",
+					"matrix-invite:inv-keep",
+				),
+				tags(),
+			)
+
+			// Joining cancels its invite alert; omitting an invitation from a partial or empty
+			// snapshot neither cancels its posted alert nor forgets it from the session baseline.
+			val acceptedRoom = invitation("inv-accept").copy(isInvited = false)
+			notifier.update(connector, session, listOf(acceptedRoom, invitation("inv-keep"))) { true }
+			assertEquals(
+				setOf(null, "matrix-invite:earlier", "matrix-invite:inv-omitted", "matrix-invite:inv-keep"),
+				tags(),
+			)
+
+			notifier.update(connector, session, emptyList()) { true }
+			assertEquals(
+				setOf(null, "matrix-invite:earlier", "matrix-invite:inv-omitted", "matrix-invite:inv-keep"),
+				tags(),
+			)
+
+			// Returning seen invitations stay silent; only a genuinely unseen invitation alerts.
+			notifier.update(
+				connector,
+				session,
+				invitations("inv-initial", "inv-omitted", "inv-keep"),
+			) { true }
+			assertEquals(1, scheduled)
+			assertEquals(
+				setOf(null, "matrix-invite:earlier", "matrix-invite:inv-omitted", "matrix-invite:inv-keep"),
+				tags(),
+			)
+
+			notifier.update(
+				connector,
+				session,
+				invitations("inv-initial", "inv-omitted", "inv-keep", "inv-fresh"),
+			) { true }
+			assertEquals(2, scheduled)
+			assertEquals(
+				setOf(
+					null,
+					"matrix-invite:earlier",
+					"matrix-invite:inv-omitted",
+					"matrix-invite:inv-keep",
+					"matrix-invite:inv-fresh",
+				),
+				tags(),
+			)
+		} finally {
+			notifier.close()
+			MatrixPostedNotifications.cancelAll()
+		}
+	}
+
+	@Test fun confirmedAcceptOrDeclineCancelsOnlyItsPostedInviteAlert() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = contactsNotificationManager(app)
+		val alert = Notification.Builder(app, "contacts")
+			.setSmallIcon(R.drawable.notification_private_message)
+			.build()
+		listOf("inv-accept", "inv-decline", "inv-keep").forEach {
+			MatrixPostedNotifications.postInvite(app, it, alert)
+		}
+		manager.notify(7, alert)
+		manager.notify("matrix-invite:earlier", 0, alert)
+		val connector = Mockito.mock(
+			ReadOnlyConnector::class.java,
+			Mockito.withSettings().extraInterfaces(
+				ConnectorRoomInvitationAccepter::class.java,
+				ConnectorRoomInvitationDecliner::class.java,
+			),
+		)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		Mockito.`when`(connector.isEnabled()).thenReturn(true)
+		Mockito.`when`(connector.isAuthorized()).thenReturn(true)
+		Mockito.`when`(connector.getRecentThreads(20)).thenReturn(emptyList())
+		val vm = ContactListViewModel(
+			app,
+			ImmediateExecutor(),
+			Mockito.mock(LifecycleManager::class.java),
+			Mockito.mock(TransactionManager::class.java),
+			AndroidExecutorTestImpl(ImmediateExecutor()),
+			Mockito.mock(ContactManager::class.java),
+			Mockito.mock(AuthorManager::class.java),
+			Mockito.mock(ConversationManager::class.java),
+			Mockito.mock(ConnectionRegistry::class.java),
+			Mockito.mock(EventBus::class.java),
+			Mockito.mock(AndroidNotificationManager::class.java),
+			object : ConnectorRegistry {
+				override val connectors = listOf(connector)
+			},
+			ImmediateExecutor(),
+			Mockito.mock(MatrixAuthSession::class.java),
+			Mockito.mock(android.content.SharedPreferences::class.java),
+		)
+		val declineItem = GenericConnectorInboxThreadItem(invitation("inv-decline"))
+		val acceptItem = GenericConnectorInboxThreadItem(invitation("inv-accept"))
+		fun tags() = manager.activeNotifications.map { it.tag }.toSet()
+		val all = setOf(
+			null,
+			"matrix-invite:earlier",
+			"matrix-invite:inv-accept",
+			"matrix-invite:inv-decline",
+			"matrix-invite:inv-keep",
+		)
+		try {
+			val failedDecline = Mockito.mock(ConnectorRoomInvitationDecliner.PreparedDecline::class.java)
+			Mockito.`when`(failedDecline.isCurrent()).thenReturn(true)
+			Mockito.`when`(failedDecline.decline()).thenReturn(false)
+			Mockito.`when`(
+				(connector as ConnectorRoomInvitationDecliner).prepareDeclineInvitation("inv-decline"),
+			).thenReturn(failedDecline)
+			val results = mutableListOf<Boolean>()
+			vm.declineInvitation(vm.prepareDeclineInvitation(declineItem)!!) { results.add(it) }
+			assertEquals(listOf(false), results)
+			assertEquals(all, tags())
+
+			val confirmedDecline =
+				Mockito.mock(ConnectorRoomInvitationDecliner.PreparedDecline::class.java)
+			Mockito.`when`(confirmedDecline.isCurrent()).thenReturn(true)
+			Mockito.`when`(confirmedDecline.decline()).thenReturn(true)
+			Mockito.`when`(connector.prepareDeclineInvitation("inv-decline"))
+				.thenReturn(confirmedDecline)
+			vm.declineInvitation(vm.prepareDeclineInvitation(declineItem)!!) { results.add(it) }
+			assertEquals(listOf(false, true), results)
+			assertEquals(
+				setOf(null, "matrix-invite:earlier", "matrix-invite:inv-accept", "matrix-invite:inv-keep"),
+				tags(),
+			)
+
+			val confirmedAccept =
+				Mockito.mock(ConnectorRoomInvitationAccepter.PreparedAccept::class.java)
+			Mockito.`when`(confirmedAccept.isCurrent()).thenReturn(true)
+			Mockito.`when`(confirmedAccept.accept()).thenReturn(true)
+			Mockito.`when`(
+				(connector as ConnectorRoomInvitationAccepter).prepareAcceptInvitation("inv-accept"),
+			).thenReturn(confirmedAccept)
+			vm.acceptInvitation(vm.prepareAcceptInvitation(acceptItem)!!) { results.add(it) }
+			assertEquals(listOf(false, true, true), results)
+			assertEquals(setOf(null, "matrix-invite:earlier", "matrix-invite:inv-keep"), tags())
+		} finally {
+			MatrixPostedNotifications.cancelAll()
+		}
+	}
+
+	@Test fun invitationAlertsRespectSessionChangeSignOutAndDeniedPermission() {
+		val app = RuntimeEnvironment.getApplication()
+		val manager = contactsNotificationManager(app)
+		val notifier = MatrixActiveNotifications(app) { it() }
+		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+		notifier.onActivityResumed(activity)
+		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
+		val session1 = Any()
+		val session2 = Any()
+		fun tags() = manager.activeNotifications.map { it.tag }.toSet()
+		try {
+			notifier.update(connector, session1, emptyList()) { true }
+			notifier.update(connector, session1, invitations("inv-a")) { true }
+			assertEquals(setOf("matrix-invite:inv-a"), tags())
+
+			// Sign-out cancels posted invite alerts.
+			MatrixPostedNotifications.cancelAll()
+			assertEquals(emptySet<String?>(), tags())
+
+			notifier.update(connector, session1, invitations("inv-a", "inv-b")) { true }
+			assertEquals(setOf("matrix-invite:inv-b"), tags())
+
+			// Stale refresh must not clear or mutate the active session's state.
+			notifier.update(connector, session2, emptyList()) { false }
+			assertEquals(setOf("matrix-invite:inv-b"), tags())
+
+			// Session change cancels prior invite alerts and keeps the first snapshot silent.
+			notifier.update(connector, session2, invitations("inv-b", "inv-c")) { true }
+			assertEquals(emptySet<String?>(), tags())
+
+			// Inactive app and denied permission suppress alerts without retroactive spam.
+			notifier.onActivityPaused(activity)
+			notifier.update(connector, session2, invitations("inv-b", "inv-c", "inv-inactive")) { true }
+			assertEquals(emptySet<String?>(), tags())
+
+			notifier.onActivityResumed(activity)
+			Shadows.shadowOf(manager).setNotificationsEnabled(false)
+			notifier.update(connector, session2, invitations("inv-b", "inv-c", "inv-denied")) { true }
+			assertEquals(emptySet<String?>(), tags())
+
+			Shadows.shadowOf(manager).setNotificationsEnabled(true)
+			notifier.update(connector, session2, invitations("inv-b", "inv-c", "inv-denied")) { true }
+			assertEquals(emptySet<String?>(), tags())
+
+			notifier.update(
+				connector,
+				session2,
+				invitations("inv-b", "inv-c", "inv-denied", "inv-ok"),
+			) { true }
+			assertEquals(setOf("matrix-invite:inv-ok"), tags())
+		} finally {
+			notifier.close()
+			MatrixPostedNotifications.cancelAll()
 		}
 	}
 

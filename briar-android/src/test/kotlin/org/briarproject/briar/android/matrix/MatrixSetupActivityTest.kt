@@ -959,6 +959,76 @@ class MatrixSetupActivityTest {
 		assertEquals(before, model.state.value)
 	}
 
+	@Test fun matrixToLinksParseToRoomAliasRoomIdOrUser() {
+		val prefix = "https://matrix.to/#/"
+		for ((link, expected) in listOf(
+			"$prefix#room:example.org" to "#room:example.org",
+			"$prefix%23room%3Aexample.org" to "#room:example.org",
+			"$prefix!abc:example.org?via=example.org&via=other.test" to "!abc:example.org",
+			"$prefix!abc:example.org/\$event:example.org?via=example.org" to "!abc:example.org",
+			"$prefix%21abc%3Aexample.org/%24ev%2Fent" to "!abc:example.org",
+			"$prefix@alice:example.org:8448" to "@alice:example.org:8448",
+			"$prefix%40a+b%2Fc%3Aexample.org" to "@a+b/c:example.org",
+			"$prefix%23caf%C3%A9%3Aexample.org/" to "#café:example.org",
+			"HTTP://Matrix.To/#/#room:example.org" to "#room:example.org",
+		)) {
+			assertEquals(link, expected, matrixToIdentifier(link))
+		}
+	}
+
+	@Test fun matrixToParsingRejectsLookAlikesAndUnusableTargets() {
+		val target = "#/#room:example.org"
+		for (input in listOf(
+			"#room:example.org",
+			"@alice:example.org",
+			"https://matrix.to.example.org/$target",
+			"https://notmatrix.to/$target",
+			"https://matrixxto/$target",
+			"https://matrix.to@example.org/$target",
+			"https://user@matrix.to/$target",
+			"https://example.org/https://matrix.to/$target",
+			"ftp://matrix.to/$target",
+			"https://matrix.to/room",
+			"https://matrix.to/#/",
+			"https://matrix.to/#/?via=example.org",
+			"https://matrix.to/#/\$event:example.org",
+			"https://matrix.to/#/%2Bgroup%3Aexample.org",
+			"https://matrix.to/#/%23room",
+			"https://matrix.to/#/%23room%3",
+			"https://matrix.to/#/%23ro%20om%3Aexample.org",
+			"https://matrix.to/#/%23room%E2%80%AE%3Aexample.org",
+			"https://matrix.to/#/%23room%FF%3Aexample.org",
+		)) {
+			assertNull(input, matrixToIdentifier(input))
+		}
+	}
+
+	@Test fun pastedMatrixToLinksContinueToTheExistingConfirmations() {
+		val session = FakeJoinSession()
+		val (activity, model) = attachReadySetupActivity(session)
+		val input = activity.findViewById<EditText>(R.id.matrixRoomIdentifier)
+		val join = activity.findViewById<Button>(R.id.matrixJoinRoom)
+
+		assertRejectedIdentifier(activity, model, "https://example.org/#/#room:example.org")
+
+		input.setText(" https://matrix.to/#/%23room%3Aexample.org?via=example.org ")
+		join.performClick()
+		val roomDialog = requireNotNull(shownJoinDialog(activity))
+		assertEquals(
+			activity.getString(R.string.matrix_join_room_confirm_alias, "#room:example.org"),
+			roomDialog.findViewById<TextView>(android.R.id.message)!!.text.toString(),
+		)
+		assertTrue(session.preparedJoins.isEmpty())
+		roomDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(listOf("#room:example.org"), session.preparedJoins)
+
+		input.setText("https://matrix.to/#/@alice:example.org")
+		join.performClick()
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNotNull(shownDirectChatDialog(activity))
+	}
+
 	@Test fun invalidRoomInputsSkipConfirmationAndSignOutDismissesOpenJoinDialog() {
 		val session = FakeJoinSession()
 		val (activity, model) = attachReadySetupActivity(session)

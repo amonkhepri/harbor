@@ -530,6 +530,21 @@ class ConnectorConversationMessageItemTest {
 	}
 
 	@Test
+	fun testSenderIdSurvivesMappingAndDuplicateMergeInEitherOrder() {
+		val plain = connectorMessage("1", 10, false, "msg", 1L)
+		val known = plain.copy(senderId = "@alice:example.org")
+		val deleted = plain.copy(type = ConnectorMessageType.DELETED, text = "")
+		assertNull(ConnectorConversationMessageItem.from(plain).senderId)
+
+		for (other in listOf(plain, deleted)) {
+			for (messages in listOf(listOf(known, other), listOf(other, known))) {
+				val item = ConnectorConversationMessageItem.fromMessages(messages).single()
+				assertEquals("@alice:example.org", item.senderId)
+			}
+		}
+	}
+
+	@Test
 	fun testFromClearsRedactedMetadataOnDeletedMessage() {
 		val attachment = ConnectorAttachmentMetadata("file.txt", "text/plain", 123L)
 		val replyReference = ConnectorReplyReference("orig-1", "original preview")
