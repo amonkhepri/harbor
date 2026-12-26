@@ -33,6 +33,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.os.ConfigurationCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
 import androidx.recyclerview.widget.DiffUtil.ItemCallback
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -341,6 +342,7 @@ internal class ConnectorConversationAdapter(
 		private var thumbnailCancellation: Cancellable? = null
 
 		fun recycle() {
+			clearMessageActions()
 			date.setOnClickListener(null)
 			date.isClickable = false
 			latestPopupMenu = null
@@ -762,6 +764,19 @@ internal class ConnectorConversationAdapter(
 				itemView.setOnClickListener(null)
 				itemView.isClickable = false
 			}
+			val canReply = onReplyClicked != null && ConnectorReplyTarget.canReplyTo(item)
+			val canCopy = onCopyClicked != null && item.type == ConnectorMessageType.TEXT
+			clearMessageActions()
+			if (item.type == ConnectorMessageType.TEXT && canReply) {
+				addMessageAction(R.string.connector_conversation_reply) {
+					onReplyClicked?.invoke(item)
+				}
+			}
+			if (canCopy) {
+				addMessageAction(R.string.connector_conversation_copy_text) {
+					onCopyClicked?.invoke(item)
+				}
+			}
 			itemView.setOnLongClickListener {
 				// Delete affordance is connector-neutral: own sent messages without pending
 				// local echo and not already deleted trigger the callback when delete is supported.
@@ -769,9 +784,7 @@ internal class ConnectorConversationAdapter(
 					item.localEchoStatus == null &&
 					item.type != ConnectorMessageType.DELETED &&
 					onDeleteClicked != null
-				val canReply = onReplyClicked != null && ConnectorReplyTarget.canReplyTo(item)
 				val canReact = onReactClicked != null && acceptsReactions(item)
-				val canCopy = onCopyClicked != null && item.type == ConnectorMessageType.TEXT
 				val canCopyQuote = onCopyQuoteClicked != null && canCopyAsQuote(item)
 				val canForward = onForwardClicked != null &&
 					(item.type == ConnectorMessageType.TEXT || canForwardAttachment(item))
@@ -851,6 +864,21 @@ internal class ConnectorConversationAdapter(
 					canCopySenderId -> item.senderId?.let { copySenderId(it) }
 				}
 				actionCount > 0
+			}
+		}
+
+		private fun clearMessageActions() {
+			ViewCompat.removeAccessibilityAction(itemView, R.string.connector_conversation_reply)
+			ViewCompat.removeAccessibilityAction(itemView, R.string.connector_conversation_copy_text)
+		}
+
+		private fun addMessageAction(labelId: Int, invoke: () -> Unit) {
+			// Keep each action ID stable even when a rebind leaves only Copy available.
+			val label = itemView.context.getString(labelId)
+			val action = AccessibilityActionCompat(labelId, label)
+			ViewCompat.replaceAccessibilityAction(itemView, action, label) { _, _ ->
+				invoke()
+				true
 			}
 		}
 
