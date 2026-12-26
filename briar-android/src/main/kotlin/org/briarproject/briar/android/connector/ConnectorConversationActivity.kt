@@ -5566,6 +5566,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog = builder
 			.setCustomTitle(header)
 			.setAdapter(rows) { _, which -> open(which) }
+			.setNeutralButton(R.string.connector_downloaded_remove_all) { _, _ ->
+				if (handled) return@setNeutralButton
+				handled = true
+				confirmRemoveAllDownloads(room, owner)
+			}
 			.setNegativeButton(R.string.cancel, null)
 			.create()
 		// Lets keyboard and D-pad focus move across a row's three targets.
@@ -5589,6 +5594,44 @@ class ConnectorConversationActivity : BriarActivity() {
 		// Only an edit field in the dialog body lets the keyboard open by default.
 		dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
 	}
+
+	/** Covers every loaded download of the room, including rows hidden by the name filter. */
+	private fun confirmRemoveAllDownloads(room: String, owner: ReadOnlyConnector) {
+		if (!isDownloadedFilesSessionCurrent(room, owner)) return
+		val items = loadedDownloadedFiles(messageState.messages, room)
+		if (items.isEmpty()) return
+		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_downloaded_remove_all_title)
+			.setMessage(getString(R.string.connector_downloaded_remove_all_message, items.size))
+			.setPositiveButton(R.string.connector_downloaded_remove_all) { _, _ ->
+				removeAllDownloads(items, room, owner)
+			}
+			.setNegativeButton(R.string.cancel, null)
+			.create()
+		// Tracked like the list itself, so session teardown dismisses it.
+		activeDownloadedFilesDialog = dialog
+		dialog.show()
+	}
+
+	private fun removeAllDownloads(
+		items: List<ConnectorConversationMessageItem>,
+		room: String,
+		owner: ReadOnlyConnector,
+	) {
+		if (!isDownloadedFilesSessionCurrent(room, owner)) return
+		// One summary replaces the per-file notices.
+		val failed = items.count { !removeLoadedDownloadedFile(it, room, owner) {} }
+		showDownloadedFileNotice(
+			if (failed == 0) {
+				getString(R.string.connector_downloaded_remove_all_done)
+			} else {
+				getString(R.string.connector_downloaded_remove_all_failed, failed)
+			},
+		)
+	}
+
+	private fun showDownloadedFileNotice(message: CharSequence) =
+		Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
 	/** Title, name filter and no-match notice above the Downloaded files rows. */
 	private class DownloadedFilesHeader(context: Context) : LinearLayout(context) {
@@ -5736,13 +5779,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		selected: ConnectorConversationMessageItem,
 		room: String,
 		owner: ReadOnlyConnector,
+		notify: (Int) -> Unit = { showDownloadedFileNotice(getString(it)) },
 	): Boolean {
 		if (!isDownloadedFilesSessionCurrent(room, owner)) return true
-		val current = currentDownloadedFile(selected, room, owner) ?: return true
+		val current = currentDownloadedFile(selected, room, owner, notify) ?: return true
 		val file = current.downloadedFile ?: return true
 		if (!isAppPrivateDownload(file)) {
-			Toast.makeText(this, R.string.connector_downloaded_remove_failed, Toast.LENGTH_SHORT)
-				.show()
+			notify(R.string.connector_downloaded_remove_failed)
 			return false
 		}
 		val id = current.stableId
@@ -5762,7 +5805,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				} else {
 					R.string.connector_downloaded_remove_failed
 				}
-				Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+				notify(msg)
 				return missing
 			}
 			downloadDirs.remove(id)?.let { dir ->
@@ -5774,7 +5817,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		submitMessageState(
 			messageState.updateDownloadState(id, ConnectorDownloadState.IDLE, null),
 		)
-		Toast.makeText(this, R.string.connector_downloaded_removed, Toast.LENGTH_SHORT).show()
+		notify(R.string.connector_downloaded_removed)
 		return true
 	}
 
@@ -5783,6 +5826,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		selected: ConnectorConversationMessageItem,
 		room: String,
 		owner: ReadOnlyConnector,
+		notify: (Int) -> Unit = { showDownloadedFileNotice(getString(it)) },
 	): ConnectorConversationMessageItem? {
 		if (isFinishing || isDestroyed || connector !== owner || threadId != room) return null
 		val current = messageState.messages.firstOrNull {
@@ -5797,11 +5841,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val file = current?.downloadedFile
 		if (current == null || file == null || !file.isFile) {
 			if (current != null) clearMissingCachedDownload(current.stableId)
-			Toast.makeText(
-				this,
-				R.string.connector_downloaded_file_unavailable,
-				Toast.LENGTH_SHORT,
-			).show()
+			notify(R.string.connector_downloaded_file_unavailable)
 			return null
 		}
 		return current
