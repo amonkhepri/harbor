@@ -1,0 +1,4 @@
+<resources>
+	<string name="matrix_alert_reply">Reply</string>
+	<string name="matrix_alert_reply_failed">Reply not sent. Tap to open the room.</string>
+</resources>
