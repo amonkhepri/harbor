@@ -1,6 +1,7 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Application
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
@@ -10,6 +11,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import org.briarproject.briar.R
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
@@ -30,6 +32,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.concurrent.Executor
 
@@ -40,6 +43,7 @@ class ConnectorDownloadedFilesFilterTest {
 	private val room = "!room:example.org"
 	private val work = mutableListOf<Runnable>()
 	private lateinit var activity: ConnectorConversationActivity
+	private lateinit var connector: ReadOnlyConnector
 	private lateinit var dir: File
 	private lateinit var items: List<ConnectorConversationMessageItem>
 
@@ -52,7 +56,7 @@ class ConnectorDownloadedFilesFilterTest {
 		list.setLayoutManager(androidx.recyclerview.widget.LinearLayoutManager(activity))
 		val root = android.widget.FrameLayout(activity).apply { id = android.R.id.content }
 		root.addView(list)
-		val connector = Mockito.mock(ReadOnlyConnector::class.java)
+		connector = Mockito.mock(ReadOnlyConnector::class.java)
 		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
 		Mockito.`when`(connector.isEnabled()).thenReturn(true)
 		val button = android.widget.ImageButton(activity)
@@ -158,10 +162,103 @@ class ConnectorDownloadedFilesFilterTest {
 		assertTrue(items.all { it.downloadedFile!!.exists() })
 	}
 
-	private fun item(name: String, index: Int): ConnectorConversationMessageItem {
+	@Test fun removeAllCoversFilteredOutRowsButNoOtherRoom() {
+		val other = item("elsewhere.txt", 4, "!other:example.org")
+		show(items + other)
+		filter("notes")
+		val confirm = openConfirmation()
+		val message = confirm.findViewById<TextView>(android.R.id.message)!!.text
+		assertEquals(text(R.string.connector_downloaded_remove_all_message, 4), "$message")
+		click(confirm, DialogInterface.BUTTON_POSITIVE)
+		assertNull(activity.activeDownloadedFilesDialog)
+		assertExists(false, false, false, false)
+		assertTrue(other.downloadedFile!!.exists())
+		assertSummary(text(R.string.connector_downloaded_remove_all_done))
+	}
+
+	@Test fun removeAllFailuresAreCountedAndTheRestAreRemoved() {
+		activity.deleteDownloadedFile = { it.name == "photo.txt" && it.delete() }
+		click(openConfirmation(), DialogInterface.BUTTON_POSITIVE)
+		assertExists(true, false, true, true)
+		val state = field("messageState").get(activity) as ConnectorConversationMessageListState
+		assertEquals(
+			listOf(true, false, true, true),
+			state.messages.map { it.downloadState == ConnectorDownloadState.DOWNLOADED },
+		)
+		assertSummary(text(R.string.connector_downloaded_remove_all_failed, 3))
+	}
+
+	@Test fun cancelBackAndSessionLossRemoveNothing() {
+		click(openConfirmation(), DialogInterface.BUTTON_NEGATIVE)
+		assertNull(activity.activeDownloadedFilesDialog)
+		activity.showDownloadedFiles()
+		idle()
+		openConfirmation().onBackPressed()
+		idle()
+		assertNull(activity.activeDownloadedFilesDialog)
+		activity.showDownloadedFiles()
+		idle()
+		val confirm = openConfirmation()
+		Mockito.`when`(connector.isEnabled()).thenReturn(false)
+		click(confirm, DialogInterface.BUTTON_POSITIVE)
+		assertNull(activity.activeDownloadedFilesDialog)
+		Mockito.`when`(connector.isEnabled()).thenReturn(true)
+		activity.showDownloadedFiles()
+		idle()
+		Mockito.`when`(connector.isEnabled()).thenReturn(false)
+		click(dialog(), DialogInterface.BUTTON_NEUTRAL)
+		assertNull(activity.activeDownloadedFilesDialog)
+		assertExists(true, true, true, true)
+		assertEquals(0, ShadowToast.shownToastCount())
+	}
+
+	// Removal runs newest first, so these lose the session on the first and last file.
+	@Test fun sessionLossDuringTheFirstRemovalKeepsTheRestWithoutASummary() =
+		loseSessionWhileDeleting("notes.txt", true, true, true, false)
+
+	@Test fun sessionLossDuringTheLastRemovalShowsNoSummary() =
+		loseSessionWhileDeleting("report-a.txt", false, false, false, false)
+
+	private fun loseSessionWhileDeleting(name: String, vararg exists: Boolean) {
+		activity.deleteDownloadedFile = {
+			if (it.name == name) Mockito.`when`(connector.isEnabled()).thenReturn(false)
+			it.delete()
+		}
+		click(openConfirmation(), DialogInterface.BUTTON_POSITIVE)
+		assertExists(*exists)
+		assertEquals(0, ShadowToast.shownToastCount())
+	}
+
+	private fun openConfirmation(): AlertDialog {
+		val list = dialog()
+		click(list, DialogInterface.BUTTON_NEUTRAL)
+		assertTrue(dialog() !== list && dialog().isShowing)
+		return dialog()
+	}
+
+	private fun click(dialog: AlertDialog, which: Int) {
+		dialog.getButton(which).performClick()
+		runWork()
+	}
+
+	private fun assertExists(vararg exists: Boolean) =
+		assertEquals(exists.toList(), items.map { it.downloadedFile!!.exists() })
+
+	private fun assertSummary(summary: String) {
+		assertEquals(1, ShadowToast.shownToastCount())
+		assertEquals(summary, ShadowToast.getTextOfLatestToast())
+	}
+
+	private fun text(id: Int, vararg args: Any) = activity.getString(id, *args)
+
+	private fun item(
+		name: String,
+		index: Int,
+		thread: String = room,
+	): ConnectorConversationMessageItem {
 		val file = File(dir, name).apply { writeText("synthetic") }
 		return ConnectorConversationMessageItem(
-			ConnectorSources.MATRIX, room, "\$m$index", 1_000L + index, false, name,
+			ConnectorSources.MATRIX, thread, "\$m$index", 1_000L + index, false, name,
 			ConnectorMessageType.FILE,
 			attachment = ConnectorAttachmentMetadata(
 				name,
