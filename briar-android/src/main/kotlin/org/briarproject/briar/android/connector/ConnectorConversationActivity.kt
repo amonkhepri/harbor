@@ -62,6 +62,7 @@ import androidx.appcompat.app.ActionBar
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.text.BidiFormatter
+import androidx.core.widget.TextViewCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.MutableLiveData
@@ -5496,7 +5497,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			Toast.makeText(this, R.string.connector_no_downloaded_files, Toast.LENGTH_SHORT).show()
 			return
 		}
-		val labels = items.mapTo(mutableListOf(), ::formatDownloadedFileLabel)
+		// The rows on screen; row actions index into this, not into all loaded downloads.
+		val shown = items.toMutableList()
+		val labels = shown.mapTo(mutableListOf(), ::formatDownloadedFileLabel)
 		activeDownloadedFilesDialog?.dismiss()
 		var handled = false
 		lateinit var dialog: AlertDialog
@@ -5505,7 +5508,19 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (handled) return
 			handled = true
 			dialog.dismiss()
-			items.getOrNull(which)?.let(action)
+			shown.getOrNull(which)?.let(action)
+		}
+		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+		val header = DownloadedFilesHeader(builder.context)
+		fun applyFilter() {
+			val query = header.filter.text.toString().trim()
+			shown.clear()
+			items.filterTo(shown) { downloadedFileName(it).contains(query, ignoreCase = true) }
+			rows.setNotifyOnChange(false)
+			rows.clear()
+			rows.addAll(shown.map(::formatDownloadedFileLabel))
+			rows.notifyDataSetChanged()
+			header.noMatches.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
 		}
 		fun refresh(focusRow: Int) {
 			val updated = if (isDownloadedFilesSessionCurrent(room, owner)) {
@@ -5521,12 +5536,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			val hadFocus = dialog.listView?.hasFocus() == true
 			items.clear()
 			items.addAll(updated)
-			rows.setNotifyOnChange(false)
-			rows.clear()
-			rows.addAll(updated.map(::formatDownloadedFileLabel))
-			rows.notifyDataSetChanged()
-			if (hadFocus) {
-				val target = focusRow.coerceAtMost(updated.lastIndex)
+			applyFilter()
+			if (shown.isEmpty()) {
+				header.filter.requestFocus()
+			} else if (hadFocus) {
+				val target = focusRow.coerceAtMost(shown.lastIndex)
 				dialog.listView?.post {
 					val listView = dialog.listView
 					if (!dialog.isShowing || listView == null) return@post
@@ -5536,7 +5550,6 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 			}
 		}
-		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 		fun open(which: Int) = choose(which) { openLoadedDownloadedFile(it, room, owner) }
 		rows = downloadedFilesAdapter(
 			builder.context,
@@ -5546,17 +5559,26 @@ class ConnectorConversationActivity : BriarActivity() {
 			onShare = { which -> choose(which) { shareLoadedDownloadedFile(it, room, owner) } },
 			onRemove = { which ->
 				if (handled) return@downloadedFilesAdapter
-				val selected = items.getOrNull(which) ?: return@downloadedFilesAdapter
+				val selected = shown.getOrNull(which) ?: return@downloadedFilesAdapter
 				if (removeLoadedDownloadedFile(selected, room, owner)) refresh(which)
 			},
 		)
 		dialog = builder
-			.setTitle(R.string.connector_downloaded_files)
+			.setCustomTitle(header)
 			.setAdapter(rows) { _, which -> open(which) }
 			.setNegativeButton(R.string.cancel, null)
 			.create()
 		// Lets keyboard and D-pad focus move across a row's three targets.
 		dialog.listView.itemsCanFocus = true
+		// Names the window for screen readers, which a custom title does not.
+		dialog.setTitle(R.string.connector_downloaded_files)
+		header.filter.addTextChangedListener(
+			object : TextWatcher {
+				override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+				override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+				override fun afterTextChanged(s: Editable?) = applyFilter()
+			},
+		)
 		dialog.setOnDismissListener {
 			if (activeDownloadedFilesDialog === dialog) {
 				activeDownloadedFilesDialog = null
@@ -5564,6 +5586,36 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		activeDownloadedFilesDialog = dialog
 		dialog.show()
+		// Only an edit field in the dialog body lets the keyboard open by default.
+		dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+	}
+
+	/** Title, name filter and no-match notice above the Downloaded files rows. */
+	private class DownloadedFilesHeader(context: Context) : LinearLayout(context) {
+		val filter = EditText(context).apply {
+			id = android.R.id.edit
+			setHint(R.string.connector_downloaded_filter)
+			isSingleLine = true
+			isSaveEnabled = false
+		}
+		val noMatches = TextView(context).apply {
+			id = android.R.id.empty
+			setText(R.string.connector_downloaded_filter_no_matches)
+			visibility = View.GONE
+		}
+
+		init {
+			orientation = VERTICAL
+			val margin = (24 * resources.displayMetrics.density).toInt()
+			setPadding(margin, margin * 3 / 4, margin, 0)
+			val title = TextView(context).apply {
+				setText(R.string.connector_downloaded_files)
+				TextViewCompat.setTextAppearance(this, R.style.TextAppearance_AppCompat_Title)
+			}
+			addView(title, MATCH_PARENT, WRAP_CONTENT)
+			addView(filter, MATCH_PARENT, WRAP_CONTENT)
+			addView(noMatches, MATCH_PARENT, WRAP_CONTENT)
+		}
 	}
 
 	/** Each row has four focusable targets: open, save copy, share, and remove download. */
@@ -5618,11 +5670,14 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	private fun formatDownloadedFileLabel(item: ConnectorConversationMessageItem): String {
-		val name = ConnectorFileMetadataFormatter.sanitizeFileName(
+	private fun downloadedFileName(item: ConnectorConversationMessageItem): String =
+		ConnectorFileMetadataFormatter.sanitizeFileName(
 			item.attachment?.fileName,
 			getString(R.string.connector_message_file),
 		)
+
+	private fun formatDownloadedFileLabel(item: ConnectorConversationMessageItem): String {
+		val name = downloadedFileName(item)
 		val mime = ConnectorFileMetadataFormatter.sanitizeMimeType(item.attachment?.mimeType)
 		val size = ConnectorFileMetadataFormatter.formatFileSize(
 			this,
