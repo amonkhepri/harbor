@@ -1,5 +1,12 @@
 package org.briarproject.briar.android.connector
 
+import android.graphics.Canvas
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import androidx.recyclerview.widget.RecyclerView
+import org.junit.Assert.assertNotEquals
+import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
@@ -3119,6 +3126,167 @@ class ConnectorConversationActivityTest {
 			sentReplies.add(Triple(threadId, replyToMessageId, text))
 			return sendResult
 		}
+	}
+
+	private lateinit var activity: ConnectorConversationActivity
+	private lateinit var list: RecyclerView
+
+	private fun openSwipeTimeline(messages: List<ConnectorMessage>, unread: String? = null) {
+		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors)
+			.thenReturn(listOf(SyntheticMatrixReplyConnector({ messages })))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val intent = Intent(app, ConnectorConversationActivity::class.java)
+			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, ROOM)
+		val state = unread?.let {
+			Bundle().apply {
+				putBoolean("unreadCaptured", true)
+				putString("unreadAnchor", "matrix:$ROOM:$it")
+			}
+		}
+		val controller = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+		activity = controller.get()
+		activity.setTheme(R.style.BriarTheme)
+		controller.create(state).start().resume().visible()
+		list = activity.findViewById<BriarRecyclerView>(R.id.connectorConversationList).recyclerView
+		val adapter = getField<ConnectorConversationAdapter>(activity, "adapter")
+		awaitAdapterRows(adapter) { it.isNotEmpty() }
+		layOut()
+	}
+
+	private fun layOut() {
+		ShadowLooper.idleMainLooper()
+		list.measure(exactly(WIDTH), exactly(HEIGHT))
+		list.layout(0, 0, WIDTH, HEIGHT)
+		ShadowLooper.idleMainLooper()
+	}
+
+	private fun exactly(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+
+	private fun rowOf(id: String): View = (0 until list.childCount).map(list::getChildAt).first {
+		val row = adapterRows()[list.getChildAdapterPosition(it)]
+		(row as? ConnectorConversationRow.Message)?.item?.connectorMessageId == id
+	}
+
+	private fun adapterRows() = getField<ConnectorConversationAdapter>(activity, "adapter").currentList
+
+	/** Robolectric's draw skips item decorations, which is where the dragged row is moved. */
+	private fun draw() {
+		callInstanceMethod<Unit>(list, "onDraw", from(Canvas::class.java, Canvas()))
+	}
+
+	/** Drags from the middle of [row], drawing each frame, and finishes with [end]. */
+	private fun drag(row: View, dx: Float, dy: Float = 0f, end: Int = MotionEvent.ACTION_UP) {
+		val down = SystemClock.uptimeMillis()
+		val x = WIDTH / 2f
+		val y = (row.top + row.bottom) / 2f
+		fun send(action: Int, fraction: Float) {
+			val time = SystemClock.uptimeMillis()
+			val event = MotionEvent.obtain(down, time, action, x + dx * fraction, y + dy * fraction, 0)
+			list.dispatchTouchEvent(event)
+			event.recycle()
+			draw()
+		}
+		send(MotionEvent.ACTION_DOWN, 0f)
+		for (step in 1..10) send(MotionEvent.ACTION_MOVE, step / 10f)
+		send(end, 1f)
+		ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+		draw()
+	}
+
+	private fun reply(): ConnectorReplyTarget? = getField(activity, "replyTarget")
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun startToEndSwipeSelectsTheRowAndSpringsItBack() {
+		openSwipeTimeline(
+			listOf(matrixMessage("\$a", 1_700_000_000), matrixMessage("\$b", 1_700_000_060)),
+		)
+		val row = rowOf("\$a")
+
+		drag(row, -WIDTH * 0.6f) // end-to-start
+		assertNull(reply())
+		drag(row, WIDTH * 0.1f) // too short
+		assertNull(reply())
+		drag(row, WIDTH * 0.6f, end = MotionEvent.ACTION_CANCEL)
+		assertNull(reply())
+
+		drag(row, WIDTH * 0.9f)
+		assertEquals("\$a", reply()?.messageId)
+		assertEquals(
+			View.VISIBLE,
+			activity.findViewById<View>(R.id.connectorConversationReplyBar).visibility,
+		)
+		assertEquals(0f, row.translationX, 0f)
+		assertNotNull(rowOf("\$a").parent)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun rightToLeftLayoutSwipesTheOtherWay() {
+		openSwipeTimeline(listOf(matrixMessage("\$a", 1_700_000_000)))
+		list.layoutDirection = View.LAYOUT_DIRECTION_RTL
+		layOut()
+
+		drag(rowOf("\$a"), WIDTH * 0.6f)
+		assertNull(reply())
+		drag(rowOf("\$a"), -WIDTH * 0.6f)
+		assertEquals("\$a", reply()?.messageId)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun separatorsDeletedRowsAndSendInFlightDoNotSwipe() {
+		val gone = matrixMessage("\$gone", 1_700_090_000, type = ConnectorMessageType.DELETED)
+		openSwipeTimeline(listOf(matrixMessage("\$a", 1_700_000_000), gone), unread = "\$gone")
+		val separators = (0 until list.childCount).map(list::getChildAt).filter {
+			adapterRows()[list.getChildAdapterPosition(it)] !is ConnectorConversationRow.Message
+		}
+		assertTrue(adapterRows().contains(ConnectorConversationRow.NewMessages))
+		assertTrue(separators.size >= 2)
+
+		for (row in separators + rowOf("\$gone")) {
+			drag(row, WIDTH * 0.6f)
+			assertNull(reply())
+		}
+		setField(activity, "sendInFlight", true)
+		drag(rowOf("\$a"), WIDTH * 0.6f)
+		assertNull(reply())
+		assertEquals(0f, rowOf("\$a").translationX, 0f)
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun verticalDragStillScrollsAndLongPressStillOpensTheMenu() {
+		openSwipeTimeline((1..40).map { matrixMessage("\$m$it", 1_700_000_000 + it) })
+		val before = list.computeVerticalScrollOffset()
+		drag(list.getChildAt(list.childCount / 2), 0f, HEIGHT / 2f)
+		assertNotEquals(before, list.computeVerticalScrollOffset())
+		assertNull(reply())
+
+		list.stopScroll()
+		layOut()
+		val row = list.getChildAt(list.childCount / 2)
+		val down = SystemClock.uptimeMillis()
+		val y = (row.top + row.bottom) / 2f
+		list.dispatchTouchEvent(
+			MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, WIDTH / 2f, y, 0),
+		)
+		ShadowLooper.idleMainLooper(
+			ViewConfiguration.getLongPressTimeout() + 100L,
+			TimeUnit.MILLISECONDS,
+		)
+		val holder = list.getChildViewHolder(row) as ConnectorConversationAdapter.MessageViewHolder
+		assertNotNull(holder.latestPopupMenu)
+	}
+
+	private companion object {
+		const val ROOM = "!room:example.org"
+		const val WIDTH = 400
+		const val HEIGHT = 800
 	}
 
 	private fun attachActivityForReplySwitching(

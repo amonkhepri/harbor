@@ -1027,6 +1027,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 		}
 		registerTimelineScrollListener(list.recyclerView)
+		ConnectorSwipeReply(adapter, ::canSelectReply, ::selectReplyTarget).attach(list.recyclerView)
 		typingIndicator = findViewById(R.id.connectorConversationTypingIndicator)
 
 		findBar = findViewById(R.id.connectorConversationFindBar)
@@ -3871,24 +3872,22 @@ class ConnectorConversationActivity : BriarActivity() {
 		selectReplyTarget(item)
 	}
 
+	private fun canSelectReply(item: ConnectorConversationMessageItem): Boolean {
+		if (isFinishing || isDestroyed) return false
+		if (!::composeBar.isInitialized || !::composeText.isInitialized) return false
+		val activeConnector = connector ?: return false
+		return replySender != null &&
+			!sendInFlight &&
+			composeBar.visibility == View.VISIBLE &&
+			activeConnector.isEnabled() &&
+			activeConnector.isAuthorized() &&
+			item.connectorSource == activeConnector.source &&
+			item.connectorThreadId == threadId &&
+			ConnectorReplyTarget.canReplyTo(item)
+	}
+
 	internal fun selectReplyTarget(item: ConnectorConversationMessageItem) {
-		if (isFinishing || isDestroyed) return
-		if (!::composeBar.isInitialized || !::composeText.isInitialized) return
-		val activeConnector = connector ?: return
-		if (replySender == null ||
-			sendInFlight ||
-			composeBar.visibility != View.VISIBLE ||
-			!activeConnector.isEnabled() ||
-			!activeConnector.isAuthorized()
-		) {
-			return
-		}
-		if (item.connectorSource != activeConnector.source ||
-			item.connectorThreadId != threadId ||
-			!ConnectorReplyTarget.canReplyTo(item)
-		) {
-			return
-		}
+		if (!canSelectReply(item)) return
 		val resolved = messageState.messages.firstOrNull {
 			it.localEchoStatus == null &&
 				it.connectorSource == item.connectorSource &&
