@@ -81,7 +81,7 @@ class MatrixNotificationReplyTest {
 	@After fun cleanup() {
 		MatrixPostedNotifications.cancelAll()
 		ConnectorDraftStore.clearSource(MATRIX_ID)
-		ConnectorDraftStore.appendListeners.clear()
+		ConnectorDraftStore.mergeListeners.clear()
 		assertFalse(
 			ShadowLog.getLogs().any {
 				text in it.msg.orEmpty() ||
@@ -174,23 +174,54 @@ class MatrixNotificationReplyTest {
 		assertEquals("existing\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
 	}
 
-	@Test fun repliesHeldDuringUploadAppearOnce() {
-		val (activity, view) = composer("")
-		val sending = activity.javaClass.getDeclaredField("sendInFlight").apply { isAccessible = true }
-		sending.set(activity, true)
-		repeat(2) { ConnectorDraftStore.appendUnsentDraft(MATRIX_ID, "room", "r$it", ConnectorDraftStore.nextSend()) }
-		sending.set(activity, false)
-		activity.javaClass.getDeclaredMethod("setComposeEnabled", Boolean::class.javaPrimitiveType)
-			.apply { isAccessible = true }.invoke(activity, true)
-		assertEquals("r0\nr1", view.text.toString())
+	private fun reply(number: Int) = ConnectorDraftStore
+		.appendUnsentDraft(MATRIX_ID, "room", "r$number", ConnectorDraftStore.nextSend())
+
+	@Test fun heldTextMergesOnceWhenTheComposerIsEnabled() {
+		for (typed in listOf("", "typed")) {
+			ConnectorDraftStore.clearAll()
+			ConnectorDraftStore.mergeListeners.clear()
+			val older = ConnectorDraftStore.nextSend()
+			val (activity, view) = composer(typed)
+			val sending = activity.javaClass.getDeclaredField("sendInFlight").apply { isAccessible = true }
+			sending.set(activity, true)
+			reply(1)
+			ConnectorDraftStore.restoreUnsentDraft(MATRIX_ID, "room", "sent", older)
+			reply(2)
+			sending.set(activity, false)
+			activity.javaClass.getDeclaredMethod("setComposeEnabled", Boolean::class.javaPrimitiveType)
+				.apply { isAccessible = true }.invoke(activity, true)
+			val expected = listOf("sent", typed, "r1", "r2").filter { it.isNotEmpty() }.joinToString("\n")
+			assertEquals(expected, view.text.toString())
+			assertEquals(expected, ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+		}
 	}
 
-	@Test fun olderComposerSendGoesBeforeReply() {
-		val older = ConnectorDraftStore.nextSend()
-		deliver()
-		runWorker()
-		ConnectorDraftStore.restoreUnsentDraft(MATRIX_ID, "room", "older", older)
-		assertEquals("older\n$text", ConnectorDraftStore.getDraft(MATRIX_ID, "room"))
+	// Composer send pending, failed or succeeded x 0..2 alert replies x room empty, typed or closed.
+	@Test fun unsentTextMergeMatrix() {
+		for (send in listOf("pending", "failed", "failedFirst", "succeeded")) {
+			for (count in 0..2) {
+				for (room in listOf("empty", "typed", "closed")) {
+					ConnectorDraftStore.clearAll()
+					ConnectorDraftStore.mergeListeners.clear()
+					val number = ConnectorDraftStore.nextSend()
+					val typed = if (room == "typed") room else ""
+					val view = if (room == "closed") null else composer(typed).second
+					fun fail() = ConnectorDraftStore.restoreUnsentDraft(MATRIX_ID, "room", "sent", number)
+					if (send == "failedFirst") fail()
+					(1..count).forEach(::reply)
+					if (send == "failed") fail()
+					// Without a reply before the failure, a typed draft still replaces the failed text.
+					val kept = send.startsWith("failed") &&
+						(typed.isEmpty() || (send == "failed" && count > 0))
+					val expected = (listOf(if (kept) "sent" else "", typed) + (1..count).map { "r$it" })
+						.filter { it.isNotEmpty() }.joinToString("\n")
+					val cell = "$send x $count x $room"
+					assertEquals(cell, expected, ConnectorDraftStore.getDraft(MATRIX_ID, "room").orEmpty())
+					if (view != null) assertEquals(cell, expected, view.text.toString())
+				}
+			}
+		}
 	}
 
 	@Test fun failureRestoresTextAndPreservesReplacementAlert() {

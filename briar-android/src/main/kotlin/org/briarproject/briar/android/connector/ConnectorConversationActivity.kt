@@ -845,10 +845,11 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var attachButton: ImageButton
 	private var sendInFlight = false
 	private val draftRestoreListener: (String?) -> Unit = { showRestoredDraft(it) }
-	private val pendingAppends = mutableListOf<String>()
-	private val draftAppendListener: (String, String, String) -> Unit = { source, room, text ->
-		if (source == (intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id) && room == threadId) {
-			if (sendInFlight) pendingAppends.add(text) else appendUnsentText(text)
+	private val pendingUnsent = mutableListOf<ConnectorDraftStore.Unsent>()
+	private val unsentListener: (ConnectorDraftStore.Unsent) -> Unit = {
+		val source = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+		if (it.sourceId == source && it.threadId == threadId) {
+			if (sendInFlight) pendingUnsent.add(it) else mergeUnsent(it)
 		}
 	}
 	private lateinit var imageUpload: ConnectorImageUploadState
@@ -1289,7 +1290,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val newSourceId = newIntent.getStringExtra(SOURCE_ID)
 		val switching = newSourceId != connector?.source?.id || newThreadId != threadId
 		if (switching) saveDraft()
-		if (switching) pendingAppends.clear()
+		if (switching) pendingUnsent.clear()
 		intent = newIntent
 		if (switching) {
 			activeImageSourceDialog?.dismiss()
@@ -1651,15 +1652,22 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (shown.isEmpty() || (own != null && shown == replaced)) restoreDraft(null)
 	}
 
-	private fun appendUnsentText(text: String) {
+	private fun mergeUnsent(unsent: ConnectorDraftStore.Unsent) {
 		if (!::composeText.isInitialized) return
 		if (composeText.length() == 0) return restoreDraft(null)
-		withoutMentionSuggest { composeText.append("\n$text") }
+		if (unsent.reply != null && replyTarget == null) setReplyTarget(unsent.reply)
+		withoutMentionSuggest {
+			if (unsent.first) {
+				composeText.text?.insert(0, "${unsent.text}\n")
+			} else {
+				composeText.append("\n${unsent.text}")
+			}
+		}
 	}
 
 	internal fun restoreDraft(state: Bundle?) {
 		ConnectorDraftStore.addRestoreListener(draftRestoreListener)
-		ConnectorDraftStore.appendListeners.add(draftAppendListener)
+		ConnectorDraftStore.mergeListeners.add(unsentListener)
 		if (state == null && ::composeText.isInitialized) {
 			val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
 			// Read before replacing the text, since the watcher saves even an empty edit.
@@ -2633,7 +2641,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onDestroy() {
 		ConnectorDraftStore.removeRestoreListener(draftRestoreListener)
-		ConnectorDraftStore.appendListeners.remove(draftAppendListener)
+		ConnectorDraftStore.mergeListeners.remove(unsentListener)
 		roomDetailsDialog?.dismiss()
 		roomLinkDialog?.dismiss()
 		olderGeneration++
@@ -4399,7 +4407,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun onSendCompleted(sent: Boolean, clearComposeText: Boolean) {
 		if (isFinishing || isDestroyed) return
 		sendInFlight = false
-		if (sent && clearComposeText) pendingAppends.clear()
+		if (sent && clearComposeText) pendingUnsent.clear()
 		setComposeEnabled(true)
 		if (sent) {
 			typing?.stop()
@@ -4453,8 +4461,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		)
 		updateDiscardDraftItem()
 		if (enabled) {
-			if (composeText.length() > 0) pendingAppends.forEach(::appendUnsentText)
-			pendingAppends.clear()
+			if (composeText.length() > 0) pendingUnsent.forEach(::mergeUnsent)
+			pendingUnsent.clear()
 			showRestoredDraft()
 		}
 	}
