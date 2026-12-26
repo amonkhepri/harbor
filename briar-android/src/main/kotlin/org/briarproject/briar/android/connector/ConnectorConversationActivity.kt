@@ -81,6 +81,7 @@ import org.briarproject.briar.android.connector.ConnectorConversationAvailabilit
 import org.briarproject.briar.android.connector.ConnectorConversationAvailabilityState.LOAD_FAILED
 import org.briarproject.briar.android.connector.ConnectorConversationAvailabilityState.LOADING
 import org.briarproject.briar.android.connector.ConnectorConversationAvailabilityState.SESSION_EXPIRED
+import org.briarproject.briar.android.connector.ConnectorForwardTargetPicker.ForwardFilters
 import org.briarproject.briar.android.contact.MATRIX_ROOM_ACTION_PREFIX
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.android.matrix.signedInUserId
@@ -559,6 +560,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_MEMBERS_FILTER = "membersFilter"
 		private const val STATE_FORWARD_MESSAGE_ID = "forwardMessageId"
 		private const val STATE_FORWARD_QUERY = "forwardQuery"
+		private const val STATE_FORWARD_SERVER = "forwardServer"
+		private const val STATE_FORWARD_DIRECT = "forwardDirect"
 
 		private fun emptyTextForState(state: ConnectorConversationAvailabilityState): Int = when (state) {
 			LOADING ->
@@ -1203,7 +1206,15 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (missingRestoredCapture) showTakePhotoError(R.string.connector_take_photo_failed)
 
 		pendingForward = state?.getString(STATE_FORWARD_MESSAGE_ID)?.let {
-			it to state.getString(STATE_FORWARD_QUERY).orEmpty()
+			it to ForwardFilters(
+				state.getString(STATE_FORWARD_QUERY).orEmpty(),
+				state.getString(STATE_FORWARD_SERVER),
+				if (state.containsKey(STATE_FORWARD_DIRECT)) {
+					state.getBoolean(STATE_FORWARD_DIRECT)
+				} else {
+					null
+				},
+			)
 		}
 		loadMessages(isInitialOpen = true)
 		refreshRoomMutedState()
@@ -1517,19 +1528,20 @@ class ConnectorConversationActivity : BriarActivity() {
 			val filter = MemberListView.findIn(it)?.filter?.text?.toString()
 			outState.putString(STATE_MEMBERS_FILTER, filter)
 		}
-		// Only the source message and filter text survive, never a chosen target or confirmation.
+		// Only the source message and filters survive, never a chosen target or confirmation.
 		val openForward = activeForwardDialog?.takeIf { it.isShowing }
 		val forward = if (openForward == null) {
 			forwardLookup ?: pendingForward
 		} else {
 			forwardMessageId?.let {
-				val search = openForward.findViewById<EditText>(android.R.id.input)
-				it to (search?.text?.toString() ?: forwardQuery)
+				it to (ConnectorForwardTargetPicker.currentFilters(openForward) ?: forwardFilters)
 			}
 		}
-		forward?.let { (messageId, query) ->
+		forward?.let { (messageId, filters) ->
 			outState.putString(STATE_FORWARD_MESSAGE_ID, messageId)
-			outState.putString(STATE_FORWARD_QUERY, query)
+			outState.putString(STATE_FORWARD_QUERY, filters.query)
+			outState.putString(STATE_FORWARD_SERVER, filters.server)
+			filters.direct?.let { outState.putBoolean(STATE_FORWARD_DIRECT, it) }
 		}
 		replyTarget?.let {
 			outState.putString(STATE_REPLY_TO_ID, it.messageId)
@@ -4511,13 +4523,13 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private var activeForwardDialog: AlertDialog? = null
 	private var forwardMessageId: String? = null
-	private var forwardQuery = ""
+	private var forwardFilters = ForwardFilters()
 
-	/** Source message ID and filter text of a picker waiting for its message to load again. */
-	private var pendingForward: Pair<String, String>? = null
+	/** Source message ID and filters of a picker waiting for its message to load again. */
+	private var pendingForward: Pair<String, ForwardFilters>? = null
 
 	/** The same pair while the target lookup is in flight, so another rotation keeps it. */
-	private var forwardLookup: Pair<String, String>? = null
+	private var forwardLookup: Pair<String, ForwardFilters>? = null
 	private var editFailedSnackbar: Snackbar? = null
 
 	internal fun getEditFailedSnackbar(): Snackbar? = editFailedSnackbar
@@ -4538,20 +4550,20 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun getActiveForwardDialog(): AlertDialog? = activeForwardDialog
 
 	private fun restoreForwardPicker(messages: List<ConnectorConversationMessageItem>) {
-		val (messageId, query) = pendingForward ?: return
+		val (messageId, filters) = pendingForward ?: return
 		pendingForward = null
 		messages.firstOrNull {
 			it.connectorMessageId == messageId &&
 				it.connectorThreadId == threadId &&
 				it.connectorSource == connector?.source &&
 				it.localEchoStatus == null
-		}?.let { openForwardPicker(it, query) }
+		}?.let { openForwardPicker(it, filters) }
 	}
 
 	internal fun onForwardMessageClicked(item: ConnectorConversationMessageItem) =
-		openForwardPicker(item, "")
+		openForwardPicker(item, ForwardFilters())
 
-	private fun openForwardPicker(item: ConnectorConversationMessageItem, query: String) {
+	private fun openForwardPicker(item: ConnectorConversationMessageItem, filters: ForwardFilters) {
 		if (item.type != ConnectorMessageType.TEXT && !canForwardAttachment(item)) return
 		val activeConnector = connector ?: return
 		if (activeConnector.source.id != ConnectorSources.MATRIX_ID) return
@@ -4561,7 +4573,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		pendingForward = null
 		val sourceRoomId = threadId
-		val request = item.connectorMessageId to query
+		val request = item.connectorMessageId to filters
 		forwardLookup = request
 		fun finishLookup() {
 			if (forwardLookup === request) forwardLookup = null
@@ -4571,7 +4583,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (isFinishing || isDestroyed || !::list.isInitialized) return
 			BriarSnackbarBuilder()
 				.setAction(R.string.connector_conversation_retry_refresh) {
-					openForwardPicker(item, query)
+					openForwardPicker(item, filters)
 				}
 				.make(
 					list,
@@ -4610,7 +4622,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					}
 					return@runOnUiThread
 				}
-				showForwardTargetPicker(item, sender, targets, mayHaveMore, query)
+				showForwardTargetPicker(item, sender, targets, mayHaveMore, filters)
 			}
 		}
 		try {
@@ -4625,7 +4637,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		sender: ConnectorTextSender,
 		targets: List<ConnectorThread>,
 		mayHaveMore: Boolean = false,
-		query: String = "",
+		filters: ForwardFilters = ForwardFilters(),
 	) {
 		activeForwardDialog?.dismiss()
 		forwardMessageId = item.connectorMessageId
@@ -4633,15 +4645,16 @@ class ConnectorConversationActivity : BriarActivity() {
 			this,
 			targets,
 			onTargetSelected = { target ->
-				val search = activeForwardDialog?.findViewById<EditText>(android.R.id.input)
-				val chosenQuery = search?.text?.toString().orEmpty()
-				forwardQuery = chosenQuery
+				val chosen = activeForwardDialog
+					?.let(ConnectorForwardTargetPicker::currentFilters)
+					?: ForwardFilters()
+				forwardFilters = chosen
 				showForwardConfirm(item, sender, target) {
-					showForwardTargetPicker(item, sender, targets, mayHaveMore, chosenQuery)
+					showForwardTargetPicker(item, sender, targets, mayHaveMore, chosen)
 				}
 			},
 			mayHaveMore = mayHaveMore,
-			initialQuery = query,
+			initialFilters = filters,
 		)
 	}
 

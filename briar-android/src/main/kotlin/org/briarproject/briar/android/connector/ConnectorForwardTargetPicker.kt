@@ -21,6 +21,28 @@ internal object ConnectorForwardTargetPicker {
 	const val ROOM_LIMIT = 100
 	private const val PREVIEW_LIMIT = 160
 
+	/** Kind filter values in Spinner order: all, direct, group. */
+	private val KINDS = listOf(null, true, false)
+
+	/** What the picker is filtered by; a null [server] or [direct] means all. */
+	data class ForwardFilters(
+		val query: String = "",
+		val server: String? = null,
+		val direct: Boolean? = null,
+	)
+
+	/** Reads the filters of an open picker, or null if [dialog] is not a picker. */
+	fun currentFilters(dialog: AlertDialog): ForwardFilters? {
+		val search = dialog.findViewById<EditText>(android.R.id.input) ?: return null
+		val server = dialog.findViewById<Spinner>(R.id.connectorForwardServerFilter)
+		val kind = dialog.findViewById<Spinner>(R.id.connectorForwardKindFilter)
+		return ForwardFilters(
+			search.text.toString(),
+			server?.takeIf { it.selectedItemPosition > 0 }?.selectedItem as String?,
+			kind?.let { KINDS.getOrNull(it.selectedItemPosition) },
+		)
+	}
+
 	fun filterTargets(threads: List<ConnectorThread>, sourceRoomId: String): List<ConnectorThread> =
 		threads.filter {
 			it.threadId != sourceRoomId &&
@@ -71,7 +93,7 @@ internal object ConnectorForwardTargetPicker {
 		onTargetSelected: (ConnectorThread) -> Unit,
 		onCancel: (() -> Unit)? = null,
 		mayHaveMore: Boolean = false,
-		initialQuery: String = "",
+		initialFilters: ForwardFilters = ForwardFilters(),
 	): AlertDialog {
 		var handled = false
 		val snapshot = targets.toList()
@@ -87,10 +109,10 @@ internal object ConnectorForwardTargetPicker {
 		var visibleTargets = snapshot
 		val domains = snapshot.map { roomServerDomain(it.threadId) }
 		val servers = domains.filterNotNull().distinct().sorted()
-		var selectedServer: String? = null
+		var selectedServer = initialFilters.server?.takeIf { servers.size > 1 && it in servers }
 		val hasBothKinds =
 			snapshot.any { it.isDirect == true } && snapshot.any { it.isDirect == false }
-		var selectedDirect: Boolean? = null
+		var selectedDirect = initialFilters.direct?.takeIf { hasBothKinds }
 		val search = EditText(context).apply {
 			setSingleLine()
 			id = android.R.id.input
@@ -128,7 +150,7 @@ internal object ConnectorForwardTargetPicker {
 			}
 			override fun afterTextChanged(s: Editable?) = Unit
 		})
-		search.setText(initialQuery)
+		search.setText(initialFilters.query)
 		search.setSelection(search.length())
 		val list = ListView(context).apply {
 			id = android.R.id.list
@@ -143,6 +165,7 @@ internal object ConnectorForwardTargetPicker {
 					R.id.connectorForwardServerFilter,
 					R.string.matrix_share_server_filter,
 					listOf(context.getString(R.string.matrix_share_all_servers)) + servers,
+					servers.indexOf(selectedServer) + 1,
 				) { position ->
 					val server = servers.getOrNull(position - 1)
 					if (server != selectedServer) {
@@ -152,8 +175,6 @@ internal object ConnectorForwardTargetPicker {
 				}
 			}
 			if (hasBothKinds) {
-				// Same order as the options below: all, direct, group.
-				val kinds = listOf(null, true, false)
 				addFilter(
 					this,
 					R.id.connectorForwardKindFilter,
@@ -163,8 +184,9 @@ internal object ConnectorForwardTargetPicker {
 						R.string.matrix_share_direct_chats,
 						R.string.matrix_share_group_rooms,
 					).map(context::getString),
+					KINDS.indexOf(selectedDirect),
 				) { position ->
-					val direct = kinds.getOrNull(position)
+					val direct = KINDS.getOrNull(position)
 					if (direct != selectedDirect) {
 						selectedDirect = direct
 						updateResults(search.text.toString())
@@ -223,6 +245,7 @@ internal object ConnectorForwardTargetPicker {
 		spinnerId: Int,
 		labelRes: Int,
 		options: List<String>,
+		initialPosition: Int,
 		onSelected: (Int) -> Unit,
 	) {
 		val context = parent.context
@@ -233,6 +256,7 @@ internal object ConnectorForwardTargetPicker {
 			prompt = context.getString(labelRes)
 			minimumHeight = (48 * resources.displayMetrics.density).toInt()
 			this.adapter = adapter
+			setSelection(initialPosition)
 			onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
 				override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) =
 					onSelected(position)
