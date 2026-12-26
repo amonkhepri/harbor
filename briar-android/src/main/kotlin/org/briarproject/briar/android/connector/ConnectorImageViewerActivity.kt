@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.accessibility.AccessibilityManager
 import android.webkit.MimeTypeMap
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -181,6 +182,11 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	private val saveLauncher =
 		registerForActivityResult(StartActivityForResult(), ::onSaveDocumentResult)
 	internal var saveResolver: ContentResolver? = null
+	private val accessibility by lazy {
+		getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+	}
+	private val touchExplorationListener =
+		AccessibilityManager.TouchExplorationStateChangeListener { showToolbar() }
 
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		super.onCreateOptionsMenu(menu)
@@ -227,11 +233,33 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			loaded = image as? ImageState.Loaded
 			photoView.showImage(loaded?.bitmap)
 			invalidateOptionsMenu()
+			showToolbar()
 		}
+		photoView.setOnViewTapListener { _, _, _ -> toggleToolbar() }
+		accessibility.addTouchExplorationStateChangeListener(touchExplorationListener)
 		saveFile.result.observe(this, ::onSaveResult)
 		val file = stagedSource()
 		viewer.restoredQuarterTurns = state?.getInt(STATE_QUARTER_TURNS) ?: 0
 		viewer.load(file, ioExecutor)
+	}
+
+	private fun toggleToolbar() {
+		// A hidden toolbar would be out of reach of a screen reader.
+		if (accessibility.isTouchExplorationEnabled) return
+		viewer.toolbarHidden = !viewer.toolbarHidden
+		showToolbar()
+	}
+
+	private fun showToolbar() {
+		val hidden = viewer.toolbarHidden &&
+			viewer.image.value !is ImageState.Failed &&
+			!accessibility.isTouchExplorationEnabled
+		findViewById<View>(R.id.toolbar).visibility = if (hidden) View.GONE else View.VISIBLE
+	}
+
+	override fun onDestroy() {
+		accessibility.removeTouchExplorationStateChangeListener(touchExplorationListener)
+		super.onDestroy()
 	}
 
 	private fun stagedSource() = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
@@ -518,6 +546,9 @@ internal class ConnectorImageViewerState(
 	) -> ImageState.Loaded? = { ConnectorImageViewerActivity.decodeImage(it) },
 ) : ViewModel() {
 	val image = MutableLiveData<ImageState>()
+
+	/** Kept across rotation; the error state and touch exploration override it. */
+	var toolbarHidden = false
 
 	/** Session rotation from saved state, applied when a new viewer decodes the image. */
 	var restoredQuarterTurns = 0
