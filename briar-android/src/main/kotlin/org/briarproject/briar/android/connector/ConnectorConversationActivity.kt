@@ -5618,9 +5618,14 @@ class ConnectorConversationActivity : BriarActivity() {
 		room: String,
 		owner: ReadOnlyConnector,
 	) {
+		var failed = 0
+		for (item in items) {
+			if (!isDownloadedFilesSessionCurrent(room, owner)) return
+			// One summary replaces the per-file notices.
+			if (!removeLoadedDownloadedFile(item, room, owner) {}) failed++
+		}
+		// A session that ended during the last removal gets no summary either.
 		if (!isDownloadedFilesSessionCurrent(room, owner)) return
-		// One summary replaces the per-file notices.
-		val failed = items.count { !removeLoadedDownloadedFile(it, room, owner) {} }
 		showDownloadedFileNotice(
 			if (failed == 0) {
 				getString(R.string.connector_downloaded_remove_all_done)

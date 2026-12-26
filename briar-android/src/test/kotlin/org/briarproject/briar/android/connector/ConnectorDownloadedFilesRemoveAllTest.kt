@@ -119,6 +119,27 @@ class ConnectorDownloadedFilesRemoveAllTest {
 		assertEquals(0, ShadowToast.shownToastCount())
 	}
 
+	@Test fun sessionLossDuringTheFirstRemovalKeepsTheRestWithoutASummary() {
+		disableSessionWhileDeleting("c.txt")
+		assertFiles(true, true, false, true)
+		assertEquals(0, ShadowToast.shownToastCount())
+	}
+
+	@Test fun sessionLossDuringTheLastRemovalShowsNoSummary() {
+		disableSessionWhileDeleting("a.txt")
+		assertFiles(false, false, false, true)
+		assertEquals(0, ShadowToast.shownToastCount())
+	}
+
+	/** Removal runs newest first: c.txt, b.txt, a.txt. */
+	private fun disableSessionWhileDeleting(name: String) {
+		activity.deleteDownloadedFile = {
+			if (it.name == name) Mockito.`when`(connector.isEnabled()).thenReturn(false)
+			it.delete()
+		}
+		click(openConfirmation(), DialogInterface.BUTTON_POSITIVE)
+	}
+
 	private fun item(
 		name: String,
 		index: Int,
