@@ -4494,13 +4494,23 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private fun ClipboardManager.copySensitiveText(text: String) {
+		val clip = ClipData.newPlainText(null, text)
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+			clip.description.extras = PersistableBundle().apply {
+				putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+			}
+		}
+		setPrimaryClip(clip)
+	}
+
 	internal fun onCopyMessageClicked(
 		item: ConnectorConversationMessageItem,
 		sdkInt: Int = Build.VERSION.SDK_INT,
 	) {
 		if (item.type != ConnectorMessageType.TEXT) return
 		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-		clipboard.setPrimaryClip(ClipData.newPlainText(null, item.text))
+		clipboard.copySensitiveText(item.text)
 		if (sdkInt < 33) {
 			Toast.makeText(
 				this,
@@ -4558,7 +4568,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		val quote = formatPlainQuotation(resolved) ?: return
 		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-		clipboard.setPrimaryClip(ClipData.newPlainText(null, quote))
+		clipboard.copySensitiveText(quote)
 		if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
 			Toast.makeText(
 				this,
@@ -4585,13 +4595,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
 		val link = roomLink(current.connectorThreadId, roomAlias) +
 			"/" + Uri.encode(current.connectorMessageId)
-		val clip = ClipData.newPlainText(null, link)
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-			clip.description.extras = PersistableBundle().apply {
-				putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-			}
-		}
-		clipboard.setPrimaryClip(clip)
+		clipboard.copySensitiveText(link)
 		if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
 			Toast.makeText(this, R.string.connector_link_copied_toast, Toast.LENGTH_SHORT).show()
 		}
