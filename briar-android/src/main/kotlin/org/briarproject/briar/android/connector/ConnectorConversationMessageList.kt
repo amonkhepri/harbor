@@ -99,7 +99,7 @@ internal data class ConnectorConversationMessageListState(
 		)
 	}
 
-	/** Local only: drops a failed Matrix text echo. A retry is PENDING again, so it stays. */
+	/** Local only: drops a failed Matrix echo. A retry is PENDING again, so it stays. */
 	fun removeFailedSend(id: String): ConnectorConversationMessageListState {
 		if (localEchoes.none { it.item.stableId == id && it.item.isRemovableFailedSend() }) {
 			return this
@@ -172,7 +172,11 @@ internal data class ConnectorConversationMessageListState(
 internal fun ConnectorConversationMessageItem.isRemovableFailedSend(): Boolean =
 	connectorSource == ConnectorSources.MATRIX &&
 		isOutgoing &&
-		type == ConnectorMessageType.TEXT &&
+		(
+			type == ConnectorMessageType.TEXT ||
+				type == ConnectorMessageType.PHOTO ||
+				type == ConnectorMessageType.FILE
+			) &&
 		localEchoStatus == ConnectorLocalEchoStatus.FAILED
 
 internal data class ConnectorLocalEcho(
