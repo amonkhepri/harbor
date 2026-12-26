@@ -5480,6 +5480,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			labels,
 			::open,
 			onSave = { which -> choose(which) { saveLoadedDownloadedFile(it, room, owner) } },
+			onShare = { which -> choose(which) { shareLoadedDownloadedFile(it, room, owner) } },
 			onRemove = { which ->
 				if (handled) return@downloadedFilesAdapter
 				val selected = items.getOrNull(which) ?: return@downloadedFilesAdapter
@@ -5502,12 +5503,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog.show()
 	}
 
-	/** Each row has three focusable targets: open, save copy, and remove download. */
+	/** Each row has four focusable targets: open, save copy, share, and remove download. */
 	private fun downloadedFilesAdapter(
 		context: Context,
 		labels: MutableList<String>,
 		onOpen: (Int) -> Unit,
 		onSave: (Int) -> Unit,
+		onShare: (Int) -> Unit,
 		onRemove: (Int) -> Unit,
 	) = object : ArrayAdapter<String>(context, android.R.layout.select_dialog_item, labels) {
 		override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
@@ -5529,6 +5531,12 @@ class ConnectorConversationActivity : BriarActivity() {
 					getString(R.string.connector_downloaded_save_description, text)
 				setOnClickListener { onSave(position) }
 			}
+			val share = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+				setText(R.string.connector_conversation_share_file)
+				contentDescription =
+					getString(R.string.connector_downloaded_share_description, text)
+				setOnClickListener { onShare(position) }
+			}
 			val remove = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
 				setText(R.string.connector_downloaded_remove)
 				contentDescription =
@@ -5541,6 +5549,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				gravity = Gravity.END
 				addView(label, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 				addView(save, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+				addView(share, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
 				addView(remove, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
 			}
 		}
@@ -5585,6 +5594,15 @@ class ConnectorConversationActivity : BriarActivity() {
 	) {
 		if (!owner.isEnabled()) return
 		currentDownloadedFile(selected, room, owner)?.let(::onSaveCopyClicked)
+	}
+
+	private fun shareLoadedDownloadedFile(
+		selected: ConnectorConversationMessageItem,
+		room: String,
+		owner: ReadOnlyConnector,
+	) {
+		if (!owner.isEnabled()) return
+		currentDownloadedFile(selected, room, owner)?.let(::onShareFileClicked)
 	}
 
 	private fun isDownloadedFilesSessionCurrent(room: String, owner: ReadOnlyConnector): Boolean =
