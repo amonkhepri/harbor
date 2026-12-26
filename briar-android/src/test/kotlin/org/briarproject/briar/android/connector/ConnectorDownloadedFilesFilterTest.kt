@@ -212,6 +212,31 @@ class ConnectorDownloadedFilesFilterTest {
 		assertEquals(0, ShadowToast.shownToastCount())
 	}
 
+	@Test fun titleTotalsTheFilesOnDiskAndFollowsRemoval() {
+		items[1].downloadedFile!!.delete()
+		items[3].downloadedFile!!.writeText("longer than the sender's size")
+		activity.showDownloadedFiles()
+		idle()
+		assertTitle(3, 47L)
+		button(0, 3).performClick()
+		runWork()
+		assertTitle(2, 18L)
+	}
+
+	@Test fun titleMeasuresASingleFileOfUnknownSize() {
+		val unknown = ConnectorAttachmentMetadata("a.txt", "text/plain", null, "mxc://a/b")
+		show(listOf(items[0].copy(attachment = unknown)))
+		activity.showDownloadedFiles()
+		idle()
+		assertTitle(1, 9L)
+	}
+
+	private fun assertTitle(count: Int, bytes: Long) {
+		val size = android.text.format.Formatter.formatFileSize(activity, bytes)
+		val title = dialog().findViewById<TextView>(android.R.id.title)!!
+		assertEquals(text(R.string.connector_downloaded_total, count, size), "${title.text}")
+	}
+
 	// Removal runs newest first, so these lose the session on the first and last file.
 	@Test fun sessionLossDuringTheFirstRemovalKeepsTheRestWithoutASummary() =
 		loseSessionWhileDeleting("notes.txt", true, true, true, false)

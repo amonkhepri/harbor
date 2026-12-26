@@ -27,6 +27,7 @@ import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextWatcher
+import android.text.format.Formatter
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -5522,6 +5523,19 @@ class ConnectorConversationActivity : BriarActivity() {
 			rows.notifyDataSetChanged()
 			header.noMatches.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
 		}
+
+		// Covers every listed download, like Remove all; the name filter does not change it.
+		fun showTotal() {
+			val bytes = items.sumOf { it.downloadedFile?.length() ?: 0L }
+			val total = getString(
+				R.string.connector_downloaded_total,
+				items.size,
+				Formatter.formatFileSize(this, bytes),
+			)
+			header.title.text = total
+			// Names the window for screen readers, which a custom title does not.
+			dialog.setTitle(total)
+		}
 		fun refresh(focusRow: Int) {
 			val updated = if (isDownloadedFilesSessionCurrent(room, owner)) {
 				loadedDownloadedFiles(messageState.messages, room)
@@ -5536,6 +5550,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			val hadFocus = dialog.listView?.hasFocus() == true
 			items.clear()
 			items.addAll(updated)
+			showTotal()
 			applyFilter()
 			if (shown.isEmpty()) {
 				header.filter.requestFocus()
@@ -5575,8 +5590,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			.create()
 		// Lets keyboard and D-pad focus move across a row's three targets.
 		dialog.listView.itemsCanFocus = true
-		// Names the window for screen readers, which a custom title does not.
-		dialog.setTitle(R.string.connector_downloaded_files)
+		showTotal()
 		header.filter.addTextChangedListener(
 			object : TextWatcher {
 				override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -5651,6 +5665,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			isSingleLine = true
 			isSaveEnabled = false
 		}
+		val title = TextView(context).apply {
+			id = android.R.id.title
+			TextViewCompat.setTextAppearance(this, R.style.TextAppearance_AppCompat_Title)
+		}
 		val noMatches = TextView(context).apply {
 			id = android.R.id.empty
 			setText(R.string.connector_downloaded_filter_no_matches)
@@ -5661,10 +5679,6 @@ class ConnectorConversationActivity : BriarActivity() {
 			orientation = VERTICAL
 			val margin = (24 * resources.displayMetrics.density).toInt()
 			setPadding(margin, margin * 3 / 4, margin, 0)
-			val title = TextView(context).apply {
-				setText(R.string.connector_downloaded_files)
-				TextViewCompat.setTextAppearance(this, R.style.TextAppearance_AppCompat_Title)
-			}
 			addView(title, MATCH_PARENT, WRAP_CONTENT)
 			addView(filter, MATCH_PARENT, WRAP_CONTENT)
 			addView(noMatches, MATCH_PARENT, WRAP_CONTENT)
