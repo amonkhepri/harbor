@@ -97,6 +97,9 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private var selectedDirect: Boolean? = null
 	private var filterWatcher: TextWatcher? = null
 	private var loading = false
+
+	// Re-reads the draft markers of the listed rows.
+	private var refreshRows: (() -> Unit)? = null
 	private var loadGeneration = 0
 	private lateinit var imageState: MatrixShareImageState
 	private var imageDialog: AlertDialog? = null
@@ -126,7 +129,10 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	override fun onResume() {
 		super.onResume()
-		if (!setupOpened) return
+		if (!setupOpened) {
+			refreshRows?.invoke()
+			return
+		}
 		setupOpened = false
 		sharedContent()?.let(::loadRooms)
 	}
@@ -294,6 +300,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val adapter = ArrayAdapter<String>(this, android.R.layout.simple_list_item_activated_1)
 		rooms.adapter = adapter
 		rooms.clearChoices()
+		refreshRows = null
 		val filterBar = findViewById<View>(R.id.matrixShareFilterBar)
 		val serverFilterLabel = findViewById<TextView>(R.id.matrixShareServerFilterLabel)
 		val serverFilter = findViewById<Spinner>(R.id.matrixShareServerFilter)
@@ -330,6 +337,24 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val threadDomains = threads.map { roomServerDomain(it.threadId) }
 		val servers = threadDomains.filterNotNull().distinct().sorted()
 		var displayedIndices = emptyList<Int>()
+
+		// Only a text share is added to a draft, so only its rows are marked.
+		fun fillRows() {
+			adapter.setNotifyOnChange(false)
+			adapter.clear()
+			adapter.addAll(
+				displayedIndices.map { index ->
+					val label = rowLabels[index]
+					if (content is SharedContent.Text && unsentDraft(threads[index]) != null) {
+						getString(R.string.matrix_share_row_draft, label)
+					} else {
+						label
+					}
+				},
+			)
+			adapter.notifyDataSetChanged()
+		}
+		refreshRows = ::fillRows
 		fun updateRooms() {
 			val input = filter.text.toString()
 			val query = input.trim()
@@ -362,10 +387,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 			)
 			roomCount.visibility = View.VISIBLE
 			rooms.clearChoices()
-			adapter.setNotifyOnChange(false)
-			adapter.clear()
-			adapter.addAll(matches.map { rowLabels[it] })
-			adapter.notifyDataSetChanged()
+			fillRows()
 		}
 		rooms.setOnItemClickListener { _, _, position, _ ->
 			val threadIndex = displayedIndices.getOrNull(position) ?: return@setOnItemClickListener

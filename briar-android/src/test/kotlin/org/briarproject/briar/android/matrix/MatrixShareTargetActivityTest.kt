@@ -689,6 +689,69 @@ class MatrixShareTargetActivityTest {
 		)
 	}
 
+	private fun rowTexts(activity: MatrixShareTargetActivity) =
+		(0 until rooms(activity).count).map { rooms(activity).getItemAtPosition(it) }
+
+	@Test fun textShareMarksDraftRoomsWithoutChangingTheNameFilter() {
+		connector.threads = listOf(
+			room("!a:example.org", "Room A", direct = true),
+			room("!b:example.org", "Room B"),
+		)
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "Secret words")
+		val activity = show()
+		val direct = activity.getString(R.string.matrix_share_row_direct, "Room A")
+		val marked = activity.getString(R.string.matrix_share_row_draft, direct)
+		assertEquals(listOf(marked, "Room B"), rowTexts(activity))
+
+		val filter = activity.findViewById<EditText>(R.id.matrixShareFilter)
+		filter.setText("Room A")
+		assertEquals(listOf(marked), rowTexts(activity))
+		filter.setText("Draft")
+		assertEquals(emptyList<Any>(), rowTexts(activity))
+	}
+
+	@Test fun streamShareLeavesDraftRoomsUnmarked() {
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
+		val stream = Intent(Intent.ACTION_SEND)
+			.setType("image/png")
+			.putExtra(Intent.EXTRA_STREAM, Uri.parse("content://synthetic.images/1"))
+		assertEquals(listOf("Room A"), rowTexts(show(stream)))
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun returningToThePickerRefreshesDraftMarkers() {
+		val app = application as LifecycleApplication
+		Localizer.initialize(app.defaultSharedPreferences)
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val controller = Robolectric.buildActivity(MatrixShareTargetActivity::class.java, share())
+		val activity = controller.get()
+		activity.setTheme(R.style.BriarTheme)
+		controller.create().start().resume().visible()
+		shadowOf(activity.mainLooper).idle()
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			assertTrue(activity.isFinishing)
+			return
+		}
+		assertEquals(listOf("Room A"), rowTexts(activity))
+
+		controller.pause().stop()
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
+		controller.restart().start().resume()
+		val marked = activity.getString(R.string.matrix_share_row_draft, "Room A")
+		assertEquals(listOf(marked), rowTexts(activity))
+
+		controller.pause()
+		ConnectorDraftStore.clearDraft(ConnectorSources.MATRIX_ID, "!a:example.org")
+		controller.resume()
+		assertEquals(listOf("Room A"), rowTexts(activity))
+	}
+
 	@Test fun sharedTextIsAppendedToAnExistingDraft() {
 		connector.threads = listOf(room("!a:example.org", "Room A"))
 		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
