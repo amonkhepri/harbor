@@ -1,9 +1,11 @@
 package org.briarproject.briar.android.contact
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.ColorStateList
 import android.content.res.Resources
 import android.graphics.Color
@@ -14,10 +16,11 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.text.BidiFormatter
 import androidx.annotation.DrawableRes
 import androidx.annotation.UiThread
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
+import androidx.core.text.BidiFormatter
 import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
 import org.briarproject.briar.R
@@ -64,9 +67,20 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 	internal val unreadBadge: TextView = view.findViewById(R.id.connectorThreadUnreadBadge)
 	internal var copyMenu: PopupMenu? = null
 		private set
+	internal var discardDraftDialog: AlertDialog? = null
+		private set
 	private var copyMenuRoomId: String? = null
 	private var copyMenuInvited = false
 	private var copyMenuMuted: Boolean? = null
+	private var copyMenuHasDraft = false
+	private var boundItem: ConnectorInboxThreadItem? = null
+
+	init {
+		view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+			override fun onViewAttachedToWindow(v: View) = Unit
+			override fun onViewDetachedFromWindow(v: View) = dismissDiscardDraftDialog()
+		})
+	}
 
 	fun bind(
 		item: ConnectorInboxThreadItem,
@@ -182,6 +196,26 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			unreadBadge.text = ""
 			unreadBadge.contentDescription = null
 		}
+		val previousRoomId = boundItem?.connectorThreadId
+		boundItem = item
+		val hasDraft = bindPreview(item)
+		if (!hasDraft || item.connectorThreadId != previousRoomId) dismissDiscardDraftDialog()
+		itemView.setOnClickListener { view -> listener.onItemClick(view, item) }
+		bindRowMenu(
+			item,
+			hasDraft,
+			onMarkUnread,
+			canMarkUnread,
+			onToggleMute,
+			canToggleMute,
+			onMarkRead,
+			canMarkRead,
+			onLeave,
+			canLeave,
+		)
+	}
+
+	private fun bindPreview(item: ConnectorInboxThreadItem): Boolean {
 		val draft = matrixDraftPreview(item)
 		preview.text = when {
 			draft != null ->
@@ -217,22 +251,12 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			item.hasPreviewText() -> previewText(preview.resources, item)
 			else -> preview.resources.getString(R.string.connector_thread_preview_empty)
 		}
-		itemView.setOnClickListener { view -> listener.onItemClick(view, item) }
-		bindRowMenu(
-			item,
-			onMarkUnread,
-			canMarkUnread,
-			onToggleMute,
-			canToggleMute,
-			onMarkRead,
-			canMarkRead,
-			onLeave,
-			canLeave,
-		)
+		return draft != null
 	}
 
 	private fun bindRowMenu(
 		item: ConnectorInboxThreadItem,
+		hasDraft: Boolean,
 		onMarkUnread: ((ConnectorInboxThreadItem) -> Unit)?,
 		canMarkUnread: (ConnectorInboxThreadItem) -> Boolean,
 		onToggleMute: ((ConnectorInboxThreadItem) -> Unit)?,
@@ -248,7 +272,8 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		// An open menu must not stay anchored to a row that now shows something else
 		if (roomId != copyMenuRoomId ||
 			item.isMuted != copyMenuMuted ||
-			item.isInvited != copyMenuInvited
+			item.isInvited != copyMenuInvited ||
+			hasDraft != copyMenuHasDraft
 		) {
 			copyMenu?.dismiss()
 		}
@@ -322,6 +347,14 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 				true
 			}
 		}
+		val hasDraft = matrixDraftPreview(item) != null
+		if (hasDraft) {
+			val discardId = R.string.connector_discard_draft
+			popup.menu.add(0, discardId, 0, discardId).setOnMenuItemClickListener {
+				showDiscardDraftDialog(item)
+				true
+			}
+		}
 		if (!item.isInvited && onLeave != null && canLeave(item)) {
 			val leaveId = R.string.connector_leave_room
 			popup.menu.add(0, leaveId, 0, leaveId).setOnMenuItemClickListener {
@@ -333,8 +366,47 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		copyMenuRoomId = roomId
 		copyMenuInvited = item.isInvited
 		copyMenuMuted = muted
+		copyMenuHasDraft = hasDraft
 		popup.show()
 	}
+
+	private fun showDiscardDraftDialog(item: ConnectorInboxThreadItem) {
+		val roomId = item.connectorThreadId
+		if (matrixDraftPreview(item) == null || !isBoundMatrixRoom(roomId)) return
+		val activity = generateSequence(itemView.context) { (it as? ContextWrapper)?.baseContext }
+			.filterIsInstance<Activity>()
+			.firstOrNull()
+		if (activity != null && (activity.isFinishing || activity.isDestroyed)) return
+		if (discardDraftDialog?.isShowing == true) return
+		var dialog: AlertDialog? = null
+		dialog = AlertDialog.Builder(itemView.context, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_discard_draft_title)
+			.setMessage(R.string.connector_discard_draft_message)
+			.setPositiveButton(R.string.connector_discard_draft_confirm) { _, _ ->
+				val current = boundItem
+				if (discardDraftDialog === dialog && current != null && isBoundMatrixRoom(roomId)) {
+					ConnectorDraftStore.clearDraft(ConnectorSources.MATRIX_ID, roomId)
+					bindPreview(current)
+				}
+			}
+			.setNegativeButton(android.R.string.cancel, null)
+			.create()
+		dialog.setOnDismissListener { if (discardDraftDialog === dialog) discardDraftDialog = null }
+		discardDraftDialog = dialog
+		dialog.show()
+	}
+
+	private fun dismissDiscardDraftDialog() {
+		val dialog = discardDraftDialog ?: return
+		discardDraftDialog = null
+		dialog.dismiss()
+	}
+
+	private fun isBoundMatrixRoom(roomId: String): Boolean = boundItem?.let {
+		!it.isInvited &&
+			it.connectorSource.id == ConnectorSources.MATRIX_ID &&
+			it.connectorThreadId == roomId
+	} == true
 
 	private fun copyText(labelRes: Int, text: String, toastRes: Int, sensitive: Boolean) {
 		val context = itemView.context
