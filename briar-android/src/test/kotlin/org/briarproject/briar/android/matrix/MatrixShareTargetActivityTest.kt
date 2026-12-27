@@ -99,7 +99,7 @@ class MatrixShareTargetActivityTest {
 		val sentFiles = mutableListOf<SentImage>()
 		override fun prepareFileSend(threadId: String) =
 			ConnectorFileSender.PreparedFileSend { bytes, fileName, mimeType ->
-				sentFiles.add(SentImage(threadId, bytes.toList(), fileName, mimeType))
+				sentFiles.add(SentImage(threadId, bytes.asList(), fileName, mimeType))
 				sendResult
 			}
 		var threadLoads = 0
@@ -112,8 +112,8 @@ class MatrixShareTargetActivityTest {
 			fileName: String,
 			mimeType: String,
 		): Boolean {
-			sentImages.add(SentImage(threadId, bytes.toList(), fileName, mimeType))
-			return sendResult && bytes.toList() != rejectedBytes
+			sentImages.add(SentImage(threadId, bytes.asList(), fileName, mimeType))
+			return sendResult && bytes.asList() != rejectedBytes
 		}
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
@@ -1578,6 +1578,20 @@ class MatrixShareTargetActivityTest {
 	private fun imageUri(open: () -> InputStream = { byteArrayOf(1, 2, 3).inputStream() }): Uri =
 		ImageProvider(open, application).also { it.register() }.uri
 
+	/** Streams [size] zero bytes without allocating a matching backing array on the test heap. */
+	private fun zeroStream(size: Int): InputStream = object : InputStream() {
+		private var remaining = size
+		override fun read(): Int = if (remaining <= 0) -1 else 0.also { remaining-- }
+		override fun read(b: ByteArray, off: Int, len: Int): Int {
+			if (len == 0) return 0
+			if (remaining <= 0) return -1
+			val count = minOf(len, remaining)
+			b.fill(0, off, off + count)
+			remaining -= count
+			return count
+		}
+	}
+
 	/** Runs the real lifecycle, which the send result is delivered through. */
 	private fun launchImage(
 		uri: Uri,
@@ -1664,8 +1678,8 @@ class MatrixShareTargetActivityTest {
 	@Config(application = LifecycleApplication::class)
 	fun oversizedImageIsNotSent() {
 		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
-		val bytes = ByteArray(ConnectorImageSender.MAX_IMAGE_BYTES + 1)
-		val activity = launchImage(imageUri { bytes.inputStream() }).get()
+		val stream = imageUri { zeroStream(ConnectorImageSender.MAX_IMAGE_BYTES + 1) }
+		val activity = launchImage(stream).get()
 		chooseRoomAndSend(activity)
 		assertTrue(connector.sentImages.isEmpty())
 		assertFailureKeepsPicker(activity)
@@ -2087,10 +2101,10 @@ class MatrixShareTargetActivityTest {
 	@Config(application = LifecycleApplication::class)
 	fun fileAtTheSizeLimitIsSentAndAWildcardTypeBecomesOctetStream() {
 		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
-		val bytes = ByteArray(ConnectorFileSender.MAX_FILE_BYTES)
-		chooseRoomAndSend(launchFile(imageUri { bytes.inputStream() }, "application/*"))
+		val limit = ConnectorFileSender.MAX_FILE_BYTES
+		chooseRoomAndSend(launchFile(imageUri { zeroStream(limit) }, "application/*"))
 		val sent = connector.sentFiles.single()
-		assertEquals(bytes.size, sent.bytes.size)
+		assertEquals(limit, sent.bytes.size)
 		assertEquals("application/octet-stream", sent.mimeType)
 	}
 
@@ -2098,8 +2112,7 @@ class MatrixShareTargetActivityTest {
 	@Config(application = LifecycleApplication::class)
 	fun oversizedFileIsNotSent() {
 		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
-		val bytes = ByteArray(ConnectorFileSender.MAX_FILE_BYTES + 1)
-		val activity = launchFile(imageUri { bytes.inputStream() })
+		val activity = launchFile(imageUri { zeroStream(ConnectorFileSender.MAX_FILE_BYTES + 1) })
 		chooseRoomAndSend(activity)
 		assertTrue(connector.sentFiles.isEmpty())
 		assertEquals(
