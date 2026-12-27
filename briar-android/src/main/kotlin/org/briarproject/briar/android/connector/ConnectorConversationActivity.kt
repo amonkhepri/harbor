@@ -3445,7 +3445,9 @@ class ConnectorConversationActivity : BriarActivity() {
 					// The session ended, so no history may return with a later one.
 					olderRows = emptyList()
 					olderReachedStart = false
-					restoredRows.forEach { clearMessageDownload(it.stableId) }
+					activeDownloadedFilesDialog?.dismiss()
+					loadedDownloadedFiles(restoredRows + messageState.messages, threadId)
+						.forEach { clearMessageDownload(it.stableId) }
 					restoredRows = emptyList()
 					pendingDownloadsFilter = null
 				}

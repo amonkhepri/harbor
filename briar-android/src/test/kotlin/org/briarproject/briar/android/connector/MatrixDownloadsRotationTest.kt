@@ -6,7 +6,6 @@ import android.widget.EditText
 import androidx.appcompat.app.AlertDialog
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.R
-import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorMessage
@@ -15,7 +14,6 @@ import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorOlderMessageLoader
 import org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorSources
-import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -57,7 +55,6 @@ class MatrixDownloadsRotationTest {
 			assertEquals(2, dialog()!!.listView.adapter.count) // One per page.
 			assertTrue(file.exists())
 		}
-		// A pending Remove all confirmation stays closed, as does a list with no downloads left.
 		dialog()!!.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
 		idleMainLooper()
 		controller.recreate()
@@ -80,11 +77,12 @@ class MatrixDownloadsRotationTest {
 		reload()
 		assertEquals(2, dialog()!!.listView.adapter.count)
 		result = { ConnectorMessageReadResult.SessionExpired }
-		controller.recreate()
+		reload() // Expires before the next recreation.
 		assertNull(dialog())
 		assertFalse(file.exists())
 		result = { loaded() }
-		reload()
+		controller.recreate()
+		assertNull(dialog())
 		assertEquals(1, activity.messageState.messages.size) // The earlier page does not come back.
 	}
 
@@ -94,6 +92,9 @@ class MatrixDownloadsRotationTest {
 		controller.recreate()
 		assertEquals(1, dialog()!!.listView.adapter.count)
 		assertEquals(2, activity.messageState.messages.size)
+		result = { ConnectorMessageReadResult.SessionExpired }
+		controller.recreate() // Expires while the rows are still waiting to be restored.
+		assertFalse(file.exists())
 	}
 
 	@Test fun savedStateOfAnotherRoomIsIgnored() {
@@ -109,7 +110,7 @@ class MatrixDownloadsRotationTest {
 	private fun openListFilteredBy(query: String, loadEarlier: Boolean = true) {
 		val app = RuntimeEnvironment.getApplication()
 			as ConnectorConversationActivityTest.LifecycleApplication
-		Localizer.initialize(app.getSharedPreferences("test", 0))
+		org.briarproject.briar.android.Localizer.initialize(app.getSharedPreferences("test", 0))
 		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
 		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
 		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
@@ -118,11 +119,8 @@ class MatrixDownloadsRotationTest {
 			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
 			.putExtra(ConnectorConversationActivity.THREAD_ID, room)
 		controller = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
-		activity.setTheme(R.style.BriarTheme)
 		controller.setup()
-		idleMainLooper()
 		if (loadEarlier) shadowOf(activity).clickMenuItem(R.id.action_load_earlier_connector_conversation)
-		idleMainLooper()
 		activity.messageState.messages.reversed().forEach { activity.onFileClicked(it) }
 		activity.showDownloadedFiles()
 		dialog()!!.findViewById<EditText>(android.R.id.edit)!!.setText(query)
@@ -135,7 +133,7 @@ class MatrixDownloadsRotationTest {
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
 		override fun isAuthorized() = true
-		override fun getRecentThreads(limit: Int) = emptyList<ConnectorThread>()
+		override fun getRecentThreads(limit: Int): List<Nothing> = emptyList()
 		override fun getRecentMessageReadResult(threadId: String, limit: Int) = result()
 		override fun loadOlderMessages(threadId: String, beforeMessageId: String, limit: Int) =
 			ConnectorOlderMessageReadResult.Success(listOf(message("\$old", 1)), true)
