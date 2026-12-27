@@ -2226,6 +2226,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		val filter = EditText(context).apply {
 			setHint(R.string.connector_room_members_filter)
 			isSingleLine = true
+			// Without this the keyboard may offer Next instead of Done.
+			imeOptions = EditorInfo.IME_ACTION_DONE
 			isSaveEnabled = false
 			visibility = View.GONE
 		}
@@ -2443,6 +2445,13 @@ class ConnectorConversationActivity : BriarActivity() {
 			scroll.scrollTo(0, 0)
 		}
 
+		val hasOnlyMember: Boolean
+			get() = displayedRows.size == 1
+
+		fun selectOnlyMember() {
+			displayedRows.singleOrNull()?.let { updateSelection(it.member) }
+		}
+
 		fun renderedText(): String {
 			if (memberRows.visibility != View.VISIBLE || memberRows.childCount == 0) {
 				return results.text.toString()
@@ -2651,6 +2660,21 @@ class ConnectorConversationActivity : BriarActivity() {
 					mentionRoomMember(userId)
 				}
 			}
+		}
+		// Done and Enter select the only shown member; they never run a member action.
+		content.filter.setOnEditorActionListener { _, actionId, _ ->
+			if (actionId == EditorInfo.IME_ACTION_DONE && content.hasOnlyMember) {
+				onAction(content::selectOnlyMember)
+			}
+			false // Done still closes the keyboard, which can cover the member actions.
+		}
+		content.filter.setOnKeyListener { _, keyCode, event ->
+			val isEnter = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+			val consumes = isEnter && content.hasOnlyMember
+			if (consumes && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+				onAction(content::selectOnlyMember)
+			}
+			consumes
 		}
 		content.directChat.setOnClickListener {
 			onAction {
