@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -54,6 +56,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		internal const val EXTRA_IMAGE_PATH = "connector.IMAGE_PATH"
 		internal const val MAX_IMAGE_DIMENSION = 2048
 		private const val STATE_QUARTER_TURNS = "connector.QUARTER_TURNS"
+		private const val PREF_FOLLOW_SYSTEM = "connector.FOLLOW_SYSTEM_BACKDROP"
 		private const val PREF_LIGHT_BACKDROP = "connector.LIGHT_BACKDROP"
 
 		/** The downloader stages each attachment as `<random UUID>_<name>`. */
@@ -177,8 +180,17 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	/** The default preferences are cleared when the account is deleted. */
 	private val preferences by lazy { PreferenceManager.getDefaultSharedPreferences(this) }
-	internal val lightBackdrop: Boolean
+	private val followsSystem: Boolean
+		get() = preferences.getBoolean(PREF_FOLLOW_SYSTEM, false)
+	private val fixedLight: Boolean
 		get() = preferences.getBoolean(PREF_LIGHT_BACKDROP, false)
+	internal val lightBackdrop: Boolean
+		get() {
+			if (!followsSystem) return fixedLight
+			// AppCompat can override night mode for the activity independently of the device.
+			val mode = Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+			return mode == Configuration.UI_MODE_NIGHT_NO
+		}
 	private val saveFile by lazy { ViewModelProvider(this)[ConnectorSaveFileState::class.java] }
 	private val saveLauncher =
 		registerForActivityResult(StartActivityForResult(), ::onSaveDocumentResult)
@@ -213,7 +225,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 				menu.addImageZoom(findViewById(R.id.connectorImageView))
 			}
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
-			menu.addImageBackdrop(loaded, lightBackdrop, ::toggleBackdrop)
+			addBackdropOptions(menu, loaded)
 			menu.addImageDetails(this, loaded)
 			menu.addImageShare(viewer.image.value as? ImageState.Loaded, ::shareImage)
 			menu.addImageCopy(viewer.image.value as? ImageState.Loaded, ::copyImage)
@@ -222,10 +234,28 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		return true
 	}
 
+	internal fun addBackdropOptions(menu: Menu, image: ImageState.Loaded?) {
+		if (image == null) return
+		menu.addImageBackdrop(image, fixedLight, enabled = !followsSystem, onToggle = ::toggleBackdrop)
+		val label = R.string.matrix_image_follow_system
+		menu.add(Menu.NONE, label, Menu.NONE, label).apply {
+			isCheckable = true
+			isChecked = followsSystem
+			setOnMenuItemClickListener {
+				preferences.edit().putBoolean(PREF_FOLLOW_SYSTEM, !followsSystem).apply()
+				refreshBackdrop()
+				true
+			}
+		}
+	}
+
 	internal fun toggleBackdrop() {
-		val light = !lightBackdrop
-		preferences.edit().putBoolean(PREF_LIGHT_BACKDROP, light).apply()
-		findViewById<View>(R.id.connectorImageRoot).showBackdrop(light)
+		preferences.edit().putBoolean(PREF_LIGHT_BACKDROP, !fixedLight).apply()
+		refreshBackdrop()
+	}
+
+	private fun refreshBackdrop() {
+		findViewById<View>(R.id.connectorImageRoot).showBackdrop(lightBackdrop)
 		invalidateOptionsMenu()
 	}
 
@@ -494,11 +524,13 @@ internal fun View.showBackdrop(light: Boolean) =
 internal fun Menu.addImageBackdrop(
 	image: ImageState.Loaded?,
 	light: Boolean,
+	enabled: Boolean = true,
 	onToggle: () -> Unit,
 ) {
 	if (image == null) return
 	add(R.string.matrix_image_light_background).apply {
 		isCheckable = true
+		isEnabled = enabled
 		isChecked = light
 		setOnMenuItemClickListener {
 			onToggle()
