@@ -3444,6 +3444,10 @@ class ConnectorConversationActivity : BriarActivity() {
 					// The session ended, so no history may return with a later one.
 					olderRows = emptyList()
 					olderReachedStart = false
+					olderGeneration++ // Late older pages and downloads are discarded.
+					olderLoading = false
+					updateOlderUi()
+					resetActiveDownloads()
 					activeDownloadedFilesDialog?.dismiss()
 					loadedDownloadedFiles(restoredRows + messageState.messages, threadId)
 						.forEach { clearMissingCachedDownload(it.stableId) }

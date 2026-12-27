@@ -39,6 +39,7 @@ class MatrixDownloadsRotationTest {
 	private val room = "!room:example.org"
 	private var result: () -> ConnectorMessageReadResult = { loaded() }
 	private lateinit var file: File
+	private var io: (Runnable) -> Unit = Runnable::run
 	private lateinit var controller: ActivityController<ConnectorConversationActivity>
 	private val activity get() = controller.get()
 
@@ -75,15 +76,28 @@ class MatrixDownloadsRotationTest {
 		result = { loaded() }
 		reload()
 		assertEquals(2, dialog()!!.listView.adapter.count)
-		activity.saveFile.beginPick("\$old", file, file.parentFile) // A Save copy is pending.
+		result = { loaded("\$new", 2_000) }
+		refresh()
+		val held = mutableListOf<Runnable>()
+		io = { held += it }
+		activity.onFileClicked(activity.messageState.messages.last())
+		shadowOf(activity).clickMenuItem(R.id.action_load_earlier_connector_conversation)
+		io = Runnable::run
+		val saved = file
+		activity.saveFile.beginPick("\$old", saved, saved.parentFile) // A Save copy is pending.
 		result = { ConnectorMessageReadResult.SessionExpired }
-		reload() // Expires before the next recreation.
+		refresh() // Expires before the next recreation.
+		held.forEach { it.run() } // Both requests complete after the session ended.
+		idleMainLooper()
+		assertFalse(file.exists())
 		assertNull(dialog())
 		assertTrue(activity.messageState.messages.all { it.downloadedFile == null })
-		assertTrue(file.exists())
+		assertTrue(saved.exists())
 		activity.saveFile.beginCopy(false) // Cancelling releases the source.
-		assertFalse(file.exists())
+		assertFalse(saved.exists())
 		result = { loaded() }
+		reload()
+		assertEquals(1, activity.messageState.messages.size)
 		controller.recreate()
 		assertEquals(1, activity.messageState.messages.size) // The earlier page does not come back.
 	}
@@ -114,7 +128,7 @@ class MatrixDownloadsRotationTest {
 		org.briarproject.briar.android.Localizer.initialize(app.getSharedPreferences("test", 0))
 		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
 		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
-		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		`when`(app.component.ioExecutor()).thenReturn(Executor { io(it) })
 		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(FakeConnector()))
 		val intent = Intent(app, ConnectorConversationActivity::class.java)
 			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
@@ -137,7 +151,7 @@ class MatrixDownloadsRotationTest {
 		override fun getRecentThreads(limit: Int): List<Nothing> = emptyList()
 		override fun getRecentMessageReadResult(threadId: String, limit: Int) = result()
 		override fun loadOlderMessages(threadId: String, beforeMessageId: String, limit: Int) =
-			ConnectorOlderMessageReadResult.Success(listOf(message("\$old", 1)), true)
+			ConnectorOlderMessageReadResult.Success(listOf(message("\$old", 1)), false)
 
 		override fun downloadFile(
 			threadId: String,
@@ -161,6 +175,11 @@ class MatrixDownloadsRotationTest {
 	)
 
 	private fun reload() = controller.pause().stop().restart().start().resume().also {
+		idleMainLooper()
+	}
+
+	private fun refresh() {
+		shadowOf(activity).clickMenuItem(R.id.action_refresh_connector_conversation)
 		idleMainLooper()
 	}
 
