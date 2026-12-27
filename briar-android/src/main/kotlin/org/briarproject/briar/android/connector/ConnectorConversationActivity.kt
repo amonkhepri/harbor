@@ -253,6 +253,22 @@ internal fun downloadFailureMessageRes(cause: FailureCause?): Int = when (cause)
 	FailureCause.CANCELLED, null -> R.string.connector_file_download_failed
 }
 
+internal fun cachedDownloadedBytes(item: ConnectorConversationMessageItem): Long =
+	item.downloadedFile?.takeIf { it.isFile }?.length() ?: 0L
+
+/** Largest cached file first; equal sizes keep their listed order. */
+internal fun sortDownloadedFiles(
+	items: List<ConnectorConversationMessageItem>,
+	largestFirst: Boolean,
+): List<ConnectorConversationMessageItem> = if (largestFirst) {
+	// Reads each length once, so a file changing mid-sort cannot break the comparison.
+	items.map { it to cachedDownloadedBytes(it) }
+		.sortedByDescending { it.second }
+		.map { it.first }
+} else {
+	items
+}
+
 internal fun loadedDownloadedFiles(
 	messages: List<ConnectorConversationMessageItem>,
 	threadId: String,
@@ -5619,7 +5635,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		fun applyFilter() {
 			val query = header.filter.text.toString().trim()
 			shown.clear()
-			items.filterTo(shown) { downloadedFileName(it).contains(query, ignoreCase = true) }
+			sortDownloadedFiles(items, header.largestFirst.isChecked)
+				.filterTo(shown) { downloadedFileName(it).contains(query, ignoreCase = true) }
 			rows.setNotifyOnChange(false)
 			rows.clear()
 			rows.addAll(shown.map(::formatDownloadedFileLabel))
@@ -5629,7 +5646,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		// Covers every listed download, like Remove all; the name filter does not change it.
 		fun showTotal() {
-			val bytes = items.sumOf { it.downloadedFile?.length() ?: 0L }
+			val bytes = items.sumOf(::cachedDownloadedBytes)
 			val total = getString(
 				R.string.connector_downloaded_total,
 				items.size,
@@ -5694,6 +5711,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		// Lets keyboard and D-pad focus move across a row's three targets.
 		dialog.listView.itemsCanFocus = true
 		showTotal()
+		header.largestFirst.setOnCheckedChangeListener { _, _ -> if (!handled) applyFilter() }
 		header.filter.addTextChangedListener(
 			object : TextWatcher {
 				override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -5760,12 +5778,17 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun showDownloadedFileNotice(message: CharSequence) =
 		Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
-	/** Title, name filter and no-match notice above the Downloaded files rows. */
+	/** Title, name filter, size order and no-match notice above the Downloaded files rows. */
 	private class DownloadedFilesHeader(context: Context) : LinearLayout(context) {
 		val filter = EditText(context).apply {
 			id = android.R.id.edit
 			setHint(R.string.connector_downloaded_filter)
 			isSingleLine = true
+			isSaveEnabled = false
+		}
+		val largestFirst = CheckBox(context).apply {
+			id = android.R.id.checkbox
+			setText(R.string.matrix_downloaded_sort_largest)
 			isSaveEnabled = false
 		}
 		val title = TextView(context).apply {
@@ -5782,8 +5805,12 @@ class ConnectorConversationActivity : BriarActivity() {
 			orientation = VERTICAL
 			val margin = (24 * resources.displayMetrics.density).toInt()
 			setPadding(margin, margin * 3 / 4, margin, 0)
+			// Shares the filter's line, so the header takes no extra height from the rows.
+			val filterRow = LinearLayout(context)
+			filterRow.addView(filter, LayoutParams(0, WRAP_CONTENT, 1f))
+			filterRow.addView(largestFirst, WRAP_CONTENT, WRAP_CONTENT)
 			addView(title, MATCH_PARENT, WRAP_CONTENT)
-			addView(filter, MATCH_PARENT, WRAP_CONTENT)
+			addView(filterRow, MATCH_PARENT, WRAP_CONTENT)
 			addView(noMatches, MATCH_PARENT, WRAP_CONTENT)
 		}
 	}
