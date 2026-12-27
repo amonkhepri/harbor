@@ -793,8 +793,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private val downloadDirs = ConcurrentHashMap<String, File>()
 	internal val ownedDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
 
-	// Carried over a recreation until the room's messages are loaded again.
-	private val restoredDownloads = HashMap<String, File>()
+	private val restoredDownloads = HashMap<String, File>() // Until messages load again.
 	private var pendingDownloadsFilter: String? = null
 
 	@Inject
@@ -5765,8 +5764,8 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun retainDownloads() {
 		val files = HashMap(restoredDownloads)
-		loadedDownloadedFiles(messageState.messages, threadId).forEach { item ->
-			item.downloadedFile?.let { files[item.stableId] = it }
+		for (item in loadedDownloadedFiles(messageState.messages, threadId)) {
+			files[item.stableId] = item.downloadedFile ?: continue
 		}
 		val retained = ViewModelProvider(this)[ConnectorRetainedDownloads::class.java]
 		for ((id, file) in files) {
@@ -5774,28 +5773,27 @@ class ConnectorConversationActivity : BriarActivity() {
 			ownedDownloadDirs.remove(dir)
 			retained.downloads[id] = file to dir
 		}
+		// A download may be on an earlier page, which the next load would not fetch.
+		retained.room = threadId
+		retained.olderRows = olderRows.takeUnless { retained.downloads.isEmpty() }.orEmpty()
+			.map { it.copy(downloadState = ConnectorDownloadState.IDLE, downloadedFile = null) }
 	}
 
 	private fun takeRetainedDownloads() {
 		val retained = ViewModelProvider(this)[ConnectorRetainedDownloads::class.java]
 		for ((id, download) in retained.downloads) {
-			val (file, dir) = download
-			downloadDirs[id] = dir
-			ownedDownloadDirs.add(dir)
-			restoredDownloads[id] = file
+			downloadDirs[id] = download.second
+			ownedDownloadDirs.add(download.second)
+			restoredDownloads[id] = download.first
 		}
 		retained.downloads.clear()
+		if (retained.room == threadId) olderRows = retained.olderRows
 	}
 
-	private fun applyRestoredDownloads(
-		state: ConnectorConversationMessageListState,
-	): ConnectorConversationMessageListState {
-		val applied = restoredDownloads.entries.fold(state) { next, (id, file) ->
+	private fun applyRestoredDownloads(state: ConnectorConversationMessageListState) =
+		restoredDownloads.entries.fold(state) { next, (id, file) ->
 			next.updateDownloadState(id, ConnectorDownloadState.DOWNLOADED, file)
-		}
-		restoredDownloads.clear()
-		return applied
-	}
+		}.also { restoredDownloads.clear() }
 
 	private fun restoreDownloadedFiles() {
 		val filter = pendingDownloadsFilter ?: return
@@ -7191,6 +7189,8 @@ class ConnectorReactionDialogFragment : DialogFragment() {
 /** Hands downloaded files to the recreated activity; deletes them if none takes them. */
 internal class ConnectorRetainedDownloads : ViewModel() {
 	val downloads = HashMap<String, Pair<File, File>>()
+	var room: String? = null
+	var olderRows = emptyList<ConnectorConversationMessageItem>()
 
 	public override fun onCleared() {
 		downloads.values.forEach { ConnectorConversationActivity.deleteRetainedDownloadDir(it.second) }

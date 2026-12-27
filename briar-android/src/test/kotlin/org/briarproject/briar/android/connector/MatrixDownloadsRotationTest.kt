@@ -9,10 +9,11 @@ import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
-import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorOlderMessageLoader
+import org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.After
@@ -22,6 +23,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentMatchers.anyInt
+import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.`when`
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.withSettings
@@ -52,8 +55,8 @@ class MatrixDownloadsRotationTest {
 		openListFilteredBy("rep")
 		repeat(2) {
 			rotate()
-			assertEquals("rep", filterField()!!.text.toString())
-			assertEquals(1, dialog()!!.listView.adapter.count)
+			assertEquals("rep", dialog()!!.findViewById<EditText>(android.R.id.edit)!!.text.toString())
+			assertEquals(2, dialog()!!.listView.adapter.count) // One per page.
 			assertTrue(file.exists())
 		}
 	}
@@ -66,7 +69,7 @@ class MatrixDownloadsRotationTest {
 		assertNull(dialog())
 		assertTrue(file.exists())
 		activity.showDownloadedFiles()
-		file.delete()
+		File(activity.cacheDir, "matrix_attachments").deleteRecursively()
 		rotate()
 		assertNull(dialog())
 	}
@@ -84,14 +87,15 @@ class MatrixDownloadsRotationTest {
 		val saved = Bundle()
 		controller.saveInstanceState(saved).pause().stop().destroy()
 		result = { ConnectorMessageReadResult.LoadFailed }
-		val intent = Intent(activity.intent)
-			.putExtra(ConnectorConversationActivity.THREAD_ID, "!other:example.org")
+		val intent = activity.intent.putExtra(
+			ConnectorConversationActivity.THREAD_ID,
+			"!other:example.org",
+		)
 		controller = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
 		activity.setTheme(R.style.BriarTheme)
 		controller.setup(saved)
 		idle()
-		val next = Bundle()
-		controller.saveInstanceState(next)
+		val next = Bundle().also { controller.saveInstanceState(it) }
 		assertFalse(next.containsKey("downloadsRoom"))
 		assertNull(dialog())
 	}
@@ -105,14 +109,14 @@ class MatrixDownloadsRotationTest {
 		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
 		val connector = mock(
 			ReadOnlyConnector::class.java,
-			withSettings().extraInterfaces(ConnectorFileDownloader::class.java),
+			withSettings().extraInterfaces(ConnectorOlderMessageLoader::class.java),
 		)
 		`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
 		`when`(connector.isEnabled()).thenReturn(true)
 		`when`(connector.isAuthorized()).thenReturn(true)
-		`when`(connector.getRecentMessageReadResult(room, 50)).thenAnswer { result() }
-		`when`(connector.getRecentMessageReadResult("!other:example.org", 50))
-			.thenAnswer { result() }
+		`when`(connector.getRecentMessageReadResult(anyString(), anyInt())).thenAnswer { result() }
+		`when`((connector as ConnectorOlderMessageLoader).loadOlderMessages(room, "\$file", 50))
+			.thenReturn(ConnectorOlderMessageReadResult.Success(listOf(message("\$old", 1)), true))
 		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
 		val intent = Intent(app, ConnectorConversationActivity::class.java)
 			.putExtra(ConnectorConversationActivity.SOURCE_ID, ConnectorSources.MATRIX_ID)
@@ -121,45 +125,41 @@ class MatrixDownloadsRotationTest {
 		activity.setTheme(R.style.BriarTheme)
 		controller.setup()
 		idle()
+		shadowOf(activity).clickMenuItem(R.id.action_load_earlier_connector_conversation)
+		idle()
 		download()
 		activity.showDownloadedFiles()
-		idle()
-		filterField()!!.setText(query)
+		dialog()!!.findViewById<EditText>(android.R.id.edit)!!.setText(query)
 	}
 
 	private fun download() {
-		val dir = File(activity.cacheDir, "matrix_attachments/rotation").apply { mkdirs() }
-		file = File(dir, "report.txt").apply { writeText("synthetic") }
-		ConnectorConversationActivity.retainCaptureDir(dir)
-		activity.ownedDownloadDirs.add(dir)
-		val state = field("messageState").get(activity) as ConnectorConversationMessageListState
-		val id = state.messages.single().stableId
+		var state = field("messageState").get(activity) as ConnectorConversationMessageListState
+
 		@Suppress("UNCHECKED_CAST")
-		(field("downloadDirs").get(activity) as MutableMap<String, File>)[id] = dir
-		field("messageState").set(
-			activity,
-			state.updateDownloadState(id, ConnectorDownloadState.DOWNLOADED, file),
-		)
+		val dirs = field("downloadDirs").get(activity) as MutableMap<String, File>
+		for ((index, message) in state.messages.withIndex().reversed()) {
+			val dir = File(activity.cacheDir, "matrix_attachments/rotation$index").apply { mkdirs() }
+			file = File(dir, "report.txt").apply { writeText("synthetic") }
+			ConnectorConversationActivity.retainCaptureDir(dir)
+			activity.ownedDownloadDirs.add(dir)
+			dirs[message.stableId] = dir
+			state = state.updateDownloadState(message.stableId, ConnectorDownloadState.DOWNLOADED, file)
+		}
+		field("messageState").set(activity, state)
 	}
 
-	private fun loaded(): ConnectorMessageReadResult = ConnectorMessageReadResult.Success(
-		listOf(
-			ConnectorMessage(
-				ConnectorSources.MATRIX, room, "\$file", 1_000, false, "report.txt", 1L,
-				ConnectorMessageType.FILE,
-				attachment = ConnectorAttachmentMetadata("report.txt", "text/plain", 9L, "mxc://a/1"),
-			),
-		),
+	private fun loaded(): ConnectorMessageReadResult =
+		ConnectorMessageReadResult.Success(listOf(message("\$file", 1_000)))
+
+	private fun message(id: String, date: Int) = ConnectorMessage(
+		ConnectorSources.MATRIX, room, id, date, false, "report.txt", date.toLong(),
+		ConnectorMessageType.FILE,
+		attachment = ConnectorAttachmentMetadata("report.txt", "text/plain", 9L, "mxc://a/$date"),
 	)
 
-	private fun rotate() {
-		controller.recreate()
-		idle()
-	}
+	private fun rotate() = controller.recreate().also { idle() }
 
 	private fun dialog() = activity.activeDownloadedFilesDialog
-
-	private fun filterField() = dialog()?.findViewById<EditText>(android.R.id.edit)
 
 	private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
