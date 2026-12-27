@@ -10,7 +10,9 @@ import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.webkit.MimeTypeMap
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -389,10 +391,25 @@ class MatrixShareTargetActivity : BriarActivity() {
 			rooms.clearChoices()
 			fillRows()
 		}
-		rooms.setOnItemClickListener { _, _, position, _ ->
-			val threadIndex = displayedIndices.getOrNull(position) ?: return@setOnItemClickListener
+		fun chooseRoom(position: Int) {
+			val threadIndex = displayedIndices.getOrNull(position) ?: return
 			rooms.setItemChecked(position, true)
 			confirmRoom(threads[threadIndex], content)
+		}
+		rooms.setOnItemClickListener { _, _, position, _ -> chooseRoom(position) }
+		filter.imeOptions = EditorInfo.IME_ACTION_DONE
+		filter.setOnEditorActionListener { _, action, event ->
+			val submit = if (event == null) {
+				action == EditorInfo.IME_ACTION_DONE
+			} else {
+				event.keyCode == KeyEvent.KEYCODE_ENTER &&
+					event.action == KeyEvent.ACTION_DOWN &&
+					event.repeatCount == 0
+			}
+			if (submit && displayedIndices.size == 1 && activeConfirmDialog == null) {
+				chooseRoom(0)
+			}
+			submit
 		}
 		val serverOptions = if (servers.size > 1) {
 			listOf(getString(R.string.matrix_share_all_servers)) + servers
