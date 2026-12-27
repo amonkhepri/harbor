@@ -144,7 +144,8 @@ internal object ConnectorForwardTargetPicker {
 					(selectedDirect == null || snapshot[it].isDirect == selectedDirect) &&
 					(
 						labels[it].contains(query, ignoreCase = true) ||
-							snapshot[it].threadId.contains(query, ignoreCase = true)
+							snapshot[it].threadId.contains(query, ignoreCase = true) ||
+							snapshot[it].canonicalAlias?.trim()?.contains(query, ignoreCase = true) == true
 						)
 			}
 			visibleTargets = visible.map { snapshot[it] }
