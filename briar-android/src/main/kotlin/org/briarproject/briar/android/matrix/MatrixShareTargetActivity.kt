@@ -366,7 +366,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 					(
 						query.isEmpty() ||
 							labels[index].contains(query, ignoreCase = true) ||
-							threads[index].threadId.contains(query, ignoreCase = true)
+							threads[index].threadId.contains(query, ignoreCase = true) ||
+							threads[index].canonicalAlias?.contains(query, ignoreCase = true) == true
 						)
 			}
 			displayedIndices = matches
