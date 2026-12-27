@@ -1,6 +1,7 @@
 package org.briarproject.briar.android.connector
 
 import android.content.Context
+import android.content.res.Configuration
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -211,27 +212,23 @@ internal object ConnectorForwardTargetPicker {
 		}
 		val content = LinearLayout(context).apply {
 			orientation = LinearLayout.VERTICAL
-			addView(
-				LinearLayout(context).apply {
-					orientation = LinearLayout.HORIZONTAL
-					gravity = Gravity.CENTER_VERTICAL
-					addView(
-						search,
-						LinearLayout.LayoutParams(
-							0,
-							LinearLayout.LayoutParams.WRAP_CONTENT,
-							1f,
-						),
-					)
-					addView(
-						encryptedFilter,
-						LinearLayout.LayoutParams(
-							LinearLayout.LayoutParams.WRAP_CONTENT,
-							LinearLayout.LayoutParams.WRAP_CONTENT,
-						),
-					)
-				},
-			)
+			val config = context.resources.configuration
+			if (config.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+				config.screenWidthDp >= 480
+			) {
+				addView(
+					LinearLayout(context).apply {
+						orientation = LinearLayout.HORIZONTAL
+						gravity = Gravity.CENTER_VERTICAL
+						val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+						addView(search, LinearLayout.LayoutParams(0, wrap, 1f))
+						addView(encryptedFilter, LinearLayout.LayoutParams(0, wrap, 1f))
+					},
+				)
+			} else {
+				addView(search)
+				addView(encryptedFilter)
+			}
 			if (servers.size > 1) {
 				addFilter(
 					this,

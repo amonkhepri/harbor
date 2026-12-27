@@ -25,6 +25,7 @@ import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.`when`
@@ -127,6 +128,59 @@ class MatrixForwardSecurityTest {
 		assertPicker(recreate(fourth), ForwardFilters(), "2 of 2 rooms")
 	}
 
+	@Test
+	@Config(qualifiers = "w320dp-h568dp-port-mdpi")
+	fun narrowLargeFontStacksEncryptedFilterWithoutSqueezingSearch() {
+		val picker = openMeasuredPicker(width = 320, height = 568, fontScale = 2f)
+		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		val check = picker.findViewById<CheckBox>(R.id.connectorForwardEncryptedOnly)!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		assertTrue("search width was ${search.width}", search.width >= 200)
+		assertEquals(search.width, check.width)
+		assertTrue(check.top >= search.bottom)
+		assertTrue("list height was ${list.height}", list.height > 0)
+	}
+
+	@Test
+	@Config(qualifiers = "w731dp-h411dp-land-mdpi")
+	fun landscapeSplitsSearchRowEvenlyAndKeepsRoomListUsable() {
+		val picker = openMeasuredPicker(width = 731, height = 411, fontScale = 2f)
+		val search = picker.findViewById<EditText>(android.R.id.input)!!
+		val check = picker.findViewById<CheckBox>(R.id.connectorForwardEncryptedOnly)!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		assertTrue("search width was ${search.width}", search.width >= 200)
+		assertTrue("check=${check.left}, searchRight=${search.right}", check.left >= search.right)
+		assertTrue(
+			"search=${search.width}, check=${check.width}",
+			kotlin.math.abs(search.width - check.width) <= 1,
+		)
+		assertTrue("list height was ${list.height}", list.height > 0)
+	}
+
+	private fun openMeasuredPicker(width: Int, height: Int, fontScale: Float): AlertDialog {
+		val app = RuntimeEnvironment.getApplication()
+		Localizer.initialize(app.getSharedPreferences("test", 0))
+		val activity = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		activity.setTheme(R.style.BriarTheme)
+		activity.resources.configuration.fontScale = fontScale
+		activity.resources.displayMetrics.scaledDensity =
+			activity.resources.displayMetrics.density * fontScale
+		val targets = listOf(
+			room("!da:a.org", "Direct", true, isDirect = true),
+			room("!gb:b.org", "Group", false, isDirect = false),
+			room("!ub:b.org", "Unknown", null, isDirect = false),
+		)
+		return ConnectorForwardTargetPicker.showTargetPickerDialog(activity, targets, {}).also {
+			ShadowLooper.idleMainLooper()
+			val decor = it.window!!.decorView
+			decor.measure(
+				View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+				View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+			)
+			decor.layout(0, 0, width, height)
+		}
+	}
+
 	private fun assertPicker(
 		from: ActivityController<ConnectorConversationActivity>,
 		filters: ForwardFilters,
@@ -163,14 +217,16 @@ class MatrixForwardSecurityTest {
 		return open(saved)
 	}
 
-	private fun room(id: String, title: String, isEncrypted: Boolean?) = ConnectorThread(
-		ConnectorSources.MATRIX,
-		id,
-		title,
-		1000,
-		"latest",
-		false,
-		ConnectorMessageType.TEXT,
-		isEncrypted = isEncrypted,
-	)
+	private fun room(id: String, title: String, isEncrypted: Boolean?, isDirect: Boolean? = null) =
+		ConnectorThread(
+			ConnectorSources.MATRIX,
+			id,
+			title,
+			1000,
+			"latest",
+			false,
+			ConnectorMessageType.TEXT,
+			isDirect = isDirect,
+			isEncrypted = isEncrypted,
+		)
 }
