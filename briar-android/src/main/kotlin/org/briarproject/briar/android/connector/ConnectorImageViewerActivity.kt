@@ -203,6 +203,17 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
 		if (BuildConfig.MATRIX_CONNECTOR_ENABLED &&
+			keyCode == KeyEvent.KEYCODE_S &&
+			event.hasModifiers(KeyEvent.META_CTRL_ON) &&
+			event.repeatCount == 0
+		) {
+			val state = viewer.image.value
+			if (offersImageSave(state, stagedSource())) {
+				saveCopy((state as? ImageState.Loaded)?.mimeType)
+				return true
+			}
+		}
+		if (BuildConfig.MATRIX_CONNECTOR_ENABLED &&
 			loaded != null &&
 			event.hasNoModifiers() &&
 			event.repeatCount == 0
@@ -569,9 +580,12 @@ internal fun Menu.addImageCopy(image: ImageState.Loaded?, onCopy: (String?) -> U
 }
 
 /** An image that failed to decode can still be saved, as long as its staged file exists. */
+private fun offersImageSave(state: ImageState?, source: File?) =
+	state is ImageState.Loaded || (state is ImageState.Failed && source?.isFile == true)
+
 internal fun Menu.addImageSave(state: ImageState?, source: File?, onSave: (String?) -> Unit) {
+	if (!offersImageSave(state, source)) return
 	val image = state as? ImageState.Loaded
-	if (image == null && (state !is ImageState.Failed || source?.isFile != true)) return
 	add(R.string.connector_file_save_copy).setOnMenuItemClickListener {
 		onSave(image?.mimeType)
 		true
