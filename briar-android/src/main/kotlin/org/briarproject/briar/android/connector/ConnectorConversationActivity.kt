@@ -2133,6 +2133,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			setText(R.string.connector_room_member_mention)
 			visibility = View.GONE
 		}
+		val copyLink = Button(context).apply {
+			setText(R.string.connector_link_inspect_copy)
+			visibility = View.GONE
+		}
 		val directChat = Button(context).apply {
 			setText(R.string.connector_room_member_direct_chat)
 			visibility = View.GONE
@@ -2172,6 +2176,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			addView(findMessages, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
 			addView(mention, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
 			addView(directChat, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+			addView(copyLink, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
 		}
 
 		fun setFilterWatcher(watcher: TextWatcher?) {
@@ -2292,6 +2297,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		var ownUserId: String? = null
 		fun directChatUserId(member: ConnectorRoomMembers.Member?): String? =
 			canonicalMemberUserId(member?.userId)?.takeIf { it != ownUserId }
+		fun memberLink(member: ConnectorRoomMembers.Member?): String? {
+			val id = canonicalMemberUserId(member?.userId) ?: return null
+			val link = "https://matrix.to/#/${Uri.encode(id)}"
+			return link.takeIf { ConnectorMessageLinks.matrixToIdentifier(it) == id }
+		}
 		fun updateMemberActions(selected: ConnectorRoomMembers.Member?) {
 			content.findMessages.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			content.findMessages.isEnabled = loadedMembers && selected != null
@@ -2302,6 +2312,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				canonicalMemberUserId(selected.userId) != null
 			content.directChat.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			content.directChat.isEnabled = loadedMembers && directChatUserId(selected) != null
+			content.copyLink.visibility = if (loadedMembers) View.VISIBLE else View.GONE
+			content.copyLink.isEnabled = loadedMembers && memberLink(selected) != null
 			val copyButton = dialog.getButton(DialogInterface.BUTTON_NEUTRAL) ?: return
 			copyButton.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			copyButton.isEnabled = loadedMembers &&
@@ -2391,6 +2403,17 @@ class ConnectorConversationActivity : BriarActivity() {
 			onAction { content.selectedMember?.let { copyRoomMemberId(it.userId) } }
 		}
 		dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.setOnClickListener { onAction(::load) }
+		content.copyLink.setOnClickListener {
+			onAction {
+				val link = memberLink(content.selectedMember) ?: return@onAction
+				val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+					?: return@onAction
+				clipboard.copySensitiveText(link)
+				if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+					Toast.makeText(this, R.string.connector_link_copied_toast, Toast.LENGTH_SHORT).show()
+				}
+			}
+		}
 		content.findMessages.setOnClickListener {
 			onAction {
 				content.selectedMember?.let {
