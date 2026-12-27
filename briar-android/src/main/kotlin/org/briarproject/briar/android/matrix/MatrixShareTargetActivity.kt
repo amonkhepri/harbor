@@ -398,18 +398,19 @@ class MatrixShareTargetActivity : BriarActivity() {
 		}
 		rooms.setOnItemClickListener { _, _, position, _ -> chooseRoom(position) }
 		filter.imeOptions = EditorInfo.IME_ACTION_DONE
+		fun submitFilter(): Boolean {
+			if (displayedIndices.size == 1 && activeConfirmDialog == null) chooseRoom(0)
+			return true
+		}
 		filter.setOnEditorActionListener { _, action, event ->
-			val submit = if (event == null) {
-				action == EditorInfo.IME_ACTION_DONE
-			} else {
-				event.keyCode == KeyEvent.KEYCODE_ENTER &&
-					event.action == KeyEvent.ACTION_DOWN &&
-					event.repeatCount == 0
-			}
-			if (submit && displayedIndices.size == 1 && activeConfirmDialog == null) {
-				chooseRoom(0)
-			}
-			submit
+			event == null && action == EditorInfo.IME_ACTION_DONE && submitFilter()
+		}
+		filter.setOnKeyListener { _, key, event ->
+			val isEnter = key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER
+			isEnter &&
+				event.action == KeyEvent.ACTION_DOWN &&
+				event.repeatCount == 0 &&
+				submitFilter()
 		}
 		val serverOptions = if (servers.size > 1) {
 			listOf(getString(R.string.matrix_share_all_servers)) + servers

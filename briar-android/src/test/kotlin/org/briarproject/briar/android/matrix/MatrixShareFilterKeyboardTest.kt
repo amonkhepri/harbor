@@ -77,18 +77,20 @@ class MatrixShareFilterKeyboardTest {
 
 		filter.setText("sou")
 		assertNull(activity.getActiveConfirmDialog())
-		val enter = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)
-		filter.dispatchKeyEvent(KeyEvent.changeTimeRepeat(enter, 1, 1))
-		assertNull(activity.getActiveConfirmDialog())
-		filter.dispatchKeyEvent(enter)
-		val dialog = checkNotNull(activity.getActiveConfirmDialog())
-		val message = dialog.findViewById<TextView>(android.R.id.message)!!
-		assertTrue(message.text.contains("!South:example.org"))
-		filter.onEditorAction(EditorInfo.IME_ACTION_DONE)
-		assertSame(dialog, activity.getActiveConfirmDialog())
-		dialog.cancel()
-		org.robolectric.Shadows.shadowOf(activity.mainLooper).idle()
-		assertNull(activity.getActiveConfirmDialog())
+		for (key in listOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+			val enter = KeyEvent(KeyEvent.ACTION_DOWN, key)
+			filter.dispatchKeyEvent(KeyEvent.changeTimeRepeat(enter, 1, 1))
+			assertNull(activity.getActiveConfirmDialog())
+			filter.dispatchKeyEvent(enter)
+			val dialog = checkNotNull(activity.getActiveConfirmDialog())
+			val message = dialog.findViewById<TextView>(android.R.id.message)!!
+			assertTrue(message.text.contains("!South:example.org"))
+			filter.onEditorAction(EditorInfo.IME_ACTION_DONE)
+			assertSame(dialog, activity.getActiveConfirmDialog())
+			dialog.cancel()
+			org.robolectric.Shadows.shadowOf(activity.mainLooper).idle()
+			assertNull(activity.getActiveConfirmDialog())
+		}
 
 		filter.onEditorAction(EditorInfo.IME_ACTION_DONE)
 		assertTrue(activity.getActiveConfirmDialog()!!.isShowing)
