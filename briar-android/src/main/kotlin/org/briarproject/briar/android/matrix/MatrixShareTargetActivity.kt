@@ -688,14 +688,20 @@ class MatrixShareTargetActivity : BriarActivity() {
 		}
 	}
 
-	/** Appends what is known about the destination's encryption; no statement about trust. */
+	/**
+	 * Appends the destination's topic, if any, and what is known about its encryption; no statement
+	 * about trust.
+	 */
 	private fun withEncryption(question: String, thread: ConnectorThread): String {
 		val encryption = when (thread.isEncrypted) {
 			true -> R.string.matrix_share_encryption_encrypted
 			false -> R.string.matrix_share_encryption_plain
 			null -> R.string.matrix_share_encryption_unknown
 		}
-		return "$question\n\n${getString(encryption)}"
+		val topic = ConnectorConversationActivity.topicSubtitle(thread.topic)
+			?.let { "\n\n" + getString(R.string.matrix_share_confirm_topic, it) }
+			.orEmpty()
+		return "$question$topic\n\n${getString(encryption)}"
 	}
 
 	/** Takes no room in the dialog until a thumbnail has been decoded. */
