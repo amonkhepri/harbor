@@ -5860,6 +5860,19 @@ class ConnectorConversationActivity : BriarActivity() {
 				override fun afterTextChanged(s: Editable?) = applyFilter()
 			},
 		)
+		// Done and Enter open the only row; otherwise they keep their default handling.
+		fun hasOnlyRow() = shown.size == 1 && isDownloadedFilesSessionCurrent(room, owner)
+		header.filter.setOnEditorActionListener { _, actionId, _ ->
+			val opens = actionId == EditorInfo.IME_ACTION_DONE && hasOnlyRow()
+			if (opens) open(0)
+			opens
+		}
+		header.filter.setOnKeyListener { _, keyCode, event ->
+			val isEnter = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+			val consumes = isEnter && hasOnlyRow()
+			if (consumes && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) open(0)
+			consumes
+		}
 		dialog.setOnDismissListener {
 			if (activeDownloadedFilesDialog === dialog) {
 				activeDownloadedFilesDialog = null
@@ -5925,6 +5938,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			id = android.R.id.edit
 			setHint(R.string.connector_downloaded_filter)
 			isSingleLine = true
+			// Without this the keyboard offers Next, towards the type filter below.
+			imeOptions = EditorInfo.IME_ACTION_DONE
 			isSaveEnabled = false
 		}
 		val largestFirst = CheckBox(context).apply {
