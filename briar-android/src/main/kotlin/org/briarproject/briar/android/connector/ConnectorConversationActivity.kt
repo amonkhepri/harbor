@@ -5771,7 +5771,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			val kind = header.kind
 			sortDownloadedFiles(items, header.largestFirst.isChecked).filterTo(shown) {
 				kind.matches(it.attachment?.mimeType) &&
-					downloadedFileName(it).contains(query, ignoreCase = true)
+					(
+						downloadedFileName(it).contains(query, ignoreCase = true) ||
+							downloadedFileSender(it)?.contains(query, ignoreCase = true) == true
+						)
 			}
 			rows.setNotifyOnChange(false)
 			rows.clear()
@@ -6035,6 +6038,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			getString(R.string.connector_message_file),
 		)
 
+	/** The sender as the row shows it; outgoing rows name nobody. */
+	private fun downloadedFileSender(item: ConnectorConversationMessageItem): String? =
+		if (item.isOutgoing) null else normalizeHeaderText(item.sender)
+
 	private fun formatDownloadedFileLabel(item: ConnectorConversationMessageItem): String {
 		val name = downloadedFileName(item)
 		val mime = ConnectorFileMetadataFormatter.sanitizeMimeType(item.attachment?.mimeType)
@@ -6042,12 +6049,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val size = Formatter.formatFileSize(this, cachedDownloadedBytes(item))
 		val details = ConnectorFileMetadataFormatter.formatFileDetails(resources, mime, size)
 		val date = item.dateMillis.takeIf { it > 0L }?.let { formatDate(this, it) }
-		val sender = if (item.isOutgoing) {
-			null
-		} else {
-			normalizeHeaderText(item.sender)?.trim()
-		}
-		return listOfNotNull(name, details, date, sender)
+		return listOfNotNull(name, details, date, downloadedFileSender(item))
 			.filter { it.isNotEmpty() }
 			.reduce { label, part -> getString(R.string.connector_file_details, label, part) }
 	}
