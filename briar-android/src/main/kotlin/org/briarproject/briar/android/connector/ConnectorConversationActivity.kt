@@ -3615,8 +3615,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		handleFindShortcut(event) || super.dispatchKeyEvent(event)
 
 	/**
-	 * Ctrl+F opens or focuses find, Escape closes it. The rest of a handled press is consumed too,
-	 * so a held key cannot type into find or fall back to Back and leave the conversation.
+	 * Ctrl+F opens or focuses find, Escape closes it, and F3 / Shift+F3 step through matches
+	 * while find is open. The rest of a handled press is consumed too, so a held key cannot type
+	 * into find, repeat steps, or fall back to Back and leave the conversation.
 	 */
 	private fun handleFindShortcut(event: KeyEvent): Boolean {
 		val key = event.keyCode
@@ -3626,12 +3627,16 @@ class ConnectorConversationActivity : BriarActivity() {
 			return held
 		}
 		if (key == heldFindKey) heldFindKey = KeyEvent.KEYCODE_UNKNOWN
+		val findVisible = findBar.visibility == View.VISIBLE
 		val isFind = key == KeyEvent.KEYCODE_F && event.hasModifiers(KeyEvent.META_CTRL_ON)
 		val isClose = key == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers()
+		val isStep = key == KeyEvent.KEYCODE_F3 &&
+			(event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON))
 		when {
 			isFind && shouldShowFindAction(connector?.source?.id) ->
-				if (findBar.visibility == View.VISIBLE) findQuery.requestFocus() else toggleFind()
-			isClose && findBar.visibility == View.VISIBLE -> closeFind()
+				if (findVisible) findQuery.requestFocus() else toggleFind()
+			isClose && findVisible -> closeFind()
+			isStep && findVisible -> navigateFind(forward = event.hasNoModifiers())
 			else -> return false
 		}
 		heldFindKey = key
