@@ -52,6 +52,8 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -566,6 +568,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val PREF_EXACT_TIMES = "connector.EXACT_TIMES"
 		private const val STATE_MEMBERS_ROOM = "membersRoom"
 		private const val STATE_MEMBERS_FILTER = "membersFilter"
+		private const val STATE_MEMBERS_STATUS = "membersStatus"
 		private const val STATE_FORWARD_MESSAGE_ID = "forwardMessageId"
 		private const val STATE_FORWARD_QUERY = "forwardQuery"
 		private const val STATE_FORWARD_SERVER = "forwardServer"
@@ -1235,7 +1238,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		loadMessages(isInitialOpen = true)
 		refreshRoomMutedState()
 		if (state?.getString(STATE_MEMBERS_ROOM) == threadId) {
-			showRoomMembers(state.getString(STATE_MEMBERS_FILTER).orEmpty())
+			val status = state.getString(STATE_MEMBERS_STATUS)
+				?.let { name -> MemberStatusFilter.values().firstOrNull { it.name == name } }
+				?: MemberStatusFilter.ALL
+			showRoomMembers(state.getString(STATE_MEMBERS_FILTER).orEmpty(), status)
 		}
 	}
 
@@ -1542,8 +1548,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		outState.putString(STATE_LAST_MENTION_ID, lastMentionId)
 		activeMembersDialog?.takeIf { it.isShowing && membersSessionValid?.invoke() == true }?.let {
 			outState.putString(STATE_MEMBERS_ROOM, threadId)
-			val filter = MemberListView.findIn(it)?.filter?.text?.toString()
-			outState.putString(STATE_MEMBERS_FILTER, filter)
+			val membersView = MemberListView.findIn(it)
+			outState.putString(STATE_MEMBERS_FILTER, membersView?.filter?.text?.toString())
+			outState.putString(STATE_MEMBERS_STATUS, membersView?.statusFilter?.name)
 		}
 		// Only the source message and filters survive, never a chosen target or confirmation.
 		val openForward = activeForwardDialog?.takeIf { it.isShowing }
@@ -1820,6 +1827,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		connector?.isAuthorized() == true &&
 		hasValidThreadId(threadId)
 
+	internal enum class MemberStatusFilter(val membership: Membership?, val labelRes: Int) {
+		ALL(null, R.string.matrix_room_members_filter_all),
+		JOINED(Membership.JOINED, R.string.matrix_room_members_filter_joined),
+		INVITED(Membership.INVITED, R.string.matrix_room_members_filter_invited),
+	}
+
 	internal data class RoomMemberRow(val member: ConnectorRoomMembers.Member, val label: String)
 
 	internal fun bindMemberFilter(
@@ -1827,24 +1840,25 @@ class ConnectorConversationActivity : BriarActivity() {
 		page: ConnectorRoomMembers.MemberPage,
 		ownUserId: String? = null,
 	) {
-		renderRoomMembers(content, page, content.filter.text.toString().trim(), ownUserId)
+		fun render() = renderRoomMembers(content, page, content.filter.text.toString().trim(), ownUserId)
+		render()
+		val vis = if (page.members.isNotEmpty()) View.VISIBLE else View.GONE
+		content.filter.visibility = vis
+		content.count.visibility = vis
+		content.statusBar.visibility = vis
 		if (page.members.isEmpty()) {
-			content.filter.visibility = View.GONE
-			content.count.visibility = View.GONE
 			content.setFilterWatcher(null)
+			content.setStatusFilterListener(null)
 			return
 		}
-		content.filter.visibility = View.VISIBLE
-		content.count.visibility = View.VISIBLE
 		content.setFilterWatcher(
 			object : TextWatcher {
 				override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
 				override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-				override fun afterTextChanged(s: Editable?) {
-					renderRoomMembers(content, page, s?.toString().orEmpty().trim(), ownUserId)
-				}
+				override fun afterTextChanged(s: Editable?) = render()
 			},
 		)
+		content.setStatusFilterListener(::render)
 	}
 
 	private fun renderRoomMembers(
@@ -1857,8 +1871,13 @@ class ConnectorConversationActivity : BriarActivity() {
 			content.showStatus(getString(R.string.connector_room_members_empty))
 			return
 		}
-		val matches = page.members.filter {
-			it.label.contains(query, ignoreCase = true) || it.userId.contains(query, ignoreCase = true)
+		val statusFilter = content.statusFilter
+		val matches = page.members.filter { member ->
+			(statusFilter.membership == null || member.membership == statusFilter.membership) &&
+				(
+					member.label.contains(query, ignoreCase = true) ||
+						member.userId.contains(query, ignoreCase = true)
+					)
 		}
 		content.count.text =
 			getString(R.string.connector_room_members_filter_count, matches.size, page.members.size)
@@ -1892,11 +1911,12 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			RoomMemberRow(member, marked)
 		}
+		val filtered = query.isNotEmpty() || statusFilter != MemberStatusFilter.ALL
 		val header = R.string.connector_room_members_loaded_only
-			.takeIf { query.isNotEmpty() }
+			.takeIf { filtered }
 			?.let(::getString)
 		val footer = page.members.size
-			.takeIf { query.isEmpty() && page.hasMore }
+			.takeIf { !filtered && page.hasMore }
 			?.let { getString(R.string.connector_room_members_truncated, it) }
 		content.showMembers(rows, header, footer)
 	}
@@ -2119,7 +2139,26 @@ class ConnectorConversationActivity : BriarActivity() {
 			isSaveEnabled = false
 			visibility = View.GONE
 		}
-		val count = TextView(context).apply { visibility = View.GONE }
+		val count = TextView(context).apply {
+			visibility = View.GONE
+			accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+		}
+		private val statusGroup = RadioGroup(context).apply {
+			orientation = HORIZONTAL
+			contentDescription = context.getString(R.string.matrix_room_members_filter_status)
+		}
+		val statusButtons = MemberStatusFilter.values().associateWith { filter ->
+			RadioButton(context).apply {
+				id = View.generateViewId()
+				setText(filter.labelRes)
+				isSaveEnabled = false
+			}
+		}
+		val statusBar = HorizontalScrollView(context).apply {
+			isHorizontalScrollBarEnabled = false
+			visibility = View.GONE
+			addView(statusGroup)
+		}
 		val results = TextView(context).apply { id = android.R.id.text1 }
 		val memberRows = LinearLayout(context).apply {
 			orientation = VERTICAL
@@ -2164,6 +2203,14 @@ class ConnectorConversationActivity : BriarActivity() {
 				},
 			)
 			addView(filterRow, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+			val statusGap = (8 * density).toInt()
+			statusButtons.values.forEachIndexed { index, button ->
+				val params = RadioGroup.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+				if (index > 0) params.marginStart = statusGap
+				statusGroup.addView(button, params)
+			}
+			statusGroup.check(statusButtons.getValue(MemberStatusFilter.ALL).id)
+			scrollContent.addView(statusBar, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			scrollContent.addView(results, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			scrollContent.addView(memberRows, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			scrollContent.addView(
@@ -2184,6 +2231,22 @@ class ConnectorConversationActivity : BriarActivity() {
 				HorizontalScrollView(context).apply { addView(actions) },
 				LayoutParams.MATCH_PARENT,
 				LayoutParams.WRAP_CONTENT,
+			)
+		}
+
+		val statusFilter: MemberStatusFilter
+			get() = statusButtons.entries.firstOrNull { (_, button) ->
+				button.id == statusGroup.checkedRadioButtonId
+			}?.key ?: MemberStatusFilter.ALL
+
+		fun setStatusFilter(filter: MemberStatusFilter) {
+			val targetId = statusButtons.getValue(filter).id
+			if (statusGroup.checkedRadioButtonId != targetId) statusGroup.check(targetId)
+		}
+
+		fun setStatusFilterListener(listener: (() -> Unit)?) {
+			statusGroup.setOnCheckedChangeListener(
+				listener?.let { onChange -> RadioGroup.OnCheckedChangeListener { _, _ -> onChange() } },
 			)
 		}
 
@@ -2275,7 +2338,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	internal fun showRoomMembers(initialFilter: String = "") {
+	internal fun showRoomMembers(
+		initialFilter: String = "",
+		initialStatus: MemberStatusFilter = MemberStatusFilter.ALL,
+	) {
 		val active = connector as? ConnectorRoomMembers ?: return
 		if (!canViewRoomMembers() ||
 			isFinishing ||
@@ -2293,6 +2359,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val content = MemberListView(builder.context)
 		content.filter.setText(initialFilter)
 		content.filter.setSelection(content.filter.length())
+		content.setStatusFilter(initialStatus)
 		val dialog = builder
 			.setView(content)
 			.setTitle(R.string.connector_room_members)
