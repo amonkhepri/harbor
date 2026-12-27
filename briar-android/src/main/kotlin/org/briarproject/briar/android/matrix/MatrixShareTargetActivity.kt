@@ -399,7 +399,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 		rooms.setOnItemClickListener { _, _, position, _ -> chooseRoom(position) }
 		filter.imeOptions = EditorInfo.IME_ACTION_DONE
 		fun submitFilter(): Boolean {
-			if (displayedIndices.size == 1 && activeConfirmDialog == null) chooseRoom(0)
+			if (displayedIndices.size != 1) return false
+			if (activeConfirmDialog == null) chooseRoom(0)
 			return true
 		}
 		filter.setOnEditorActionListener { _, action, event ->
