@@ -12,6 +12,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -187,6 +188,22 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	}
 	private val touchExplorationListener =
 		AccessibilityManager.TouchExplorationStateChangeListener { showToolbar() }
+
+	override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+		if (BuildConfig.MATRIX_CONNECTOR_ENABLED &&
+			loaded != null &&
+			event.hasNoModifiers() &&
+			event.repeatCount == 0
+		) {
+			when (keyCode) {
+				KeyEvent.KEYCODE_R -> viewer.rotateQuarterTurn()
+				KeyEvent.KEYCODE_0 -> findViewById<PhotoView>(R.id.connectorImageView).fitImage()
+				else -> return super.onKeyDown(keyCode, event)
+			}
+			return true
+		}
+		return super.onKeyDown(keyCode, event)
+	}
 
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		super.onCreateOptionsMenu(menu)
