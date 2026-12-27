@@ -101,6 +101,7 @@ class MatrixLargestFirstTest {
 		toggleLargestFirst()
 		assertTrue(largestFirst().isChecked)
 		assertRows("big.txt", "tie2.txt", "tie1.txt", "small.txt", "empty.txt")
+		assertSizes(100L, 40L, 40L, 10L, 0L)
 
 		toggleLargestFirst()
 		assertRows("tie2.txt", "big.txt", "empty.txt", "tie1.txt", "small.txt")
@@ -218,6 +219,13 @@ class MatrixLargestFirstTest {
 	private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 	private fun field(name: String) =
 		ConnectorConversationActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
+
+	private fun assertSizes(vararg bytes: Long) {
+		val adapter = dialog().listView!!.adapter
+		val shown = (0 until adapter.count)
+			.map { adapter.getItem(it).toString().split(" • ")[2] }
+		assertEquals(bytes.map { Formatter.formatFileSize(activity, it) }, shown)
+	}
 
 	private fun assertRows(vararg names: String) {
 		val adapter = dialog().listView!!.adapter

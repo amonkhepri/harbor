@@ -5876,10 +5876,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun formatDownloadedFileLabel(item: ConnectorConversationMessageItem): String {
 		val name = downloadedFileName(item)
 		val mime = ConnectorFileMetadataFormatter.sanitizeMimeType(item.attachment?.mimeType)
-		val size = ConnectorFileMetadataFormatter.formatFileSize(
-			this,
-			item.attachment?.size?.takeIf { it > 0L } ?: item.downloadedFile?.length(),
-		)
+		// The cached length, not the sender's claim: it is what removing frees and what sorts.
+		val size = Formatter.formatFileSize(this, cachedDownloadedBytes(item))
 		val details = ConnectorFileMetadataFormatter.formatFileDetails(resources, mime, size)
 		val date = item.dateMillis.takeIf { it > 0L }?.let { formatDate(this, it) }
 		val sender = if (item.isOutgoing) {
