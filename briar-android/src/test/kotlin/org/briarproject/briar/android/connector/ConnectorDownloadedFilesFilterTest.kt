@@ -37,7 +37,8 @@ import java.io.File
 import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [21], application = Application::class)
+// Tall enough to lay out a second row with all of its stacked actions.
+@Config(sdk = [21], application = Application::class, qualifiers = "h1000dp")
 class ConnectorDownloadedFilesFilterTest {
 	@get:Rule val rule = InstantTaskExecutorRule()
 	private val room = "!room:example.org"

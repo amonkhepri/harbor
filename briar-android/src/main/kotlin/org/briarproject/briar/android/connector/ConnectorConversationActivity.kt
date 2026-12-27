@@ -5692,6 +5692,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			::open,
 			onSave = { which -> choose(which) { saveLoadedDownloadedFile(it, room, owner) } },
 			onShare = { which -> choose(which) { shareLoadedDownloadedFile(it, room, owner) } },
+			onShow = { which -> choose(which) { showFileInChat(it, room, owner) } },
 			onRemove = { which ->
 				if (handled) return@downloadedFilesAdapter
 				val selected = shown.getOrNull(which) ?: return@downloadedFilesAdapter
@@ -5708,7 +5709,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			.setNegativeButton(R.string.cancel, null)
 			.create()
-		// Lets keyboard and D-pad focus move across a row's three targets.
+		// Lets keyboard and D-pad focus move across a row's targets.
 		dialog.listView.itemsCanFocus = true
 		showTotal()
 		header.largestFirst.setOnCheckedChangeListener { _, _ -> if (!handled) applyFilter() }
@@ -5815,13 +5816,14 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	/** Each row has four focusable targets: open, save copy, share, and remove download. */
+	/** Row targets, all focusable: open, save copy, share, remove download, and show in chat. */
 	private fun downloadedFilesAdapter(
 		context: Context,
 		labels: MutableList<String>,
 		onOpen: (Int) -> Unit,
 		onSave: (Int) -> Unit,
 		onShare: (Int) -> Unit,
+		onShow: (Int) -> Unit,
 		onRemove: (Int) -> Unit,
 	) = object : ArrayAdapter<String>(context, android.R.layout.select_dialog_item, labels) {
 		override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
@@ -5849,6 +5851,12 @@ class ConnectorConversationActivity : BriarActivity() {
 					getString(R.string.connector_downloaded_share_description, text)
 				setOnClickListener { onShare(position) }
 			}
+			val show = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+				setText(R.string.connector_downloaded_show)
+				contentDescription =
+					getString(R.string.connector_downloaded_show_description, text)
+				setOnClickListener { onShow(position) }
+			}
 			val remove = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
 				setText(R.string.connector_downloaded_remove)
 				contentDescription =
@@ -5863,6 +5871,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				addView(save, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
 				addView(share, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
 				addView(remove, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+				addView(show, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
 			}
 		}
 	}
@@ -5888,6 +5897,28 @@ class ConnectorConversationActivity : BriarActivity() {
 		return listOfNotNull(name, details, date, sender)
 			.filter { it.isNotEmpty() }
 			.reduce { label, part -> getString(R.string.connector_file_details, label, part) }
+	}
+
+	private fun showFileInChat(
+		selected: ConnectorConversationMessageItem,
+		room: String,
+		owner: ReadOnlyConnector,
+	) {
+		if (!isDownloadedFilesSessionCurrent(room, owner)) return
+		// The adapter may still contain a removed message while its diff is pending.
+		val loaded = messageState.messages.any {
+			it.connectorSource == ConnectorSources.MATRIX &&
+				it.connectorThreadId == room &&
+				it.connectorMessageId == selected.connectorMessageId &&
+				it.localEchoStatus == null &&
+				it.type == ConnectorMessageType.FILE
+		}
+		val index = replyTargetRowIndex(adapter.currentList, selected, selected.connectorMessageId)
+		if (loaded && index >= 0) {
+			list.scrollToPosition(index)
+		} else {
+			showDownloadedFileNotice(getString(R.string.connector_downloaded_message_missing))
+		}
 	}
 
 	private fun openLoadedDownloadedFile(
