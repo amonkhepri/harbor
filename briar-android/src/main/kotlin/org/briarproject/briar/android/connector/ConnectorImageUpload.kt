@@ -92,6 +92,10 @@ internal class ConnectorImageUploadState : ViewModel() {
 	private var preserveCapturesOnClear = false
 	private var uploadInFlight = false
 	private var cleared = false
+	private var activeUploadId = 0L
+	private val detachedUploadGrants = mutableMapOf<Long, ConnectorImageGrant>()
+
+	fun currentUploadId(): Long = synchronized(this) { activeUploadId }
 
 	fun holdUnconfirmed(selection: String, grant: ConnectorImageGrant) {
 		val previous = synchronized(this) {
@@ -152,6 +156,33 @@ internal class ConnectorImageUploadState : ViewModel() {
 		dirs.forEach(ConnectorConversationActivity::deleteRetainedDownloadDir)
 	}
 
+	/** Clears room-bound upload/capture state; any in-flight IO still releases its own grant. */
+	fun resetForRoomSwitch() {
+		val (releaseUpload, dirs) = synchronized(this) {
+			preserveCapturesOnClear = false
+			val previousUploadId = activeUploadId
+			activeUploadId++
+			val dirs = (preservedCaptureDirs + listOfNotNull(captureInProgress)).also {
+				captureInProgress = null
+				preservedCaptureDirs.clear()
+			}
+			pendingImage = null
+			val currentGrant = uploadGrant.also { uploadGrant = null }
+			val toRelease = if (uploadInFlight) {
+				if (currentGrant != null) detachedUploadGrants[previousUploadId] = currentGrant
+				uploadInFlight = false
+				null
+			} else {
+				currentGrant
+			}
+			if (status.value != Status.IDLE) status.value = Status.IDLE
+			toRelease to dirs
+		}
+		discardUnconfirmed()
+		releaseUpload?.release()
+		dirs.forEach(ConnectorConversationActivity::deleteRetainedDownloadDir)
+	}
+
 	fun restoreCaptures(
 		pending: File?,
 		unconfirmed: Pair<String, File>?,
@@ -196,6 +227,7 @@ internal class ConnectorImageUploadState : ViewModel() {
 			}
 			pendingImage = selection
 			uploadInFlight = true
+			activeUploadId++
 			status.value = Status.SENDING
 			true
 		}
@@ -205,12 +237,17 @@ internal class ConnectorImageUploadState : ViewModel() {
 	}
 
 	/** Called on the IO thread once reading/uploading the URI has finished. */
-	fun finishIo(sent: Boolean) = finishUpload(sent, updateStatus = false)
+	fun finishIo(sent: Boolean, uploadId: Long? = null) =
+		finishUpload(sent, updateStatus = false, uploadId = uploadId)
 
-	fun complete(sent: Boolean) = finishUpload(sent, updateStatus = true)
+	fun complete(sent: Boolean, uploadId: Long? = null) =
+		finishUpload(sent, updateStatus = true, uploadId = uploadId)
 
-	private fun finishUpload(sent: Boolean, updateStatus: Boolean) {
+	private fun finishUpload(sent: Boolean, updateStatus: Boolean, uploadId: Long?) {
 		val (toRelease, deleteCapture) = synchronized(this) {
+			if (uploadId != null && uploadId != activeUploadId) {
+				return@synchronized detachedUploadGrants.remove(uploadId) to true
+			}
 			uploadInFlight = false
 			if (sent) pendingImage = null
 			if (updateStatus) status.value = if (sent) Status.SENT else Status.FAILED
@@ -270,6 +307,6 @@ internal class ConnectorImageUploadState : ViewModel() {
 	}
 
 	internal fun hasActiveUploadGrant(): Boolean = synchronized(this) {
-		uploadGrant?.isActive == true
+		uploadGrant?.isActive == true || detachedUploadGrants.values.any { it.isActive }
 	}
 }
