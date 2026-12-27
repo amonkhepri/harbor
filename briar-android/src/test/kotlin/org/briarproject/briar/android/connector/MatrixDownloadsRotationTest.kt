@@ -80,6 +80,21 @@ class MatrixDownloadsRotationTest {
 		rotate()
 		assertNull(dialog())
 		assertFalse(file.exists())
+		result = ::loaded
+		reload()
+		assertEquals(1, messageCount()) // The earlier page does not come back.
+	}
+
+	@Test fun emptyLoadRestoresNothingUntilMessagesReturn() {
+		openListFilteredBy("rep")
+		result = { ConnectorMessageReadResult.Success(emptyList()) }
+		rotate()
+		assertNull(dialog())
+		assertEquals(0, messageCount())
+		rotate()
+		result = ::loaded
+		reload()
+		assertEquals(2, dialog()!!.listView.adapter.count)
 	}
 
 	@Test fun savedStateOfAnotherRoomIsIgnored() {
@@ -158,6 +173,15 @@ class MatrixDownloadsRotationTest {
 	)
 
 	private fun rotate() = controller.recreate().also { idle() }
+
+	private fun reload() {
+		activity.markBackgrounded()
+		activity.reloadOnResume()
+		idle()
+	}
+
+	private fun messageCount() =
+		(field("messageState").get(activity) as ConnectorConversationMessageListState).messages.size
 
 	private fun dialog() = activity.activeDownloadedFilesDialog
 

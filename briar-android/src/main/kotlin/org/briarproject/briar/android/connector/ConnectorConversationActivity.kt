@@ -795,6 +795,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private val restoredDownloads = HashMap<String, File>() // Until messages load again.
 	private var pendingDownloadsFilter: String? = null
+	private var restoredOlderRows = emptyList<ConnectorConversationMessageItem>()
 
 	@Inject
 	lateinit var connectorRegistry: ConnectorRegistry
@@ -1400,6 +1401,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeDownloadedFilesDialog = null
 			restoredDownloads.clear()
 			pendingDownloadsFilter = null
+			restoredOlderRows = emptyList()
 			activeDiscardDraftDialog?.dismiss()
 			activeDiscardDraftDialog = null
 			resetRoomMuteState()
@@ -3419,6 +3421,11 @@ class ConnectorConversationActivity : BriarActivity() {
 							clearMessageDownload(item.stableId)
 						}
 					}
+					// Retained history waits until the room returns messages again.
+					if (state.messages.isNotEmpty()) {
+						olderRows = restoredOlderRows.ifEmpty { olderRows }
+						restoredOlderRows = emptyList()
+					}
 					val serverRows = mergeOlderRows(olderRows, state.messages)
 					if (olderRows.isNotEmpty()) olderRows = serverRows
 					applyRestoredDownloads(messageState.reconcile(serverRows)).copy(isLoading = false)
@@ -3434,8 +3441,12 @@ class ConnectorConversationActivity : BriarActivity() {
 				// A failed load keeps the request so that a retry can still find the message.
 				if (availabilityState != LOAD_FAILED) restoreForwardPicker(nextState.messages)
 				if (availabilityState == EMPTY) {
-					restoreDownloadedFiles()
+					if (state.messages.isNotEmpty()) restoreDownloadedFiles()
 				} else if (availabilityState != LOAD_FAILED) {
+					// The session ended, so no history may return with a later one.
+					olderRows = emptyList()
+					restoredOlderRows = emptyList()
+					olderReachedStart = false
 					restoredDownloads.keys.forEach(::clearMessageDownload)
 					restoredDownloads.clear()
 					pendingDownloadsFilter = null
@@ -5775,7 +5786,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		// A download may be on an earlier page, which the next load would not fetch.
 		retained.room = threadId
-		retained.olderRows = olderRows.takeUnless { retained.downloads.isEmpty() }.orEmpty()
+		retained.olderRows = olderRows.ifEmpty { restoredOlderRows }
+			.takeUnless { retained.downloads.isEmpty() }.orEmpty()
 			.map { it.copy(downloadState = ConnectorDownloadState.IDLE, downloadedFile = null) }
 	}
 
@@ -5787,13 +5799,19 @@ class ConnectorConversationActivity : BriarActivity() {
 			restoredDownloads[id] = download.first
 		}
 		retained.downloads.clear()
-		if (retained.room == threadId) olderRows = retained.olderRows
+		if (retained.room == threadId) restoredOlderRows = retained.olderRows
 	}
 
-	private fun applyRestoredDownloads(state: ConnectorConversationMessageListState) =
-		restoredDownloads.entries.fold(state) { next, (id, file) ->
+	private fun applyRestoredDownloads(
+		state: ConnectorConversationMessageListState,
+	): ConnectorConversationMessageListState {
+		if (state.messages.isEmpty()) return state
+		val applied = restoredDownloads.entries.fold(state) { next, (id, file) ->
 			next.updateDownloadState(id, ConnectorDownloadState.DOWNLOADED, file)
-		}.also { restoredDownloads.clear() }
+		}
+		restoredDownloads.clear()
+		return applied
+	}
 
 	private fun restoreDownloadedFiles() {
 		val filter = pendingDownloadsFilter ?: return
