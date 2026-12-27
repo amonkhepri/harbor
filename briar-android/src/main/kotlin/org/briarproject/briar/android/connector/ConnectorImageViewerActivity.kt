@@ -207,9 +207,17 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			event.hasNoModifiers() &&
 			event.repeatCount == 0
 		) {
+			val photo: PhotoView = findViewById(R.id.connectorImageView)
 			when (keyCode) {
 				KeyEvent.KEYCODE_R -> viewer.rotateQuarterTurn()
-				KeyEvent.KEYCODE_0 -> findViewById<PhotoView>(R.id.connectorImageView).fitImage()
+				KeyEvent.KEYCODE_0 -> photo.fitImage()
+				KeyEvent.KEYCODE_PLUS,
+				KeyEvent.KEYCODE_EQUALS,
+				KeyEvent.KEYCODE_NUMPAD_ADD,
+				-> photo.zoomStep(zoomIn = true)
+				KeyEvent.KEYCODE_MINUS,
+				KeyEvent.KEYCODE_NUMPAD_SUBTRACT,
+				-> photo.zoomStep(zoomIn = false)
 				else -> return super.onKeyDown(keyCode, event)
 			}
 			return true
@@ -473,6 +481,21 @@ internal fun PhotoView.showImage(bitmap: Bitmap?) {
 /** Undoes pinch zoom and pan so every edge of the image is on screen again. */
 internal fun PhotoView.fitImage() = setScale(minimumScale, false)
 
+/** Moves one configured zoom level in or out, stopping at either end. */
+internal fun PhotoView.zoomStep(zoomIn: Boolean) {
+	// A pinch can leave the scale anywhere between the configured levels.
+	val current = scale
+	// Animated zoom can finish slightly above or below the requested level.
+	val tolerance = 0.001f
+	val target = when {
+		zoomIn && current < mediumScale - tolerance -> mediumScale
+		zoomIn -> maximumScale
+		current > mediumScale + tolerance -> mediumScale
+		else -> minimumScale
+	}
+	if (target != current) setScale(target, false)
+}
+
 internal fun Menu.addImageFit(image: ImageState.Loaded?, onFit: () -> Unit) {
 	if (image == null) return
 	add(R.string.matrix_image_fit).apply {
@@ -490,17 +513,7 @@ internal fun Menu.addImageZoom(photo: PhotoView) {
 	fun addStep(label: Int, zoomIn: Boolean) {
 		add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
 			if (photo.drawable == null) return@setOnMenuItemClickListener false
-			// A pinch can leave the scale anywhere between the configured levels.
-			val current = photo.scale
-			// Animated zoom can finish slightly above or below the requested level.
-			val tolerance = 0.001f
-			val target = when {
-				zoomIn && current < photo.mediumScale - tolerance -> photo.mediumScale
-				zoomIn -> photo.maximumScale
-				current > photo.mediumScale + tolerance -> photo.mediumScale
-				else -> photo.minimumScale
-			}
-			if (target != current) photo.setScale(target, false)
+			photo.zoomStep(zoomIn)
 			true
 		}
 	}
