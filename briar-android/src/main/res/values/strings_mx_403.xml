@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_room_members_filter_server">Filter members by server</string>
+	<string name="matrix_room_members_all_servers">All servers</string>
+</resources>
