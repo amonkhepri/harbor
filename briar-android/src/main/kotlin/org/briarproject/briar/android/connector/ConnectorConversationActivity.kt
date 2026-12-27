@@ -596,6 +596,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_FORWARD_QUERY = "forwardQuery"
 		private const val STATE_FORWARD_SERVER = "forwardServer"
 		private const val STATE_FORWARD_DIRECT = "forwardDirect"
+		private const val STATE_FORWARD_ENCRYPTED_ONLY = "forwardEncryptedOnly"
 
 		private fun emptyTextForState(state: ConnectorConversationAvailabilityState): Int = when (state) {
 			LOADING ->
@@ -1256,6 +1257,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				} else {
 					null
 				},
+				state.getBoolean(STATE_FORWARD_ENCRYPTED_ONLY, false),
 			)
 		}
 		loadMessages(isInitialOpen = true)
@@ -1591,6 +1593,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			outState.putString(STATE_FORWARD_QUERY, filters.query)
 			outState.putString(STATE_FORWARD_SERVER, filters.server)
 			filters.direct?.let { outState.putBoolean(STATE_FORWARD_DIRECT, it) }
+			outState.putBoolean(STATE_FORWARD_ENCRYPTED_ONLY, filters.encryptedOnly)
 		}
 		replyTarget?.let {
 			outState.putString(STATE_REPLY_TO_ID, it.messageId)

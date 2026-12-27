@@ -3,11 +3,13 @@ package org.briarproject.briar.android.connector
 import android.content.Context
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -31,6 +33,7 @@ internal object ConnectorForwardTargetPicker {
 		val query: String = "",
 		val server: String? = null,
 		val direct: Boolean? = null,
+		val encryptedOnly: Boolean = false,
 	)
 
 	/** Reads the filters of an open picker, or null if [dialog] is not a picker. */
@@ -38,10 +41,12 @@ internal object ConnectorForwardTargetPicker {
 		val search = dialog.findViewById<EditText>(android.R.id.input) ?: return null
 		val server = dialog.findViewById<Spinner>(R.id.connectorForwardServerFilter)
 		val kind = dialog.findViewById<Spinner>(R.id.connectorForwardKindFilter)
+		val encrypted = dialog.findViewById<CheckBox>(R.id.connectorForwardEncryptedOnly)
 		return ForwardFilters(
 			search.text.toString(),
 			server?.takeIf { it.selectedItemPosition > 0 }?.selectedItem as String?,
 			kind?.let { KINDS.getOrNull(it.selectedItemPosition) },
+			encrypted?.isChecked == true,
 		)
 	}
 
@@ -126,6 +131,7 @@ internal object ConnectorForwardTargetPicker {
 		val hasBothKinds =
 			snapshot.any { it.isDirect == true } && snapshot.any { it.isDirect == false }
 		var selectedDirect = initialFilters.direct?.takeIf { hasBothKinds }
+		var encryptedOnly = initialFilters.encryptedOnly
 		val search = EditText(context).apply {
 			setSingleLine()
 			imeOptions = EditorInfo.IME_ACTION_DONE
@@ -147,7 +153,8 @@ internal object ConnectorForwardTargetPicker {
 		// Clear lives in the dialog's button bar, so it takes no height from the list.
 		var clear: Button? = null
 		fun updateClear(query: String) {
-			val filtered = query.isNotEmpty() || selectedServer != null || selectedDirect != null
+			val filtered =
+				query.isNotEmpty() || selectedServer != null || selectedDirect != null || encryptedOnly
 			clear?.visibility = if (filtered) View.VISIBLE else View.GONE
 		}
 		fun updateResults(query: String) {
@@ -155,6 +162,7 @@ internal object ConnectorForwardTargetPicker {
 			val visible = snapshot.indices.filter {
 				(selectedServer == null || domains[it] == selectedServer) &&
 					(selectedDirect == null || snapshot[it].isDirect == selectedDirect) &&
+					(!encryptedOnly || snapshot[it].isEncrypted == true) &&
 					(
 						labels[it].contains(query, ignoreCase = true) ||
 							snapshot[it].threadId.contains(query, ignoreCase = true) ||
@@ -189,9 +197,41 @@ internal object ConnectorForwardTargetPicker {
 			id = android.R.id.list
 			this.adapter = adapter
 		}
+		val encryptedFilter = CheckBox(context).apply {
+			id = R.id.connectorForwardEncryptedOnly
+			setText(R.string.connector_forward_encrypted_only)
+			minimumHeight = (48 * resources.displayMetrics.density).toInt()
+			isChecked = encryptedOnly
+			setOnCheckedChangeListener { _, checked ->
+				if (checked != encryptedOnly) {
+					encryptedOnly = checked
+					updateResults(search.text.toString())
+				}
+			}
+		}
 		val content = LinearLayout(context).apply {
 			orientation = LinearLayout.VERTICAL
-			addView(search)
+			addView(
+				LinearLayout(context).apply {
+					orientation = LinearLayout.HORIZONTAL
+					gravity = Gravity.CENTER_VERTICAL
+					addView(
+						search,
+						LinearLayout.LayoutParams(
+							0,
+							LinearLayout.LayoutParams.WRAP_CONTENT,
+							1f,
+						),
+					)
+					addView(
+						encryptedFilter,
+						LinearLayout.LayoutParams(
+							LinearLayout.LayoutParams.WRAP_CONTENT,
+							LinearLayout.LayoutParams.WRAP_CONTENT,
+						),
+					)
+				},
+			)
 			if (servers.size > 1) {
 				addFilter(
 					this,
@@ -283,8 +323,10 @@ internal object ConnectorForwardTargetPicker {
 			// Spinner callbacks arrive later, so reset the filter state before the text.
 			selectedServer = null
 			selectedDirect = null
+			encryptedOnly = false
 			content.findViewById<Spinner>(R.id.connectorForwardServerFilter)?.setSelection(0)
 			content.findViewById<Spinner>(R.id.connectorForwardKindFilter)?.setSelection(0)
+			encryptedFilter.isChecked = false
 			search.setText("")
 		}
 		updateClear(search.text.toString())
