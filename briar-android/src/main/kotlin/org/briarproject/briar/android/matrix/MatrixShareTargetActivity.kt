@@ -10,6 +10,7 @@ import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -17,6 +18,7 @@ import android.webkit.MimeTypeMap
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -88,6 +90,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private var setupOpened = false
 	private lateinit var roomCount: TextView
 	private lateinit var roomLimitNote: TextView
+	private lateinit var sortOrder: CheckBox
 	private var activeConfirmDialog: AlertDialog? = null
 	private var selectedRoomId: String? = null
 
@@ -97,6 +100,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	// Null shows every room; rooms of unknown kind are only listed then.
 	private var selectedDirect: Boolean? = null
+	private var sortAlphabetical = false
 	private var filterWatcher: TextWatcher? = null
 	private var loading = false
 
@@ -174,6 +178,18 @@ class MatrixShareTargetActivity : BriarActivity() {
 		retry = findViewById(R.id.matrixShareRetry)
 		roomCount = findViewById(R.id.matrixShareRoomCount)
 		roomLimitNote = findViewById(R.id.matrixShareRoomLimitNote)
+		sortAlphabetical = false
+		sortOrder = CheckBox(this).apply {
+			id = R.id.matrixShareSortAlphabetical
+			setText(R.string.matrix_share_sort_alphabetical)
+			contentDescription = getString(R.string.matrix_share_sort_alphabetical_description)
+			isSaveEnabled = false
+		}
+		val sortParams = LinearLayout.LayoutParams(
+			LinearLayout.LayoutParams.WRAP_CONTENT,
+			LinearLayout.LayoutParams.WRAP_CONTENT,
+		).apply { gravity = Gravity.CENTER_VERTICAL }
+		findViewById<LinearLayout>(R.id.matrixShareFilterBar).addView(sortOrder, sortParams)
 		retry.setOnClickListener { loadRooms(content) }
 		setUp = findViewById(R.id.matrixShareSetUp)
 		setUp.setOnClickListener {
@@ -310,6 +326,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val kindFilter = findViewById<Spinner>(R.id.matrixShareKindFilter)
 		if (threads.isEmpty()) {
 			filterBar.visibility = View.GONE
+			sortOrder.setOnCheckedChangeListener(null)
 			bindFilter(serverFilterLabel, serverFilter, emptyList()) {}
 			bindFilter(kindFilterLabel, kindFilter, emptyList()) {}
 			roomCount.visibility = View.GONE
@@ -322,6 +339,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 				editedText = null
 				selectedServer = null
 				selectedDirect = null
+				sortAlphabetical = false
+				sortOrder.isChecked = false
 			}
 			return
 		}
@@ -338,6 +357,10 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val clear = findViewById<Button>(R.id.matrixShareClear)
 		val threadDomains = threads.map { roomServerDomain(it.threadId) }
 		val servers = threadDomains.filterNotNull().distinct().sorted()
+		val alphabeticalOrder = compareBy<Int>(
+			{ names[it].lowercase(Locale.ROOT) },
+			{ threads[it].threadId },
+		)
 		var displayedIndices = emptyList<Int>()
 
 		// Only a text share is added to a draft, so only its rows are marked.
@@ -370,7 +393,11 @@ class MatrixShareTargetActivity : BriarActivity() {
 							threads[index].canonicalAlias?.contains(query, ignoreCase = true) == true
 						)
 			}
-			displayedIndices = matches
+			displayedIndices = if (sortAlphabetical) {
+				matches.sortedWith(alphabeticalOrder)
+			} else {
+				matches
+			}
 			clear.isEnabled =
 				input.isNotEmpty() ||
 				selectedServer != null ||
@@ -391,6 +418,10 @@ class MatrixShareTargetActivity : BriarActivity() {
 			roomCount.visibility = View.VISIBLE
 			rooms.clearChoices()
 			fillRows()
+			selectedRoomId?.let { id ->
+				val checkedPosition = displayedIndices.indexOfFirst { threads[it].threadId == id }
+				if (checkedPosition >= 0) rooms.setItemChecked(checkedPosition, true)
+			}
 		}
 		fun chooseRoom(position: Int) {
 			val threadIndex = displayedIndices.getOrNull(position) ?: return
@@ -460,6 +491,14 @@ class MatrixShareTargetActivity : BriarActivity() {
 			if (filter.text.isNotEmpty()) {
 				filter.text.clear()
 			} else {
+				updateRooms()
+			}
+		}
+		sortOrder.setOnCheckedChangeListener(null)
+		sortOrder.isChecked = sortAlphabetical
+		sortOrder.setOnCheckedChangeListener { _, isChecked ->
+			if (sortAlphabetical != isChecked) {
+				sortAlphabetical = isChecked
 				updateRooms()
 			}
 		}
