@@ -58,10 +58,10 @@ class MatrixRosterStatusTest {
 		assertTrue(content.renderedText().contains("Showing first 4 members"))
 
 		content.pick(Status.JOINED)
-		assertFiltered(content, "2 of 4 loaded", "Alex\nBob")
+		assertFiltered(content, "2 of 4 loaded", "Alex (@a:ex)\nBob")
 
 		content.pick(Status.INVITED)
-		assertFiltered(content, "2 of 4 loaded", "Alex (Invited)\nCarol (Invited)")
+		assertFiltered(content, "2 of 4 loaded", "Alex (@ai:ex) (Invited)\nCarol (Invited)")
 
 		content.filter.setText("alex")
 		assertFiltered(content, "1 of 4 loaded", "Alex (@ai:ex) (Invited)")

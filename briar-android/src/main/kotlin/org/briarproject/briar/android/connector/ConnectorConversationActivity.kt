@@ -1885,7 +1885,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			content.showStatus(getString(R.string.connector_room_members_no_matches))
 			return
 		}
-		val labels = matches.groupingBy { it.label.lowercase(Locale.ROOT) }.eachCount()
+		val labels = page.members.groupingBy { it.label.lowercase(Locale.ROOT) }.eachCount()
 		val rows = matches.sortedWith(
 			compareBy<ConnectorRoomMembers.Member>(
 				{ if (it.membership == ConnectorRoomMembers.Membership.JOINED) 0 else 1 },
