@@ -88,6 +88,17 @@ internal object ConnectorForwardTargetPicker {
 		}
 	}
 
+	private fun groupLabel(context: Context, name: String, count: Int?): String {
+		val group = context.getString(R.string.matrix_share_row_group, name)
+		if (count == null || count < 0) return group
+		val members = context.resources.getQuantityString(
+			R.plurals.connector_conversation_members,
+			count,
+			count,
+		)
+		return context.getString(R.string.connector_forward_group_audience, group, members)
+	}
+
 	fun showTargetPickerDialog(
 		context: Context,
 		targets: List<ConnectorThread>,
@@ -103,7 +114,7 @@ internal object ConnectorForwardTargetPicker {
 		val rowLabels = snapshot.mapIndexed { index, thread ->
 			when (thread.isDirect) {
 				true -> context.getString(R.string.matrix_share_row_direct, labels[index])
-				false -> context.getString(R.string.matrix_share_row_group, labels[index])
+				false -> groupLabel(context, labels[index], thread.memberCount)
 				null -> labels[index]
 			}
 		}
