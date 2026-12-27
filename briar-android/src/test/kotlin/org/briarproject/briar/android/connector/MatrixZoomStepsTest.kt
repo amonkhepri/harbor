@@ -53,6 +53,16 @@ class MatrixZoomStepsTest {
 	}
 
 	@Test
+	fun roundingNearMediumScaleDoesNotRepeatTheSameStep() {
+		photo.showImage(bitmap)
+		menu.addImageZoom(photo)
+		photo.setScale(1.9999999f, false)
+		step(zoomIn, 4f)
+		photo.setScale(2.0000002f, false)
+		step(zoomOut, 1f)
+	}
+
+	@Test
 	fun rotationAndFitRestartZoomWithoutUndoingTheTurn() {
 		val viewer = ConnectorImageViewerState()
 		viewer.image.value = ImageState.Loaded(bitmap, 40, 20, "image/png")

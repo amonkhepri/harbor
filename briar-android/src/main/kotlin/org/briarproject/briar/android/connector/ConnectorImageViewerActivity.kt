@@ -462,10 +462,12 @@ internal fun Menu.addImageZoom(photo: PhotoView) {
 			if (photo.drawable == null) return@setOnMenuItemClickListener false
 			// A pinch can leave the scale anywhere between the configured levels.
 			val current = photo.scale
+			// Animated zoom can finish slightly above or below the requested level.
+			val tolerance = 0.001f
 			val target = when {
-				zoomIn && current < photo.mediumScale -> photo.mediumScale
+				zoomIn && current < photo.mediumScale - tolerance -> photo.mediumScale
 				zoomIn -> photo.maximumScale
-				current > photo.mediumScale -> photo.mediumScale
+				current > photo.mediumScale + tolerance -> photo.mediumScale
 				else -> photo.minimumScale
 			}
 			if (target != current) photo.setScale(target, false)
