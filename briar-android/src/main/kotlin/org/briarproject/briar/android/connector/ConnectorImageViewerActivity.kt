@@ -209,6 +209,9 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		super.onCreateOptionsMenu(menu)
 		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) {
 			menu.addImageFit(loaded) { findViewById<PhotoView>(R.id.connectorImageView).fitImage() }
+			if (loaded != null) {
+				menu.addImageZoom(findViewById(R.id.connectorImageView))
+			}
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
 			menu.addImageBackdrop(loaded, lightBackdrop, ::toggleBackdrop)
 			menu.addImageDetails(this, loaded)
@@ -449,6 +452,29 @@ internal fun Menu.addImageFit(image: ImageState.Loaded?, onFit: () -> Unit) {
 			true
 		}
 	}
+}
+
+internal fun Menu.addImageZoom(photo: PhotoView) {
+	if (photo.drawable == null) return
+
+	fun addStep(label: Int, zoomIn: Boolean) {
+		add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
+			if (photo.drawable == null) return@setOnMenuItemClickListener false
+			// A pinch can leave the scale anywhere between the configured levels.
+			val current = photo.scale
+			val target = when {
+				zoomIn && current < photo.mediumScale -> photo.mediumScale
+				zoomIn -> photo.maximumScale
+				current > photo.mediumScale -> photo.mediumScale
+				else -> photo.minimumScale
+			}
+			if (target != current) photo.setScale(target, false)
+			true
+		}
+	}
+
+	addStep(R.string.matrix_image_zoom_in, true)
+	addStep(R.string.matrix_image_zoom_out, false)
 }
 
 internal fun Menu.addImageRotate(image: ImageState.Loaded?, onRotate: () -> Unit) {
