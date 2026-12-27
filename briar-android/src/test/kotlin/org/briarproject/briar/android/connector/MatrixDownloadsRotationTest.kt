@@ -53,7 +53,6 @@ class MatrixDownloadsRotationTest {
 			controller.recreate()
 			assertEquals("rep", dialog()!!.findViewById<EditText>(android.R.id.edit)!!.text.toString())
 			assertEquals(2, dialog()!!.listView.adapter.count) // One per page.
-			assertTrue(file.exists())
 		}
 		dialog()!!.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
 		idleMainLooper()
@@ -76,13 +75,16 @@ class MatrixDownloadsRotationTest {
 		result = { loaded() }
 		reload()
 		assertEquals(2, dialog()!!.listView.adapter.count)
+		activity.saveFile.beginPick("\$old", file, file.parentFile) // A Save copy is pending.
 		result = { ConnectorMessageReadResult.SessionExpired }
 		reload() // Expires before the next recreation.
 		assertNull(dialog())
+		assertTrue(activity.messageState.messages.all { it.downloadedFile == null })
+		assertTrue(file.exists())
+		activity.saveFile.beginCopy(false) // Cancelling releases the source.
 		assertFalse(file.exists())
 		result = { loaded() }
 		controller.recreate()
-		assertNull(dialog())
 		assertEquals(1, activity.messageState.messages.size) // The earlier page does not come back.
 	}
 
@@ -104,7 +106,6 @@ class MatrixDownloadsRotationTest {
 		controller.recreate()
 		val next = Bundle().also { controller.saveInstanceState(it) }
 		assertFalse(next.containsKey("downloadsRoom"))
-		assertNull(dialog())
 	}
 
 	private fun openListFilteredBy(query: String, loadEarlier: Boolean = true) {

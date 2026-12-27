@@ -3419,15 +3419,14 @@ class ConnectorConversationActivity : BriarActivity() {
 						}
 					}
 					// Retained history and downloads wait until the room returns messages again.
-					var current = messageState
 					if (state.messages.isNotEmpty() && restoredRows.isNotEmpty()) {
-						current = current.copy(messages = restoredRows)
+						messageState = messageState.copy(messages = restoredRows)
 						olderRows = restoredRows
 						restoredRows = emptyList()
 					}
 					val serverRows = mergeOlderRows(olderRows, state.messages)
 					if (olderRows.isNotEmpty()) olderRows = serverRows
-					current.reconcile(serverRows).copy(isLoading = false)
+					messageState.reconcile(serverRows).copy(isLoading = false)
 				} else {
 					state
 				}
@@ -3447,7 +3446,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					olderReachedStart = false
 					activeDownloadedFilesDialog?.dismiss()
 					loadedDownloadedFiles(restoredRows + messageState.messages, threadId)
-						.forEach { clearMessageDownload(it.stableId) }
+						.forEach { clearMissingCachedDownload(it.stableId) }
 					restoredRows = emptyList()
 					pendingDownloadsFilter = null
 				}
@@ -5547,8 +5546,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun clearMessageDownload(id: String) {
 		activeDownloads.remove(id)?.set(true)
 		downloadDirs.remove(id)?.let { dir ->
-			dir.deleteRecursively()
 			ownedDownloadDirs.remove(dir)
+			if (::saveFile.isInitialized && saveFile.retainDir(dir)) return@let
+			dir.deleteRecursively()
 			activeProcessDownloadDirs.remove(dir)
 		}
 	}
@@ -5799,9 +5799,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun restoreDownloadedFiles() {
 		val filter = pendingDownloadsFilter ?: return
 		pendingDownloadsFilter = null
-		if (loadedDownloadedFiles(messageState.messages, threadId).isNotEmpty()) {
-			showDownloadedFiles(filter)
-		}
+		if (loadedDownloadedFiles(messageState.messages, threadId).isEmpty()) return
+		showDownloadedFiles(filter)
 	}
 
 	internal fun showDownloadedFiles(initialFilter: String = "") {
