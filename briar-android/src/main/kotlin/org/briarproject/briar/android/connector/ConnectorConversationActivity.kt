@@ -793,9 +793,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	private val downloadDirs = ConcurrentHashMap<String, File>()
 	internal val ownedDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
 
-	private val restoredDownloads = HashMap<String, File>() // Until messages load again.
 	private var pendingDownloadsFilter: String? = null
-	private var restoredOlderRows = emptyList<ConnectorConversationMessageItem>()
+	private var restoredRows = emptyList<ConnectorConversationMessageItem>() // Until a load.
 
 	@Inject
 	lateinit var connectorRegistry: ConnectorRegistry
@@ -956,7 +955,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		::onTakePhotoResult,
 	)
 	internal var activeImageSourceDialog: AlertDialog? = null
-	private var messageState = ConnectorConversationMessageListState()
+	internal var messageState = ConnectorConversationMessageListState()
 	private var retryRequested = false
 	private val retryCoalescer = ConnectorRoomUpdateCoalescer {
 		runOnUiThread {
@@ -1285,9 +1284,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 		}
 		takeRetainedDownloads()
-		if (state?.getString(STATE_DOWNLOADS_ROOM) == threadId) {
-			pendingDownloadsFilter = state.getString(STATE_DOWNLOADS_FILTER)
-		}
+		pendingDownloadsFilter = state?.takeIf { it.getString(STATE_DOWNLOADS_ROOM) == threadId }
+			?.getString(STATE_DOWNLOADS_FILTER)
 		loadMessages(isInitialOpen = true)
 		refreshRoomMutedState()
 		if (state?.getString(STATE_MEMBERS_ROOM) == threadId) {
@@ -1399,9 +1397,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeDownloadNoticeDialog = null
 			activeDownloadedFilesDialog?.dismiss()
 			activeDownloadedFilesDialog = null
-			restoredDownloads.clear()
 			pendingDownloadsFilter = null
-			restoredOlderRows = emptyList()
+			restoredRows = emptyList()
 			activeDiscardDraftDialog?.dismiss()
 			activeDiscardDraftDialog = null
 			resetRoomMuteState()
@@ -3421,14 +3418,16 @@ class ConnectorConversationActivity : BriarActivity() {
 							clearMessageDownload(item.stableId)
 						}
 					}
-					// Retained history waits until the room returns messages again.
-					if (state.messages.isNotEmpty()) {
-						olderRows = restoredOlderRows.ifEmpty { olderRows }
-						restoredOlderRows = emptyList()
+					// Retained history and downloads wait until the room returns messages again.
+					var current = messageState
+					if (state.messages.isNotEmpty() && restoredRows.isNotEmpty()) {
+						current = current.copy(messages = restoredRows)
+						olderRows = restoredRows
+						restoredRows = emptyList()
 					}
 					val serverRows = mergeOlderRows(olderRows, state.messages)
 					if (olderRows.isNotEmpty()) olderRows = serverRows
-					applyRestoredDownloads(messageState.reconcile(serverRows)).copy(isLoading = false)
+					current.reconcile(serverRows).copy(isLoading = false)
 				} else {
 					state
 				}
@@ -3445,10 +3444,9 @@ class ConnectorConversationActivity : BriarActivity() {
 				} else if (availabilityState != LOAD_FAILED) {
 					// The session ended, so no history may return with a later one.
 					olderRows = emptyList()
-					restoredOlderRows = emptyList()
 					olderReachedStart = false
-					restoredDownloads.keys.forEach(::clearMessageDownload)
-					restoredDownloads.clear()
+					restoredRows.forEach { clearMessageDownload(it.stableId) }
+					restoredRows = emptyList()
 					pendingDownloadsFilter = null
 				}
 				if (availabilityState == SESSION_EXPIRED) {
@@ -5774,43 +5772,26 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun retainDownloads() {
-		val files = HashMap(restoredDownloads)
-		for (item in loadedDownloadedFiles(messageState.messages, threadId)) {
-			files[item.stableId] = item.downloadedFile ?: continue
-		}
+		// A download may be on an earlier page, or leave the recent window before the next load.
+		val rows = restoredRows.ifEmpty { messageState.messages }.filter { it.localEchoStatus == null }
 		val retained = ViewModelProvider(this)[ConnectorRetainedDownloads::class.java]
-		for ((id, file) in files) {
-			val dir = downloadDirs.remove(id) ?: continue
+		for (item in loadedDownloadedFiles(rows, threadId)) {
+			val dir = downloadDirs.remove(item.stableId) ?: continue
 			ownedDownloadDirs.remove(dir)
-			retained.downloads[id] = file to dir
+			retained.dirs[item.stableId] = dir
 		}
-		// A download may be on an earlier page, which the next load would not fetch.
-		retained.room = threadId
-		retained.olderRows = olderRows.ifEmpty { restoredOlderRows }
-			.takeUnless { retained.downloads.isEmpty() }.orEmpty()
-			.map { it.copy(downloadState = ConnectorDownloadState.IDLE, downloadedFile = null) }
+		retained.rows = rows.takeUnless { retained.dirs.isEmpty() }.orEmpty().map {
+			if (it.stableId in retained.dirs) return@map it
+			it.copy(downloadState = ConnectorDownloadState.IDLE, downloadedFile = null)
+		}
 	}
 
 	private fun takeRetainedDownloads() {
 		val retained = ViewModelProvider(this)[ConnectorRetainedDownloads::class.java]
-		for ((id, download) in retained.downloads) {
-			downloadDirs[id] = download.second
-			ownedDownloadDirs.add(download.second)
-			restoredDownloads[id] = download.first
-		}
-		retained.downloads.clear()
-		if (retained.room == threadId) restoredOlderRows = retained.olderRows
-	}
-
-	private fun applyRestoredDownloads(
-		state: ConnectorConversationMessageListState,
-	): ConnectorConversationMessageListState {
-		if (state.messages.isEmpty()) return state
-		val applied = restoredDownloads.entries.fold(state) { next, (id, file) ->
-			next.updateDownloadState(id, ConnectorDownloadState.DOWNLOADED, file)
-		}
-		restoredDownloads.clear()
-		return applied
+		downloadDirs.putAll(retained.dirs)
+		ownedDownloadDirs.addAll(retained.dirs.values)
+		retained.dirs.clear()
+		restoredRows = retained.rows.filter { it.connectorThreadId == threadId }
 	}
 
 	private fun restoreDownloadedFiles() {
@@ -7206,12 +7187,11 @@ class ConnectorReactionDialogFragment : DialogFragment() {
 
 /** Hands downloaded files to the recreated activity; deletes them if none takes them. */
 internal class ConnectorRetainedDownloads : ViewModel() {
-	val downloads = HashMap<String, Pair<File, File>>()
-	var room: String? = null
-	var olderRows = emptyList<ConnectorConversationMessageItem>()
+	val dirs = HashMap<String, File>()
+	var rows = emptyList<ConnectorConversationMessageItem>()
 
 	public override fun onCleared() {
-		downloads.values.forEach { ConnectorConversationActivity.deleteRetainedDownloadDir(it.second) }
+		dirs.values.forEach(ConnectorConversationActivity::deleteRetainedDownloadDir)
 	}
 }
 
