@@ -9,6 +9,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ListView
 import android.widget.Spinner
+import android.widget.TextView
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
@@ -788,6 +789,91 @@ class ConnectorForwardTargetPickerTest {
 		runQueued()
 		assertEquals(4, lookups)
 		assertEquals(0, connector.sendAttempts)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun recreationKeepsPickerFiltersAndDropsAVanishedServer() {
+		val rooms = listOf(
+			createThread("!da:a.org", "DA", isDirect = true),
+			createThread("!ga:a.org", "GA", isDirect = false),
+			createThread("!db:b.org", "DB", isDirect = true),
+			createThread("!gb:b.org", "GB", isDirect = false),
+		)
+		var targets = rooms
+		val connector = FakeMatrixConnector(threadsProvider = { targets })
+		connector.messages = listOf(syntheticSource())
+		installComponent(connector, Executor { it.run() })
+		val first = open()
+		first.get().onForwardMessageClicked(createMessageItem("Synthetic body"))
+		ShadowLooper.idleMainLooper()
+		spinner(first, R.id.connectorForwardServerFilter).setSelection(2)
+		spinner(first, R.id.connectorForwardKindFilter).setSelection(2)
+		ShadowLooper.idleMainLooper()
+
+		val second = recreate(first)
+		assertFilters(second, server = 2, kind = 2, shown = 1)
+		val picker = second.get().getActiveForwardDialog()!!
+		val list = picker.findViewById<ListView>(android.R.id.list)!!
+		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
+		ShadowLooper.idleMainLooper()
+
+		// Rotating on the confirmation reopens the picker with the same filters.
+		val third = recreate(second)
+		assertFilters(third, server = 2, kind = 2, shown = 1)
+
+		targets = rooms.take(2) + createThread("!gc:c.org", "GC", isDirect = false)
+		val fourth = recreate(third)
+		assertFilters(fourth, server = 0, kind = 2, shown = 2, total = 3)
+		// The dropped server does not come back with its rooms.
+		targets = rooms
+		assertFilters(recreate(fourth), server = 0, kind = 2, shown = 2)
+	}
+
+	@Test
+	@Config(application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun switchingRoomDiscardsThePickerFilters() {
+		val connector = FakeMatrixConnector(
+			threadsProvider = {
+				listOf(
+					createThread(targetRoomId, "Direct", isDirect = true),
+					createThread("!g:b.org", "Group", isDirect = false),
+				)
+			},
+		)
+		connector.messages = listOf(syntheticSource())
+		installComponent(connector, Executor { it.run() })
+		val controller = open()
+		controller.get().onForwardMessageClicked(createMessageItem("Synthetic body"))
+		ShadowLooper.idleMainLooper()
+		spinner(controller, R.id.connectorForwardKindFilter).setSelection(2)
+		ShadowLooper.idleMainLooper()
+
+		val other = Intent(controller.get().intent)
+			.putExtra(ConnectorConversationActivity.THREAD_ID, "!other:example.org")
+		controller.newIntent(other)
+		ShadowLooper.idleMainLooper()
+		assertNull(controller.get().getActiveForwardDialog())
+		assertNull(recreate(controller).get().getActiveForwardDialog())
+	}
+
+	private fun spinner(from: ActivityController<ConnectorConversationActivity>, id: Int) =
+		from.get().getActiveForwardDialog()!!.findViewById<Spinner>(id)!!
+
+	private fun assertFilters(
+		from: ActivityController<ConnectorConversationActivity>,
+		server: Int,
+		kind: Int,
+		shown: Int,
+		total: Int = 4,
+	) {
+		val serverSpinner = spinner(from, R.id.connectorForwardServerFilter)
+		assertEquals(server, serverSpinner.selectedItemPosition)
+		assertEquals(kind, spinner(from, R.id.connectorForwardKindFilter).selectedItemPosition)
+		val picker = from.get().getActiveForwardDialog()!!
+		assertEquals(shown, picker.findViewById<ListView>(android.R.id.list)!!.adapter.count)
+		val count = picker.findViewById<TextView>(R.id.connectorForwardRoomCount)!!
+		assertEquals("$shown of $total rooms", count.text.toString())
 	}
 
 	private fun syntheticSource() = ConnectorMessage(

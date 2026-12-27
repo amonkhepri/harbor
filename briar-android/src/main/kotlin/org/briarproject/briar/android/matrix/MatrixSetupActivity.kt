@@ -1,11 +1,14 @@
 package org.briarproject.briar.android.matrix
 
+import android.app.Activity
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
@@ -20,6 +23,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.TextView.OnEditorActionListener
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.ViewModel
@@ -77,6 +81,7 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var status: TextView
 	private lateinit var account: TextView
 	private lateinit var copyId: Button
+	private lateinit var shareLink: Button
 	private lateinit var connectedHomeserver: TextView
 	private lateinit var copyHomeserver: Button
 	private lateinit var signOut: Button
@@ -136,6 +141,7 @@ class MatrixSetupActivity : BriarActivity() {
 		status = findViewById(R.id.matrixStatus)
 		account = findViewById(R.id.matrixAccount)
 		copyId = findViewById(R.id.matrixCopyId)
+		shareLink = findViewById(R.id.matrixShareLink)
 		connectedHomeserver = findViewById(R.id.matrixConnectedHomeserver)
 		copyHomeserver = findViewById(R.id.matrixCopyHomeserver)
 		signOut = findViewById(R.id.matrixSignOut)
@@ -245,6 +251,7 @@ class MatrixSetupActivity : BriarActivity() {
 	}
 
 	internal fun confirmSignOut(confirmed: Boolean) {
+		if (confirmed) ConnectorConversationActivity.clipboardDir(cacheDir).deleteRecursively()
 		model.logout(confirmed)
 	}
 
@@ -334,7 +341,7 @@ class MatrixSetupActivity : BriarActivity() {
 		} else {
 			status.setText(message)
 		}
-		renderAccount(account, copyId, state.snapshot)
+		renderAccount(account, copyId, state.snapshot, shareLink)
 		renderConnectedHomeserver(connectedHomeserver, copyHomeserver, state.snapshot)
 		renderSignInHomeserver(signInHomeserver, state.snapshot)
 
@@ -542,22 +549,48 @@ class MatrixSignOutDialogFragment : DialogFragment() {
 	}
 }
 
+internal fun ownMatrixLink(userId: String?): String? {
+	val trimmed = userId?.trim() ?: return null
+	if (!isDirectChatUserId(trimmed) || !isSafeText(trimmed) || '\uFFFD' in trimmed) return null
+	return "https://matrix.to/#/${Uri.encode(trimmed)}"
+}
+
 internal fun renderAccount(
 	account: TextView,
 	copyId: Button,
 	snapshot: MatrixAuthSession.Snapshot?,
+	shareLink: Button? = null,
 ) {
 	val userId = signedInUserId(snapshot)
 	account.visibility = if (userId != null) View.VISIBLE else View.GONE
 	copyId.visibility = account.visibility
+	val link = ownMatrixLink(userId)
+	shareLink?.visibility = if (link != null) View.VISIBLE else View.GONE
 	if (userId == null) {
 		account.text = ""
 		copyId.setOnClickListener(null)
+		shareLink?.setOnClickListener(null)
 		return
 	}
 	val context = account.context
 	account.text = context.getString(R.string.matrix_signed_in_as, userId)
 	copyId.setOnClickListener { copySensitiveText(context, copyId.text, userId) }
+	shareLink?.setOnClickListener(
+		link?.let { target -> View.OnClickListener { shareOwnMatrixLink(context, target) } },
+	)
+}
+
+private fun shareOwnMatrixLink(context: Context, link: String) {
+	val activity = context as? Activity
+	if (activity != null && (activity.isFinishing || activity.isDestroyed)) return
+	val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
+	val chooser = Intent.createChooser(send, null)
+	if (activity == null) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+	try {
+		context.startActivity(chooser)
+	} catch (_: ActivityNotFoundException) {
+		Toast.makeText(context, R.string.error_start_activity, Toast.LENGTH_SHORT).show()
+	}
 }
 
 internal fun renderConnectedHomeserver(

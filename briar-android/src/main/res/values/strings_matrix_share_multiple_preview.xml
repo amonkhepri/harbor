@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<item name="matrixShareThumbnails" type="id" />
+	<string name="matrix_share_thumbnail_preview">Image %1$d of %2$d to be sent</string>
+</resources>

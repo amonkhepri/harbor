@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_room_members_filter_status">Filter members by membership</string>
+	<string name="matrix_room_members_filter_all">All</string>
+	<string name="matrix_room_members_filter_joined">Joined</string>
+	<string name="matrix_room_members_filter_invited">Invited</string>
+</resources>

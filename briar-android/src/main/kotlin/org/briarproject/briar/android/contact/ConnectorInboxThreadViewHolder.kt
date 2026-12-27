@@ -1,19 +1,31 @@
 package org.briarproject.briar.android.contact
 
+import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.ColorStateList
 import android.content.res.Resources
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.PersistableBundle
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.annotation.UiThread
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
+import androidx.core.text.BidiFormatter
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
 import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
 import org.briarproject.briar.R
@@ -26,6 +38,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageType
 private const val MAX_DRAFT_PREVIEW_CODE_POINTS = 120
 private val draftBreaks = Regex("[\\p{Z}\\p{Cc}]+")
 private val draftInvisibles = Regex("[\\p{Z}\\p{Cc}\\p{Cf}]+")
+private val bidiControls = Regex("[\\u202A-\\u202E\\u2066-\\u2069]")
 
 /** The single-line draft to show on a Matrix room row, or null to show the last message. */
 internal fun matrixDraftPreview(item: ConnectorInboxThreadItem): String? {
@@ -35,6 +48,17 @@ internal fun matrixDraftPreview(item: ConnectorInboxThreadItem): String? {
 	val line = draft.replace(draftBreaks, " ").trim()
 	if (line.codePointCount(0, line.length) <= MAX_DRAFT_PREVIEW_CODE_POINTS) return line
 	return line.substring(0, line.offsetByCodePoints(0, MAX_DRAFT_PREVIEW_CODE_POINTS))
+}
+
+/** The matrix.to link for a Matrix room ID, or null if the ID cannot form a valid link. */
+internal fun matrixRoomLink(roomId: String): String? {
+	if (roomId.length <= 1 || roomId[0] != '!') return null
+	if (draftInvisibles.containsMatchIn(roomId) ||
+		roomId.any { it.isSurrogate() || it == '\uFFFD' }
+	) {
+		return null
+	}
+	return "https://matrix.to/#/${Uri.encode(roomId)}"
 }
 
 @UiThread
@@ -48,8 +72,40 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 	internal val unreadBadge: TextView = view.findViewById(R.id.connectorThreadUnreadBadge)
 	internal var copyMenu: PopupMenu? = null
 		private set
+	internal var discardDraftDialog: AlertDialog? = null
+		private set
 	private var copyMenuRoomId: String? = null
+	private var copyMenuInvited = false
 	private var copyMenuMuted: Boolean? = null
+	private var copyMenuHasDraft = false
+	private var boundItem: ConnectorInboxThreadItem? = null
+
+	private var joinedActions: (() -> Map<Int, () -> Unit>)? = null
+
+	init {
+		ViewCompat.setAccessibilityDelegate(
+			view,
+			object : AccessibilityDelegateCompat() {
+				override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+					super.onInitializeAccessibilityNodeInfo(host, info)
+					joinedActions?.invoke()?.keys?.forEach { id ->
+						info.addAction(AccessibilityActionCompat(id, host.context.getString(id)))
+					}
+				}
+
+				override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
+					val command = joinedActions?.invoke()?.get(action)
+						?: return super.performAccessibilityAction(host, action, args)
+					command()
+					return true
+				}
+			},
+		)
+		view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+			override fun onViewAttachedToWindow(v: View) = Unit
+			override fun onViewDetachedFromWindow(v: View) = dismissDiscardDraftDialog()
+		})
+	}
 
 	fun bind(
 		item: ConnectorInboxThreadItem,
@@ -165,19 +221,31 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			unreadBadge.text = ""
 			unreadBadge.contentDescription = null
 		}
+		val previousRoomId = boundItem?.connectorThreadId
+		boundItem = item
+		val hasDraft = bindPreview(item)
+		if (!hasDraft || item.connectorThreadId != previousRoomId) dismissDiscardDraftDialog()
+		itemView.setOnClickListener { view -> listener.onItemClick(view, item) }
+		bindRowMenu(
+			item,
+			hasDraft,
+			onMarkUnread,
+			canMarkUnread,
+			onToggleMute,
+			canToggleMute,
+			onMarkRead,
+			canMarkRead,
+			onLeave,
+			canLeave,
+		)
+	}
+
+	private fun bindPreview(item: ConnectorInboxThreadItem): Boolean {
 		val draft = matrixDraftPreview(item)
 		preview.text = when {
 			draft != null ->
 				preview.resources.getString(R.string.matrix_inbox_draft_preview, draft)
-			item.isInvited ->
-				if (item.hasPreviewText() && item.previewText.isNotBlank()) {
-					preview.resources.getString(
-						R.string.connector_thread_invitation_with_topic,
-						previewText(preview.resources, item),
-					)
-				} else {
-					preview.resources.getString(R.string.connector_thread_invitation)
-				}
+			item.isInvited -> invitationPreview(preview.resources, item)
 			item.previewType == ConnectorMessageType.PHOTO &&
 				item.connectorSource == ConnectorSources.TELEGRAM &&
 				item.hasPreviewText() &&
@@ -208,22 +276,12 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			item.hasPreviewText() -> previewText(preview.resources, item)
 			else -> preview.resources.getString(R.string.connector_thread_preview_empty)
 		}
-		itemView.setOnClickListener { view -> listener.onItemClick(view, item) }
-		bindRowMenu(
-			item,
-			onMarkUnread,
-			canMarkUnread,
-			onToggleMute,
-			canToggleMute,
-			onMarkRead,
-			canMarkRead,
-			onLeave,
-			canLeave,
-		)
+		return draft != null
 	}
 
 	private fun bindRowMenu(
 		item: ConnectorInboxThreadItem,
+		hasDraft: Boolean,
 		onMarkUnread: ((ConnectorInboxThreadItem) -> Unit)?,
 		canMarkUnread: (ConnectorInboxThreadItem) -> Boolean,
 		onToggleMute: ((ConnectorInboxThreadItem) -> Unit)?,
@@ -234,93 +292,129 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		canLeave: (ConnectorInboxThreadItem) -> Boolean,
 	) {
 		val roomId = item.connectorThreadId.takeIf {
-			!item.isInvited && item.connectorSource.id == ConnectorSources.MATRIX_ID
+			item.connectorSource.id == ConnectorSources.MATRIX_ID
 		}
 		// An open menu must not stay anchored to a row that now shows something else
-		if (roomId != copyMenuRoomId || item.isMuted != copyMenuMuted) copyMenu?.dismiss()
+		if (roomId != copyMenuRoomId ||
+			item.isMuted != copyMenuMuted ||
+			item.isInvited != copyMenuInvited ||
+			hasDraft != copyMenuHasDraft
+		) {
+			copyMenu?.dismiss()
+		}
+		joinedActions = null
 		if (roomId == null) {
 			itemView.setOnLongClickListener(null)
 			// Setting a listener, even null, makes the view long-clickable
 			itemView.isLongClickable = false
-		} else {
-			itemView.setOnLongClickListener {
-				showRowMenu(
-					item,
-					onMarkUnread,
-					canMarkUnread,
-					onToggleMute,
-					canToggleMute,
-					onMarkRead,
-					canMarkRead,
-					onLeave,
-					canLeave,
-				)
-				true
+			return
+		}
+
+		// Resolve eligibility when opening the popup, describing the row or invoking an action.
+		fun actions(): Map<Int, () -> Unit> = buildMap {
+			val copyId = R.string.matrix_inbox_copy_room_id
+			this[copyId] = {
+				copyText(copyId, roomId, R.string.connector_room_id_copied, sensitive = false)
 			}
+			val roomLink = if (item.isInvited) null else matrixRoomLink(roomId)
+			if (roomLink != null) {
+				val copyLinkId = R.string.matrix_inbox_copy_room_link
+				this[copyLinkId] = {
+					copyText(copyLinkId, roomLink, R.string.connector_link_copied_toast, sensitive = true)
+				}
+			}
+			if (!item.isInvited && onMarkRead != null && canMarkRead(item)) {
+				this[R.string.matrix_inbox_mark_read] = { onMarkRead(item) }
+			}
+			if (!item.isInvited && onMarkUnread != null && canMarkUnread(item)) {
+				this[R.string.matrix_inbox_mark_unread] = { onMarkUnread(item) }
+			}
+			val muted = item.isMuted
+			if (!item.isInvited && muted != null && onToggleMute != null && canToggleMute(item)) {
+				val muteId = if (muted) R.string.matrix_inbox_unmute else R.string.matrix_inbox_mute
+				this[muteId] = { onToggleMute(item) }
+			}
+			if (matrixDraftPreview(item) != null) {
+				this[R.string.connector_discard_draft] = { showDiscardDraftDialog(item) }
+			}
+			if (!item.isInvited && onLeave != null && canLeave(item)) {
+				this[R.string.connector_leave_room] = { onLeave(item) }
+			}
+		}
+		if (!item.isInvited) joinedActions = ::actions
+		itemView.setOnLongClickListener {
+			showRowMenu(item, actions())
+			true
 		}
 	}
 
-	private fun showRowMenu(
-		item: ConnectorInboxThreadItem,
-		onMarkUnread: ((ConnectorInboxThreadItem) -> Unit)?,
-		canMarkUnread: (ConnectorInboxThreadItem) -> Boolean,
-		onToggleMute: ((ConnectorInboxThreadItem) -> Unit)?,
-		canToggleMute: (ConnectorInboxThreadItem) -> Boolean,
-		onMarkRead: ((ConnectorInboxThreadItem) -> Unit)?,
-		canMarkRead: (ConnectorInboxThreadItem) -> Boolean,
-		onLeave: ((ConnectorInboxThreadItem) -> Unit)?,
-		canLeave: (ConnectorInboxThreadItem) -> Boolean,
-	) {
-		val roomId = item.connectorThreadId
+	private fun showRowMenu(item: ConnectorInboxThreadItem, actions: Map<Int, () -> Unit>) {
 		val popup = PopupMenu(itemView.context, itemView)
-		val copyId = R.string.matrix_inbox_copy_room_id
-		popup.menu.add(0, copyId, 0, copyId).setOnMenuItemClickListener {
-			copyRoomId(roomId)
-			true
-		}
-		if (onMarkRead != null && canMarkRead(item)) {
-			val readId = R.string.matrix_inbox_mark_read
-			popup.menu.add(0, readId, 0, readId).setOnMenuItemClickListener {
-				onMarkRead(item)
-				true
-			}
-		}
-		if (onMarkUnread != null && canMarkUnread(item)) {
-			val markId = R.string.matrix_inbox_mark_unread
-			popup.menu.add(0, markId, 0, markId).setOnMenuItemClickListener {
-				onMarkUnread(item)
-				true
-			}
-		}
-		val muted = item.isMuted
-		if (muted != null && onToggleMute != null && canToggleMute(item)) {
-			val muteId = if (muted) R.string.matrix_inbox_unmute else R.string.matrix_inbox_mute
-			popup.menu.add(0, muteId, 0, muteId).setOnMenuItemClickListener {
-				onToggleMute(item)
-				true
-			}
-		}
-		if (onLeave != null && canLeave(item)) {
-			val leaveId = R.string.connector_leave_room
-			popup.menu.add(0, leaveId, 0, leaveId).setOnMenuItemClickListener {
-				onLeave(item)
+		actions.forEach { (id, command) ->
+			popup.menu.add(0, id, 0, id).setOnMenuItemClickListener {
+				command()
 				true
 			}
 		}
 		copyMenu = popup
-		copyMenuRoomId = roomId
-		copyMenuMuted = muted
+		copyMenuRoomId = item.connectorThreadId
+		copyMenuInvited = item.isInvited
+		copyMenuMuted = item.isMuted
+		copyMenuHasDraft = R.string.connector_discard_draft in actions
 		popup.show()
 	}
 
-	private fun copyRoomId(roomId: String) {
+	private fun showDiscardDraftDialog(item: ConnectorInboxThreadItem) {
+		val roomId = item.connectorThreadId
+		if (matrixDraftPreview(item) == null || !isBoundMatrixRoom(roomId)) return
+		val activity = generateSequence(itemView.context) { (it as? ContextWrapper)?.baseContext }
+			.filterIsInstance<Activity>()
+			.firstOrNull()
+		if (activity != null && (activity.isFinishing || activity.isDestroyed)) return
+		if (discardDraftDialog?.isShowing == true) return
+		var dialog: AlertDialog? = null
+		dialog = AlertDialog.Builder(itemView.context, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_discard_draft_title)
+			.setMessage(R.string.connector_discard_draft_message)
+			.setPositiveButton(R.string.connector_discard_draft_confirm) { _, _ ->
+				val current = boundItem
+				if (discardDraftDialog === dialog && current != null && isBoundMatrixRoom(roomId)) {
+					ConnectorDraftStore.clearDraft(ConnectorSources.MATRIX_ID, roomId)
+					bindPreview(current)
+				}
+			}
+			.setNegativeButton(android.R.string.cancel, null)
+			.create()
+		dialog.setOnDismissListener { if (discardDraftDialog === dialog) discardDraftDialog = null }
+		discardDraftDialog = dialog
+		dialog.show()
+	}
+
+	private fun dismissDiscardDraftDialog() {
+		val dialog = discardDraftDialog ?: return
+		discardDraftDialog = null
+		dialog.dismiss()
+	}
+
+	private fun isBoundMatrixRoom(roomId: String): Boolean = boundItem?.let {
+		!it.isInvited &&
+			it.connectorSource.id == ConnectorSources.MATRIX_ID &&
+			it.connectorThreadId == roomId
+	} == true
+
+	private fun copyText(labelRes: Int, text: String, toastRes: Int, sensitive: Boolean) {
 		val context = itemView.context
 		val clipboard =
 			context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-		val label = context.getString(R.string.matrix_inbox_copy_room_id)
-		clipboard.setPrimaryClip(ClipData.newPlainText(label, roomId))
+		val clip = ClipData.newPlainText(context.getString(labelRes), text)
+		if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+			clip.description.extras = PersistableBundle().apply {
+				putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+			}
+		}
+		clipboard.setPrimaryClip(clip)
 		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-			Toast.makeText(context, R.string.connector_room_id_copied, Toast.LENGTH_SHORT).show()
+			Toast.makeText(context, toastRes, Toast.LENGTH_SHORT).show()
 		}
 	}
 
@@ -412,6 +506,24 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			return formatDate(context, latestActivityMillis)
 		}
 
+		fun invitationPreview(resources: Resources, item: ConnectorInboxThreadItem): String {
+			val direct = item.isDirect.takeIf { item.connectorSource.id == ConnectorSources.MATRIX_ID }
+			if (item.hasPreviewText() && item.previewText.isNotBlank()) {
+				val format = when (direct) {
+					true -> R.string.matrix_direct_invitation_with_topic
+					false -> R.string.matrix_group_invitation_with_topic
+					null -> R.string.connector_thread_invitation_with_topic
+				}
+				return resources.getString(format, previewText(resources, item))
+			}
+			val label = when (direct) {
+				true -> R.string.matrix_direct_invitation
+				false -> R.string.matrix_group_invitation
+				null -> R.string.connector_thread_invitation
+			}
+			return resources.getString(label)
+		}
+
 		fun previewText(resources: Resources, item: ConnectorInboxThreadItem): CharSequence =
 			previewText(resources, item, item.previewText)
 
@@ -426,10 +538,26 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			item: ConnectorInboxThreadItem,
 			text: CharSequence,
 		): CharSequence = if (!item.isLastMessageOutgoing) {
-			text
+			withSender(resources, item, text)
 		} else {
 			resources.getString(
 				R.string.connector_thread_preview_outgoing,
+				text,
+			)
+		}
+
+		/** Prefixes the sender's name in rooms known to be groups, if it has visible text. */
+		private fun withSender(
+			resources: Resources,
+			item: ConnectorInboxThreadItem,
+			text: CharSequence,
+		): CharSequence {
+			if (!isMatrixGroup(item)) return text
+			val sender = cleanPreviewText(item.previewSenderLabel.orEmpty().replace(bidiControls, ""))
+			if (isWhitespaceOrInvisible(sender)) return text
+			return resources.getString(
+				R.string.matrix_inbox_sender_preview,
+				BidiFormatter.getInstance().unicodeWrap(sender),
 				text,
 			)
 		}

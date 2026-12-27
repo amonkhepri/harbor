@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<item name="matrixShareSortAlphabetical" type="id" />
+	<string name="matrix_share_sort_alphabetical">A–Z</string>
+	<string name="matrix_share_sort_alphabetical_description">Sort rooms alphabetically</string>
+</resources>

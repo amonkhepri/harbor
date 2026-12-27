@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_downloaded_remove_all">Remove all</string>
+	<string name="connector_downloaded_remove_all_title">Remove all downloaded copies?</string>
+	<string name="connector_downloaded_remove_all_message">Downloaded copies in this room to remove from this device: %1$d. Messages are not deleted.</string>
+	<string name="connector_downloaded_remove_all_done">Removed downloaded copies</string>
+	<string name="connector_downloaded_remove_all_failed">Downloaded copies that could not be removed: %1$d</string>
+</resources>

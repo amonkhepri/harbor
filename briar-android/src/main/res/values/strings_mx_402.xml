@@ -1,0 +1,5 @@
+<resources>
+	<string name="connector_downloaded_show">Show in chat</string>
+	<string name="connector_downloaded_show_description">Show %1$s in chat</string>
+	<string name="connector_downloaded_message_missing">This message is no longer loaded.</string>
+</resources>

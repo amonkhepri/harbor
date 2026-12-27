@@ -1,11 +1,16 @@
 package org.briarproject.briar.android.connector
 
 import android.content.Context
+import android.content.res.Configuration
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -20,6 +25,31 @@ import org.briarproject.briar.api.connector.ConnectorThread
 internal object ConnectorForwardTargetPicker {
 	const val ROOM_LIMIT = 100
 	private const val PREVIEW_LIMIT = 160
+
+	/** Kind filter values in Spinner order: all, direct, group. */
+	private val KINDS = listOf(null, true, false)
+
+	/** What the picker is filtered by; a null [server] or [direct] means all. */
+	data class ForwardFilters(
+		val query: String = "",
+		val server: String? = null,
+		val direct: Boolean? = null,
+		val encryptedOnly: Boolean = false,
+	)
+
+	/** Reads the filters of an open picker, or null if [dialog] is not a picker. */
+	fun currentFilters(dialog: AlertDialog): ForwardFilters? {
+		val search = dialog.findViewById<EditText>(android.R.id.input) ?: return null
+		val server = dialog.findViewById<Spinner>(R.id.connectorForwardServerFilter)
+		val kind = dialog.findViewById<Spinner>(R.id.connectorForwardKindFilter)
+		val encrypted = dialog.findViewById<CheckBox>(R.id.connectorForwardEncryptedOnly)
+		return ForwardFilters(
+			search.text.toString(),
+			server?.takeIf { it.selectedItemPosition > 0 }?.selectedItem as String?,
+			kind?.let { KINDS.getOrNull(it.selectedItemPosition) },
+			encrypted?.isChecked == true,
+		)
+	}
 
 	fun filterTargets(threads: List<ConnectorThread>, sourceRoomId: String): List<ConnectorThread> =
 		threads.filter {
@@ -65,13 +95,24 @@ internal object ConnectorForwardTargetPicker {
 		}
 	}
 
+	private fun groupLabel(context: Context, name: String, count: Int?): String {
+		val group = context.getString(R.string.matrix_share_row_group, name)
+		if (count == null || count < 0) return group
+		val members = context.resources.getQuantityString(
+			R.plurals.connector_conversation_members,
+			count,
+			count,
+		)
+		return context.getString(R.string.connector_forward_group_audience, group, members)
+	}
+
 	fun showTargetPickerDialog(
 		context: Context,
 		targets: List<ConnectorThread>,
 		onTargetSelected: (ConnectorThread) -> Unit,
 		onCancel: (() -> Unit)? = null,
 		mayHaveMore: Boolean = false,
-		initialQuery: String = "",
+		initialFilters: ForwardFilters = ForwardFilters(),
 	): AlertDialog {
 		var handled = false
 		val snapshot = targets.toList()
@@ -80,19 +121,21 @@ internal object ConnectorForwardTargetPicker {
 		val rowLabels = snapshot.mapIndexed { index, thread ->
 			when (thread.isDirect) {
 				true -> context.getString(R.string.matrix_share_row_direct, labels[index])
-				false -> context.getString(R.string.matrix_share_row_group, labels[index])
+				false -> groupLabel(context, labels[index], thread.memberCount)
 				null -> labels[index]
 			}
 		}
 		var visibleTargets = snapshot
 		val domains = snapshot.map { roomServerDomain(it.threadId) }
 		val servers = domains.filterNotNull().distinct().sorted()
-		var selectedServer: String? = null
+		var selectedServer = initialFilters.server?.takeIf { servers.size > 1 && it in servers }
 		val hasBothKinds =
 			snapshot.any { it.isDirect == true } && snapshot.any { it.isDirect == false }
-		var selectedDirect: Boolean? = null
+		var selectedDirect = initialFilters.direct?.takeIf { hasBothKinds }
+		var encryptedOnly = initialFilters.encryptedOnly
 		val search = EditText(context).apply {
 			setSingleLine()
+			imeOptions = EditorInfo.IME_ACTION_DONE
 			id = android.R.id.input
 			setHint(R.string.connector_forward_filter_hint)
 		}
@@ -103,16 +146,37 @@ internal object ConnectorForwardTargetPicker {
 			override fun areAllItemsEnabled() = false
 			override fun isEnabled(position: Int) = visibleTargets.isNotEmpty()
 		}
+		// A live region, so screen readers announce the count when a filter changes it.
+		val roomCount = TextView(context).apply {
+			id = R.id.connectorForwardRoomCount
+			accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+		}
+		// Clear lives in the dialog's button bar, so it takes no height from the list.
+		var clear: Button? = null
+		fun updateClear(query: String) {
+			val filtered =
+				query.isNotEmpty() || selectedServer != null || selectedDirect != null || encryptedOnly
+			clear?.visibility = if (filtered) View.VISIBLE else View.GONE
+		}
 		fun updateResults(query: String) {
+			updateClear(query)
 			val visible = snapshot.indices.filter {
 				(selectedServer == null || domains[it] == selectedServer) &&
 					(selectedDirect == null || snapshot[it].isDirect == selectedDirect) &&
+					(!encryptedOnly || snapshot[it].isEncrypted == true) &&
 					(
 						labels[it].contains(query, ignoreCase = true) ||
-							snapshot[it].threadId.contains(query, ignoreCase = true)
+							snapshot[it].threadId.contains(query, ignoreCase = true) ||
+							snapshot[it].canonicalAlias?.trim()?.contains(query, ignoreCase = true) == true
 						)
 			}
 			visibleTargets = visible.map { snapshot[it] }
+			roomCount.text = context.resources.getQuantityString(
+				R.plurals.connector_forward_room_count,
+				snapshot.size,
+				visible.size,
+				snapshot.size,
+			)
 			adapter.clear()
 			if (visibleTargets.isEmpty()) {
 				adapter.add(context.getString(R.string.connector_forward_filter_no_matches))
@@ -128,21 +192,50 @@ internal object ConnectorForwardTargetPicker {
 			}
 			override fun afterTextChanged(s: Editable?) = Unit
 		})
-		search.setText(initialQuery)
+		search.setText(initialFilters.query)
 		search.setSelection(search.length())
 		val list = ListView(context).apply {
 			id = android.R.id.list
 			this.adapter = adapter
 		}
+		val encryptedFilter = CheckBox(context).apply {
+			id = R.id.connectorForwardEncryptedOnly
+			setText(R.string.connector_forward_encrypted_only)
+			minimumHeight = (48 * resources.displayMetrics.density).toInt()
+			isChecked = encryptedOnly
+			setOnCheckedChangeListener { _, checked ->
+				if (checked != encryptedOnly) {
+					encryptedOnly = checked
+					updateResults(search.text.toString())
+				}
+			}
+		}
 		val content = LinearLayout(context).apply {
 			orientation = LinearLayout.VERTICAL
-			addView(search)
+			val config = context.resources.configuration
+			if (config.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+				config.screenWidthDp >= 480
+			) {
+				addView(
+					LinearLayout(context).apply {
+						orientation = LinearLayout.HORIZONTAL
+						gravity = Gravity.CENTER_VERTICAL
+						val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+						addView(search, LinearLayout.LayoutParams(0, wrap, 1f))
+						addView(encryptedFilter, LinearLayout.LayoutParams(0, wrap, 1f))
+					},
+				)
+			} else {
+				addView(search)
+				addView(encryptedFilter)
+			}
 			if (servers.size > 1) {
 				addFilter(
 					this,
 					R.id.connectorForwardServerFilter,
 					R.string.matrix_share_server_filter,
 					listOf(context.getString(R.string.matrix_share_all_servers)) + servers,
+					servers.indexOf(selectedServer) + 1,
 				) { position ->
 					val server = servers.getOrNull(position - 1)
 					if (server != selectedServer) {
@@ -152,8 +245,6 @@ internal object ConnectorForwardTargetPicker {
 				}
 			}
 			if (hasBothKinds) {
-				// Same order as the options below: all, direct, group.
-				val kinds = listOf(null, true, false)
 				addFilter(
 					this,
 					R.id.connectorForwardKindFilter,
@@ -163,14 +254,16 @@ internal object ConnectorForwardTargetPicker {
 						R.string.matrix_share_direct_chats,
 						R.string.matrix_share_group_rooms,
 					).map(context::getString),
+					KINDS.indexOf(selectedDirect),
 				) { position ->
-					val direct = kinds.getOrNull(position)
+					val direct = KINDS.getOrNull(position)
 					if (direct != selectedDirect) {
 						selectedDirect = direct
 						updateResults(search.text.toString())
 					}
 				}
 			}
+			addView(roomCount)
 			addView(
 				list,
 				LinearLayout.LayoutParams(
@@ -192,6 +285,7 @@ internal object ConnectorForwardTargetPicker {
 		val dialog = AlertDialog.Builder(context, R.style.BriarDialogTheme)
 			.setTitle(R.string.connector_forward_target_title)
 			.setView(content)
+			.setNeutralButton(R.string.connector_forward_clear, null)
 			.setNegativeButton(R.string.cancel) { _, _ ->
 				if (!handled) {
 					handled = true
@@ -205,15 +299,34 @@ internal object ConnectorForwardTargetPicker {
 				}
 			}
 			.create()
+		fun selectTarget(target: ConnectorThread) {
+			if (handled || !dialog.isShowing) return
+			handled = true
+			dialog.dismiss()
+			onTargetSelected(target)
+		}
 		list.setOnItemClickListener { _, _, position, _ ->
-			val target = visibleTargets.getOrNull(position)
-			if (target != null) {
-				handled = true
-				dialog.dismiss()
-				onTargetSelected(target)
-			}
+			visibleTargets.getOrNull(position)?.let(::selectTarget)
+		}
+		search.setOnEditorActionListener { _, action, _ ->
+			if (action != EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false
+			visibleTargets.singleOrNull()?.let(::selectTarget)
+			true
 		}
 		dialog.show()
+		// Set after show() so that clearing does not dismiss the picker.
+		clear = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+		clear?.setOnClickListener {
+			// Spinner callbacks arrive later, so reset the filter state before the text.
+			selectedServer = null
+			selectedDirect = null
+			encryptedOnly = false
+			content.findViewById<Spinner>(R.id.connectorForwardServerFilter)?.setSelection(0)
+			content.findViewById<Spinner>(R.id.connectorForwardKindFilter)?.setSelection(0)
+			encryptedFilter.isChecked = false
+			search.setText("")
+		}
+		updateClear(search.text.toString())
 		return dialog
 	}
 
@@ -223,6 +336,7 @@ internal object ConnectorForwardTargetPicker {
 		spinnerId: Int,
 		labelRes: Int,
 		options: List<String>,
+		initialPosition: Int,
 		onSelected: (Int) -> Unit,
 	) {
 		val context = parent.context
@@ -233,6 +347,7 @@ internal object ConnectorForwardTargetPicker {
 			prompt = context.getString(labelRes)
 			minimumHeight = (48 * resources.displayMetrics.density).toInt()
 			this.adapter = adapter
+			setSelection(initialPosition)
 			onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
 				override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) =
 					onSelected(position)

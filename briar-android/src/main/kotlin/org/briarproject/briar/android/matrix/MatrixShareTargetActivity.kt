@@ -10,14 +10,19 @@ import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.webkit.MimeTypeMap
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.Spinner
 import android.widget.TextView
@@ -67,8 +72,9 @@ import org.briarproject.briar.api.connector.ConnectorThread
  * A single file of an application (MX-307), video, audio (MX-359) or text (MX-360) type is
  * confirmed, sent and retried the same way, within the connector's file size limit and under a
  * neutral name. A text share that also carries usable text is drafted as text instead.
- * Up to [MAX_IMAGES] images shared at once (MX-335) are confirmed once and sent in order without a
- * preview or Retry; failures are counted and reported.
+ * Up to [MAX_IMAGES] images shared at once (MX-335) are confirmed once and sent in order without
+ * Retry; failures are counted and reported. The confirmation shows a row of their thumbnails
+ * (MX-362), leaving out any that cannot be decoded.
  * The share intent is never modified.
  */
 class MatrixShareTargetActivity : BriarActivity() {
@@ -84,6 +90,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private var setupOpened = false
 	private lateinit var roomCount: TextView
 	private lateinit var roomLimitNote: TextView
+	private lateinit var sortOrder: CheckBox
 	private var activeConfirmDialog: AlertDialog? = null
 	private var selectedRoomId: String? = null
 
@@ -93,8 +100,12 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	// Null shows every room; rooms of unknown kind are only listed then.
 	private var selectedDirect: Boolean? = null
+	private var sortAlphabetical = false
 	private var filterWatcher: TextWatcher? = null
 	private var loading = false
+
+	// Re-reads the draft markers of the listed rows.
+	private var refreshRows: (() -> Unit)? = null
 	private var loadGeneration = 0
 	private lateinit var imageState: MatrixShareImageState
 	private var imageDialog: AlertDialog? = null
@@ -124,7 +135,10 @@ class MatrixShareTargetActivity : BriarActivity() {
 
 	override fun onResume() {
 		super.onResume()
-		if (!setupOpened) return
+		if (!setupOpened) {
+			refreshRows?.invoke()
+			return
+		}
 		setupOpened = false
 		sharedContent()?.let(::loadRooms)
 	}
@@ -164,6 +178,18 @@ class MatrixShareTargetActivity : BriarActivity() {
 		retry = findViewById(R.id.matrixShareRetry)
 		roomCount = findViewById(R.id.matrixShareRoomCount)
 		roomLimitNote = findViewById(R.id.matrixShareRoomLimitNote)
+		sortAlphabetical = false
+		sortOrder = CheckBox(this).apply {
+			id = R.id.matrixShareSortAlphabetical
+			setText(R.string.matrix_share_sort_alphabetical)
+			contentDescription = getString(R.string.matrix_share_sort_alphabetical_description)
+			isSaveEnabled = false
+		}
+		val sortParams = LinearLayout.LayoutParams(
+			LinearLayout.LayoutParams.WRAP_CONTENT,
+			LinearLayout.LayoutParams.WRAP_CONTENT,
+		).apply { gravity = Gravity.CENTER_VERTICAL }
+		findViewById<LinearLayout>(R.id.matrixShareFilterBar).addView(sortOrder, sortParams)
 		retry.setOnClickListener { loadRooms(content) }
 		setUp = findViewById(R.id.matrixShareSetUp)
 		setUp.setOnClickListener {
@@ -292,6 +318,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val adapter = ArrayAdapter<String>(this, android.R.layout.simple_list_item_activated_1)
 		rooms.adapter = adapter
 		rooms.clearChoices()
+		refreshRows = null
 		val filterBar = findViewById<View>(R.id.matrixShareFilterBar)
 		val serverFilterLabel = findViewById<TextView>(R.id.matrixShareServerFilterLabel)
 		val serverFilter = findViewById<Spinner>(R.id.matrixShareServerFilter)
@@ -299,6 +326,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val kindFilter = findViewById<Spinner>(R.id.matrixShareKindFilter)
 		if (threads.isEmpty()) {
 			filterBar.visibility = View.GONE
+			sortOrder.setOnCheckedChangeListener(null)
 			bindFilter(serverFilterLabel, serverFilter, emptyList()) {}
 			bindFilter(kindFilterLabel, kindFilter, emptyList()) {}
 			roomCount.visibility = View.GONE
@@ -311,6 +339,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 				editedText = null
 				selectedServer = null
 				selectedDirect = null
+				sortAlphabetical = false
+				sortOrder.isChecked = false
 			}
 			return
 		}
@@ -327,7 +357,29 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val clear = findViewById<Button>(R.id.matrixShareClear)
 		val threadDomains = threads.map { roomServerDomain(it.threadId) }
 		val servers = threadDomains.filterNotNull().distinct().sorted()
+		val alphabeticalOrder = compareBy<Int>(
+			{ names[it].lowercase(Locale.ROOT) },
+			{ threads[it].threadId },
+		)
 		var displayedIndices = emptyList<Int>()
+
+		// Only a text share is added to a draft, so only its rows are marked.
+		fun fillRows() {
+			adapter.setNotifyOnChange(false)
+			adapter.clear()
+			adapter.addAll(
+				displayedIndices.map { index ->
+					val label = rowLabels[index]
+					if (content is SharedContent.Text && unsentDraft(threads[index]) != null) {
+						getString(R.string.matrix_share_row_draft, label)
+					} else {
+						label
+					}
+				},
+			)
+			adapter.notifyDataSetChanged()
+		}
+		refreshRows = ::fillRows
 		fun updateRooms() {
 			val input = filter.text.toString()
 			val query = input.trim()
@@ -337,10 +389,15 @@ class MatrixShareTargetActivity : BriarActivity() {
 					(
 						query.isEmpty() ||
 							labels[index].contains(query, ignoreCase = true) ||
-							threads[index].threadId.contains(query, ignoreCase = true)
+							threads[index].threadId.contains(query, ignoreCase = true) ||
+							threads[index].canonicalAlias?.contains(query, ignoreCase = true) == true
 						)
 			}
-			displayedIndices = matches
+			displayedIndices = if (sortAlphabetical) {
+				matches.sortedWith(alphabeticalOrder)
+			} else {
+				matches
+			}
 			clear.isEnabled =
 				input.isNotEmpty() ||
 				selectedServer != null ||
@@ -360,15 +417,33 @@ class MatrixShareTargetActivity : BriarActivity() {
 			)
 			roomCount.visibility = View.VISIBLE
 			rooms.clearChoices()
-			adapter.setNotifyOnChange(false)
-			adapter.clear()
-			adapter.addAll(matches.map { rowLabels[it] })
-			adapter.notifyDataSetChanged()
+			fillRows()
+			selectedRoomId?.let { id ->
+				val checkedPosition = displayedIndices.indexOfFirst { threads[it].threadId == id }
+				if (checkedPosition >= 0) rooms.setItemChecked(checkedPosition, true)
+			}
 		}
-		rooms.setOnItemClickListener { _, _, position, _ ->
-			val threadIndex = displayedIndices.getOrNull(position) ?: return@setOnItemClickListener
+		fun chooseRoom(position: Int) {
+			val threadIndex = displayedIndices.getOrNull(position) ?: return
 			rooms.setItemChecked(position, true)
 			confirmRoom(threads[threadIndex], content)
+		}
+		rooms.setOnItemClickListener { _, _, position, _ -> chooseRoom(position) }
+		filter.imeOptions = EditorInfo.IME_ACTION_DONE
+		fun submitFilter(): Boolean {
+			if (displayedIndices.size != 1) return false
+			if (activeConfirmDialog == null) chooseRoom(0)
+			return true
+		}
+		filter.setOnEditorActionListener { _, action, event ->
+			event == null && action == EditorInfo.IME_ACTION_DONE && submitFilter()
+		}
+		filter.setOnKeyListener { _, key, event ->
+			val isEnter = key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER
+			isEnter &&
+				event.action == KeyEvent.ACTION_DOWN &&
+				event.repeatCount == 0 &&
+				submitFilter()
 		}
 		val serverOptions = if (servers.size > 1) {
 			listOf(getString(R.string.matrix_share_all_servers)) + servers
@@ -416,6 +491,14 @@ class MatrixShareTargetActivity : BriarActivity() {
 			if (filter.text.isNotEmpty()) {
 				filter.text.clear()
 			} else {
+				updateRooms()
+			}
+		}
+		sortOrder.setOnCheckedChangeListener(null)
+		sortOrder.isChecked = sortAlphabetical
+		sortOrder.setOnCheckedChangeListener { _, isChecked ->
+			if (sortAlphabetical != isChecked) {
+				sortAlphabetical = isChecked
 				updateRooms()
 			}
 		}
@@ -524,10 +607,11 @@ class MatrixShareTargetActivity : BriarActivity() {
 		}
 		val image = (content as? SharedContent.Stream)?.takeUnless { it.isFile || it.batch }
 		val preview = image?.let { imagePreview() }
+		val thumbnails = batch?.let { imageThumbnails(it.uris.size) }.orEmpty()
 		val dismissed = AtomicBoolean()
 		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 			.setTitle(R.string.matrix_share_confirm_title)
-			.setMessage(question)
+			.setMessage(withEncryption(question, thread))
 			.setPositiveButton(action) { _, _ ->
 				if (!handled && !isFinishing && !isDestroyed) {
 					handled = true
@@ -557,11 +641,15 @@ class MatrixShareTargetActivity : BriarActivity() {
 				dismissed.set(true)
 				if (activeConfirmDialog === it) activeConfirmDialog = null
 			}
-		(editor ?: preview)?.let { builder.setView(padded(it)) }
+		val row = thumbnails.takeIf { it.isNotEmpty() }?.let(::thumbnailRow)
+		(editor ?: preview ?: row)?.let { builder.setView(padded(it)) }
 		val dialog = builder.show()
 		activeConfirmDialog = dialog
 		editor?.let { rejectBlank(it, dialog.getButton(AlertDialog.BUTTON_POSITIVE)) }
-		if (image != null && preview != null) loadPreview(image.uris[0], preview, dialog, dismissed)
+		if (image != null && preview != null) {
+			loadPreviews(image.uris, listOf(preview), dialog, dismissed)
+		}
+		if (batch != null) loadPreviews(batch.uris, thumbnails, dialog, dismissed)
 		val file = (content as? SharedContent.Stream)?.takeIf { it.isFile }
 		if (file != null) loadFileDetails(file.uris[0], thread, dialog, dismissed)
 	}
@@ -583,22 +671,31 @@ class MatrixShareTargetActivity : BriarActivity() {
 					if (!isFinishing && !isDestroyed && activeConfirmDialog === dialog) {
 						val room = confirmDestination(thread)
 						val formatted = ConnectorFileMetadataFormatter.formatFileSize(this, size)
-						dialog.setMessage(
-							if (formatted == null) {
-								getString(R.string.matrix_share_file_confirm_name, name, room)
-							} else {
-								getString(
-									R.string.connector_attach_confirm_file_details,
-									name,
-									formatted,
-									room,
-								)
-							},
-						)
+						val question = if (formatted == null) {
+							getString(R.string.matrix_share_file_confirm_name, name, room)
+						} else {
+							getString(
+								R.string.connector_attach_confirm_file_details,
+								name,
+								formatted,
+								room,
+							)
+						}
+						dialog.setMessage(withEncryption(question, thread))
 					}
 				}
 			}
 		}
+	}
+
+	/** Appends what is known about the destination's encryption; no statement about trust. */
+	private fun withEncryption(question: String, thread: ConnectorThread): String {
+		val encryption = when (thread.isEncrypted) {
+			true -> R.string.matrix_share_encryption_encrypted
+			false -> R.string.matrix_share_encryption_plain
+			null -> R.string.matrix_share_encryption_unknown
+		}
+		return "$question\n\n${getString(encryption)}"
 	}
 
 	/** Takes no room in the dialog until a thumbnail has been decoded. */
@@ -610,10 +707,36 @@ class MatrixShareTargetActivity : BriarActivity() {
 		visibility = View.GONE
 	}
 
-	/** Decodes off the UI thread; a [dialog] that is gone or replaced gets no picture. */
-	private fun loadPreview(
-		uri: Uri,
-		preview: ImageView,
+	/** One hidden view per shared image, each shown once its own thumbnail has been decoded. */
+	private fun imageThumbnails(count: Int): List<ImageView> = List(count) { index ->
+		ImageView(this).apply {
+			scaleType = ImageView.ScaleType.CENTER_CROP
+			contentDescription =
+				getString(R.string.matrix_share_thumbnail_preview, index + 1, count)
+			visibility = View.GONE
+		}
+	}
+
+	/** Room for [MAX_IMAGES] equal cells, so a few thumbnails are not stretched across it. */
+	private fun thumbnailRow(thumbnails: List<ImageView>) = LinearLayout(this).apply {
+		id = R.id.matrixShareThumbnails
+		weightSum = MAX_IMAGES.toFloat()
+		val height = (THUMBNAIL_HEIGHT_DP * resources.displayMetrics.density).toInt()
+		val gap = (THUMBNAIL_GAP_DP * resources.displayMetrics.density).toInt()
+		thumbnails.forEach {
+			val params = LinearLayout.LayoutParams(0, height, 1f)
+			params.marginEnd = gap
+			addView(it, params)
+		}
+	}
+
+	/**
+	 * Decodes [uris] into [previews] one at a time off the UI thread; a [dialog] that is gone or
+	 * replaced gets no more pictures.
+	 */
+	private fun loadPreviews(
+		uris: List<Uri>,
+		previews: List<ImageView>,
 		dialog: AlertDialog,
 		dismissed: AtomicBoolean,
 	) {
@@ -621,14 +744,16 @@ class MatrixShareTargetActivity : BriarActivity() {
 		// Without a preview the text-only confirmation still works, so failures are dropped.
 		runCatching {
 			ioExecutor.execute {
-				if (dismissed.get()) return@execute
-				val bitmap = runCatching {
-					resolver.openInputStream(uri)?.use(::decodePreview)
-				}.getOrNull() ?: return@execute
-				runOnUiThread {
-					if (!isFinishing && !isDestroyed && activeConfirmDialog === dialog) {
-						preview.setImageBitmap(bitmap)
-						preview.visibility = View.VISIBLE
+				for ((uri, preview) in uris.zip(previews)) {
+					if (dismissed.get()) return@execute
+					val bitmap = runCatching {
+						resolver.openInputStream(uri)?.use(::decodePreview)
+					}.getOrNull() ?: continue
+					runOnUiThread {
+						if (!isFinishing && !isDestroyed && activeConfirmDialog === dialog) {
+							preview.setImageBitmap(bitmap)
+							preview.visibility = View.VISIBLE
+						}
 					}
 				}
 			}
@@ -814,6 +939,8 @@ class MatrixShareTargetActivity : BriarActivity() {
 		private const val LINE_BREAKS = "\n\u000B\u000C\r\u0085\u2028\u2029"
 		internal const val PREVIEW_MAX_DIMENSION = 480
 		private const val PREVIEW_MAX_HEIGHT_DP = 200
+		private const val THUMBNAIL_HEIGHT_DP = 56
+		private const val THUMBNAIL_GAP_DP = 4
 		private val SERVER_NAME_PATTERN =
 			Regex("(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]+)?")
 

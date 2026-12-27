@@ -19,6 +19,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.Spinner
 import android.widget.TextView
@@ -98,7 +99,7 @@ class MatrixShareTargetActivityTest {
 		val sentFiles = mutableListOf<SentImage>()
 		override fun prepareFileSend(threadId: String) =
 			ConnectorFileSender.PreparedFileSend { bytes, fileName, mimeType ->
-				sentFiles.add(SentImage(threadId, bytes.toList(), fileName, mimeType))
+				sentFiles.add(SentImage(threadId, bytes.asList(), fileName, mimeType))
 				sendResult
 			}
 		var threadLoads = 0
@@ -111,8 +112,8 @@ class MatrixShareTargetActivityTest {
 			fileName: String,
 			mimeType: String,
 		): Boolean {
-			sentImages.add(SentImage(threadId, bytes.toList(), fileName, mimeType))
-			return sendResult && bytes.toList() != rejectedBytes
+			sentImages.add(SentImage(threadId, bytes.asList(), fileName, mimeType))
+			return sendResult && bytes.asList() != rejectedBytes
 		}
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
@@ -212,7 +213,11 @@ class MatrixShareTargetActivityTest {
 	private fun confirmMessage(activity: MatrixShareTargetActivity): String {
 		val dialog = activity.getActiveConfirmDialog()
 		assertNotNull(dialog)
-		return dialog!!.findViewById<TextView>(android.R.id.message)!!.text.toString()
+		val text = dialog!!.findViewById<TextView>(android.R.id.message)!!.text.toString()
+		// The rooms here report no encryption state; MatrixSharePrivacyTest covers the others.
+		val suffix = "\n\n" + activity.getString(R.string.matrix_share_encryption_unknown)
+		assertTrue(text.endsWith(suffix))
+		return text.removeSuffix(suffix)
 	}
 
 	private fun confirmText(activity: MatrixShareTargetActivity) =
@@ -686,6 +691,69 @@ class MatrixShareTargetActivityTest {
 			"$prefilled edited",
 			ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!a:example.org"),
 		)
+	}
+
+	private fun rowTexts(activity: MatrixShareTargetActivity) =
+		(0 until rooms(activity).count).map { rooms(activity).getItemAtPosition(it) }
+
+	@Test fun textShareMarksDraftRoomsWithoutChangingTheNameFilter() {
+		connector.threads = listOf(
+			room("!a:example.org", "Room A", direct = true),
+			room("!b:example.org", "Room B"),
+		)
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "Secret words")
+		val activity = show()
+		val direct = activity.getString(R.string.matrix_share_row_direct, "Room A")
+		val marked = activity.getString(R.string.matrix_share_row_draft, direct)
+		assertEquals(listOf(marked, "Room B"), rowTexts(activity))
+
+		val filter = activity.findViewById<EditText>(R.id.matrixShareFilter)
+		filter.setText("Room A")
+		assertEquals(listOf(marked), rowTexts(activity))
+		filter.setText("Draft")
+		assertEquals(emptyList<Any>(), rowTexts(activity))
+	}
+
+	@Test fun streamShareLeavesDraftRoomsUnmarked() {
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
+		val stream = Intent(Intent.ACTION_SEND)
+			.setType("image/png")
+			.putExtra(Intent.EXTRA_STREAM, Uri.parse("content://synthetic.images/1"))
+		assertEquals(listOf("Room A"), rowTexts(show(stream)))
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun returningToThePickerRefreshesDraftMarkers() {
+		val app = application as LifecycleApplication
+		Localizer.initialize(app.defaultSharedPreferences)
+		connector.threads = listOf(room("!a:example.org", "Room A"))
+		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
+		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
+		`when`(app.component.ioExecutor()).thenReturn(Executor { it.run() })
+		val controller = Robolectric.buildActivity(MatrixShareTargetActivity::class.java, share())
+		val activity = controller.get()
+		activity.setTheme(R.style.BriarTheme)
+		controller.create().start().resume().visible()
+		shadowOf(activity.mainLooper).idle()
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			assertTrue(activity.isFinishing)
+			return
+		}
+		assertEquals(listOf("Room A"), rowTexts(activity))
+
+		controller.pause().stop()
+		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!a:example.org", "See this:")
+		controller.restart().start().resume()
+		val marked = activity.getString(R.string.matrix_share_row_draft, "Room A")
+		assertEquals(listOf(marked), rowTexts(activity))
+
+		controller.pause()
+		ConnectorDraftStore.clearDraft(ConnectorSources.MATRIX_ID, "!a:example.org")
+		controller.resume()
+		assertEquals(listOf("Room A"), rowTexts(activity))
 	}
 
 	@Test fun sharedTextIsAppendedToAnExistingDraft() {
@@ -1510,6 +1578,20 @@ class MatrixShareTargetActivityTest {
 	private fun imageUri(open: () -> InputStream = { byteArrayOf(1, 2, 3).inputStream() }): Uri =
 		ImageProvider(open, application).also { it.register() }.uri
 
+	/** Streams [size] zero bytes without allocating a matching backing array on the test heap. */
+	private fun zeroStream(size: Int): InputStream = object : InputStream() {
+		private var remaining = size
+		override fun read(): Int = if (remaining <= 0) -1 else 0.also { remaining-- }
+		override fun read(b: ByteArray, off: Int, len: Int): Int {
+			if (len == 0) return 0
+			if (remaining <= 0) return -1
+			val count = minOf(len, remaining)
+			b.fill(0, off, off + count)
+			remaining -= count
+			return count
+		}
+	}
+
 	/** Runs the real lifecycle, which the send result is delivered through. */
 	private fun launchImage(
 		uri: Uri,
@@ -1596,8 +1678,8 @@ class MatrixShareTargetActivityTest {
 	@Config(application = LifecycleApplication::class)
 	fun oversizedImageIsNotSent() {
 		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
-		val bytes = ByteArray(ConnectorImageSender.MAX_IMAGE_BYTES + 1)
-		val activity = launchImage(imageUri { bytes.inputStream() }).get()
+		val stream = imageUri { zeroStream(ConnectorImageSender.MAX_IMAGE_BYTES + 1) }
+		val activity = launchImage(stream).get()
 		chooseRoomAndSend(activity)
 		assertTrue(connector.sentImages.isEmpty())
 		assertFailureKeepsPicker(activity)
@@ -2010,7 +2092,8 @@ class MatrixShareTargetActivityTest {
 		tasks.removeAt(0).run()
 		shadowOf(activity.mainLooper).idle()
 		assertEquals(1, queries)
-		assertEquals(before, stale.findViewById<TextView>(android.R.id.message)!!.text.toString())
+		val staleText = stale.findViewById<TextView>(android.R.id.message)!!.text.toString()
+		assertEquals(before, staleText.substringBefore("\n\n"))
 		assertEquals(before, confirmMessage(activity))
 	}
 
@@ -2018,10 +2101,10 @@ class MatrixShareTargetActivityTest {
 	@Config(application = LifecycleApplication::class)
 	fun fileAtTheSizeLimitIsSentAndAWildcardTypeBecomesOctetStream() {
 		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
-		val bytes = ByteArray(ConnectorFileSender.MAX_FILE_BYTES)
-		chooseRoomAndSend(launchFile(imageUri { bytes.inputStream() }, "application/*"))
+		val limit = ConnectorFileSender.MAX_FILE_BYTES
+		chooseRoomAndSend(launchFile(imageUri { zeroStream(limit) }, "application/*"))
 		val sent = connector.sentFiles.single()
-		assertEquals(bytes.size, sent.bytes.size)
+		assertEquals(limit, sent.bytes.size)
 		assertEquals("application/octet-stream", sent.mimeType)
 	}
 
@@ -2029,8 +2112,7 @@ class MatrixShareTargetActivityTest {
 	@Config(application = LifecycleApplication::class)
 	fun oversizedFileIsNotSent() {
 		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
-		val bytes = ByteArray(ConnectorFileSender.MAX_FILE_BYTES + 1)
-		val activity = launchFile(imageUri { bytes.inputStream() })
+		val activity = launchFile(imageUri { zeroStream(ConnectorFileSender.MAX_FILE_BYTES + 1) })
 		chooseRoomAndSend(activity)
 		assertTrue(connector.sentFiles.isEmpty())
 		assertEquals(
@@ -2277,5 +2359,93 @@ class MatrixShareTargetActivityTest {
 		shadowOf(activity.mainLooper).idle()
 		assertFalse(activity.isFinishing)
 		assertEquals(2, connector.sentImages.size)
+	}
+
+	private fun thumbnails(activity: MatrixShareTargetActivity): List<ImageView> {
+		val row = activity.getActiveConfirmDialog()!!
+			.findViewById<LinearLayout>(R.id.matrixShareThumbnails)!!
+		return (0 until row.childCount).map { row.getChildAt(it) as ImageView }
+	}
+
+	/** Valid synthetic PNGs; [onOpen] is told each one's position before it is read. */
+	private fun pngUris(count: Int, onOpen: (Int) -> Unit): List<Uri> {
+		val bytes = png(2000, 1000)
+		return (1..count).map { number ->
+			val uri = Uri.parse("content://synthetic.images/thumbnail/$number")
+			shadowOf(application.contentResolver).registerInputStreamSupplier(uri) {
+				onOpen(number)
+				bytes.inputStream()
+			}
+			uri
+		}
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun multipleShareShowsFiveThumbnailsAndSkipsAnUnreadableOne() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		val uris = pngUris(5) { if (it == 2) throw SecurityException("revoked") }
+		val activity = launchImage(
+			Uri.EMPTY,
+			Executor { if (queue) tasks.add(it) else it.run() },
+			batchShare(uris),
+		).get()
+		queue = true
+		shadowOf(rooms(activity)).performItemClick(0)
+		assertEquals(List(5) { View.GONE }, thumbnails(activity).map { it.visibility })
+
+		tasks.single().run()
+		shadowOf(activity.mainLooper).idle()
+
+		val shown = thumbnails(activity)
+		assertEquals(
+			listOf(View.VISIBLE, View.GONE, View.VISIBLE, View.VISIBLE, View.VISIBLE),
+			shown.map { it.visibility },
+		)
+		assertNull(shown[1].drawable)
+		val bitmap = (shown[4].drawable as BitmapDrawable).bitmap
+		val limit = MatrixShareTargetActivity.PREVIEW_MAX_DIMENSION
+		assertTrue(bitmap.width in 1..limit && bitmap.height in 1..limit)
+		assertTrue(
+			activity.getActiveConfirmDialog()!!
+				.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled,
+		)
+		assertTrue(connector.sentImages.isEmpty())
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun dismissDuringThumbnailDecodeStopsReadingAndShowsNothingLate() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val tasks = mutableListOf<Runnable>()
+		var queue = false
+		val opened = mutableListOf<Int>()
+		var onSecond = {}
+		val uris = pngUris(3) {
+			opened.add(it)
+			if (it == 2) onSecond()
+		}
+		val activity = launchImage(
+			Uri.EMPTY,
+			Executor { if (queue) tasks.add(it) else it.run() },
+			batchShare(uris),
+		).get()
+		queue = true
+		shadowOf(rooms(activity)).performItemClick(0)
+		val stale = thumbnails(activity)
+		onSecond = {
+			activity.getActiveConfirmDialog()!!
+				.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+			shadowOf(activity.mainLooper).idle()
+		}
+		tasks.single().run()
+		shadowOf(activity.mainLooper).idle()
+
+		assertEquals(listOf(1, 2), opened)
+		assertNull(stale[1].drawable)
+		assertNull(stale[2].drawable)
+		assertTrue(connector.sentImages.isEmpty())
 	}
 }

@@ -52,13 +52,11 @@ class ConnectorConversationMessageListStateTest {
 	}
 
 	@Test
-	fun removeFailedSendIgnoresEverythingButFailedMatrixTextEchoes() {
+	fun removeFailedSendIgnoresServerRowsAndIneligibleTextEchoes() {
 		val pending = ConnectorConversationMessageListState(listOf(messageItem("server")))
 			.beginTextSend(ConnectorSources.MATRIX, "!room:example.org", "body", 1_000L)
 		val id = pending.localEchoes.single().item.stableId
 		val failed = pending.completeSend(id, false)
-		val media = ConnectorConversationMessageListState()
-			.beginMediaSend(ConnectorSources.MATRIX, "!room:example.org", ConnectorMessageType.FILE)
 		val other = ConnectorConversationMessageListState()
 			.beginTextSend(CONNECTOR_SOURCE, "thread", "body")
 
@@ -66,10 +64,32 @@ class ConnectorConversationMessageListStateTest {
 			assertTrue(state === state.removeFailedSend(id))
 		}
 		assertTrue(failed === failed.removeFailedSend(failed.messages.first().stableId))
-		for (state in listOf(media, other)) {
-			val echoId = state.localEchoes.single().item.stableId
-			val failedState = state.completeSend(echoId, false)
-			assertTrue(failedState === failedState.removeFailedSend(echoId))
+		val otherId = other.localEchoes.single().item.stableId
+		val otherFailed = other.completeSend(otherId, false)
+		assertTrue(otherFailed === otherFailed.removeFailedSend(otherId))
+	}
+
+	@Test
+	fun onlyFailedMatrixAttachmentsCanBeRemovedAcrossRefresh() {
+		val server = listOf(messageItem("server"))
+		for (type in listOf(ConnectorMessageType.PHOTO, ConnectorMessageType.FILE)) {
+			val pending = ConnectorConversationMessageListState(server)
+				.beginMediaSend(ConnectorSources.MATRIX, "!room:example.org", type)
+			val id = pending.localEchoes.single().item.stableId
+			val sent = pending.completeSend(id, true)
+			assertTrue(pending === pending.removeFailedSend(id))
+			assertTrue(sent === sent.removeFailedSend(id))
+
+			val removed = pending.completeSend(id, false).removeFailedSend(id)
+			assertEquals(server, removed.messages)
+			assertTrue(removed.localEchoes.isEmpty())
+			assertEquals(server, removed.reconcile(server).messages)
+
+			val telegram = ConnectorConversationMessageListState()
+				.beginMediaSend(ConnectorSources.TELEGRAM, "thread", type)
+			val telegramId = telegram.localEchoes.single().item.stableId
+			val failed = telegram.completeSend(telegramId, false)
+			assertTrue(failed === failed.removeFailedSend(telegramId))
 		}
 	}
 

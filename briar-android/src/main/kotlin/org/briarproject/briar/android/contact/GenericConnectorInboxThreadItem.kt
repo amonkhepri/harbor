@@ -25,6 +25,7 @@ data class GenericConnectorInboxThreadItem(
 	override val isDirect: Boolean? = null,
 	override val previewMediaKind: ConnectorMediaKind? = null,
 	override val isMuted: Boolean? = null,
+	override val previewSenderLabel: String? = null,
 ) : ConnectorInboxThreadItem {
 
 	constructor(thread: ConnectorThread, isMuted: Boolean? = null) : this(
@@ -41,6 +42,7 @@ data class GenericConnectorInboxThreadItem(
 		thread.isDirect,
 		thread.latestMediaKind,
 		isMuted,
+		thread.latestSenderLabel,
 	)
 }
 

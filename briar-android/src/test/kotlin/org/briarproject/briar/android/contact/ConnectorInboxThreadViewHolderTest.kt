@@ -345,7 +345,7 @@ class ConnectorInboxThreadViewHolderTest {
 	}
 
 	@Test
-	fun longPressCopiesRoomIdOfJoinedMatrixRowsOnlyAcrossRecycling() {
+	fun longPressCopiesRoomIdOfMatrixRowsOnlyAcrossRecycling() {
 		val controller = Robolectric.buildActivity(Activity::class.java)
 		val activity = controller.get()
 		activity.setTheme(R.style.BriarTheme)
@@ -363,7 +363,6 @@ class ConnectorInboxThreadViewHolderTest {
 		fun clip() = clipboard.primaryClip!!.getItemAt(0).text.toString()
 		val room = matrixItem(null).copy(connectorThreadId = "!first:example.org")
 		val others = listOf(
-			room.copy(isInvited = true),
 			room.copy(connectorSource = ConnectorSources.TELEGRAM),
 			room.copy(connectorSource = ConnectorSource("messenger", "Messenger")),
 		)
@@ -384,7 +383,7 @@ class ConnectorInboxThreadViewHolderTest {
 		assertEquals(1, clicks)
 		assertEquals("untouched", clip())
 		val menu = holder.copyMenu!!.menu
-		assertEquals(1, menu.size())
+		assertEquals(2, menu.size())
 		assertEquals("Copy room ID", menu.getItem(0).title.toString())
 		assertTrue(menu.performIdentifierAction(menu.getItem(0).itemId, 0))
 		assertEquals("!first:example.org", clip())
@@ -404,13 +403,13 @@ class ConnectorInboxThreadViewHolderTest {
 		assertTrue(view.performLongClick())
 		val unreadMenu = holder.copyMenu!!.menu
 		assertEquals("Copy room ID", unreadMenu.getItem(0).title.toString())
-		assertEquals("Mark unread", unreadMenu.getItem(1).title.toString())
-		assertTrue(unreadMenu.performIdentifierAction(unreadMenu.getItem(1).itemId, 0))
+		assertEquals("Mark unread", unreadMenu.getItem(2).title.toString())
+		assertTrue(unreadMenu.performIdentifierAction(unreadMenu.getItem(2).itemId, 0))
 		assertEquals(listOf("!first:example.org"), marked)
 		assertEquals(1, clicks)
 		allowed = false
 		assertTrue(view.performLongClick())
-		assertEquals(1, holder.copyMenu!!.menu.size())
+		assertEquals(2, holder.copyMenu!!.menu.size())
 		allowed = true
 		for (other in others) {
 			bindMark(room)
@@ -427,17 +426,17 @@ class ConnectorInboxThreadViewHolderTest {
 		bindRead()
 		assertTrue(view.performLongClick())
 		val readMenu = holder.copyMenu!!.menu
-		assertEquals("Mark read", readMenu.getItem(1).title.toString())
-		assertTrue(readMenu.performIdentifierAction(readMenu.getItem(1).itemId, 0))
+		assertEquals("Mark read", readMenu.getItem(2).title.toString())
+		assertTrue(readMenu.performIdentifierAction(readMenu.getItem(2).itemId, 0))
 		assertEquals(listOf("!first:example.org"), readRooms)
 		unread = false
 		bindRead()
 		assertTrue(view.performLongClick())
-		assertEquals(1, holder.copyMenu!!.menu.size())
+		assertEquals(2, holder.copyMenu!!.menu.size())
 		// A request that fails after this bind restores the action without a rebind.
 		unread = true
 		assertTrue(view.performLongClick())
-		assertEquals(2, holder.copyMenu!!.menu.size())
+		assertEquals(3, holder.copyMenu!!.menu.size())
 
 		val leftRooms = mutableListOf<String>()
 		fun bindLeave(item: ConnectorInboxThreadItem) =
@@ -447,11 +446,12 @@ class ConnectorInboxThreadViewHolderTest {
 		bindLeave(room)
 		assertTrue(view.performLongClick())
 		val leaveMenu = holder.copyMenu!!.menu
-		assertEquals("Leave room", leaveMenu.getItem(1).title.toString())
-		assertTrue(leaveMenu.performIdentifierAction(leaveMenu.getItem(1).itemId, 0))
+		assertEquals("Leave room", leaveMenu.getItem(2).title.toString())
+		assertTrue(leaveMenu.performIdentifierAction(leaveMenu.getItem(2).itemId, 0))
 		assertEquals(listOf("!first:example.org"), leftRooms)
 		bindLeave(FakeConnectorInboxThreadItem(ConnectorSources.MATRIX, "!i:e", isInvited = true))
-		assertFalse(view.performLongClick())
+		assertTrue(view.performLongClick())
+		assertNull(holder.copyMenu!!.menu.findItem(R.string.connector_leave_room))
 
 		val toggled = mutableListOf<Boolean?>()
 		var canMute = true
@@ -461,19 +461,19 @@ class ConnectorInboxThreadViewHolderTest {
 			}
 		bindMute(room.copy(isMuted = null))
 		assertTrue(view.performLongClick())
-		assertEquals(1, holder.copyMenu!!.menu.size())
+		assertEquals(2, holder.copyMenu!!.menu.size())
 		for ((muted, label) in listOf(false to "Mute", true to "Unmute")) {
 			bindMute(room.copy(isMuted = muted))
 			assertTrue(view.performLongClick())
 			val muteMenu = holder.copyMenu!!.menu
-			assertEquals(2, muteMenu.size())
-			assertEquals(label, muteMenu.getItem(1).title.toString())
-			assertTrue(muteMenu.performIdentifierAction(muteMenu.getItem(1).itemId, 0))
+			assertEquals(3, muteMenu.size())
+			assertEquals(label, muteMenu.getItem(2).title.toString())
+			assertTrue(muteMenu.performIdentifierAction(muteMenu.getItem(2).itemId, 0))
 		}
 		assertEquals(listOf(false, true), toggled)
 		canMute = false
 		assertTrue(view.performLongClick())
-		assertEquals(1, holder.copyMenu!!.menu.size())
+		assertEquals(2, holder.copyMenu!!.menu.size())
 		canMute = true
 		var dismissed = false
 		bindMute(room.copy(isMuted = false))
@@ -481,6 +481,35 @@ class ConnectorInboxThreadViewHolderTest {
 		holder.copyMenu!!.setOnDismissListener { dismissed = true }
 		bindMute(room.copy(isMuted = true))
 		assertTrue(dismissed)
+
+		val invitation = room.copy(isInvited = true, isMuted = true)
+		dismissed = false
+		assertTrue(view.performLongClick())
+		holder.copyMenu!!.setOnDismissListener { dismissed = true }
+		fun bindInvitation(item: ConnectorInboxThreadItem) {
+			val unexpected: (ConnectorInboxThreadItem) -> Unit = { error("Unexpected action") }
+			holder.bind(
+				item, { _, _ -> clicks++ }, unexpected, { true }, unexpected, { true },
+				unexpected, { true }, unexpected, { true },
+			)
+		}
+		bindInvitation(invitation)
+		assertTrue(dismissed)
+		assertTrue(view.performLongClick())
+		val inviteMenu = holder.copyMenu!!.menu
+		assertEquals(1, inviteMenu.size())
+		assertTrue(inviteMenu.performIdentifierAction(R.string.matrix_inbox_copy_room_id, 0))
+		assertEquals(invitation.connectorThreadId, clip())
+
+		assertTrue(view.performLongClick())
+		dismissed = false
+		holder.copyMenu!!.setOnDismissListener { dismissed = true }
+		bindInvitation(invitation.copy(connectorThreadId = "!other:example.org"))
+		assertTrue(dismissed)
+		assertTrue(view.performLongClick())
+		bind(room.copy(connectorSource = ConnectorSources.TELEGRAM))
+		assertFalse(view.isLongClickable)
+		assertFalse(view.performLongClick())
 	}
 
 	@After

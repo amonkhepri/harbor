@@ -6,15 +6,20 @@ import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.accessibility.AccessibilityManager
+import android.webkit.MimeTypeMap
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -36,6 +41,7 @@ import org.briarproject.briar.android.activity.BriarActivity
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executor
 import javax.inject.Inject
 
@@ -50,6 +56,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		internal const val EXTRA_IMAGE_PATH = "connector.IMAGE_PATH"
 		internal const val MAX_IMAGE_DIMENSION = 2048
 		private const val STATE_QUARTER_TURNS = "connector.QUARTER_TURNS"
+		private const val PREF_FOLLOW_SYSTEM = "connector.FOLLOW_SYSTEM_BACKDROP"
 		private const val PREF_LIGHT_BACKDROP = "connector.LIGHT_BACKDROP"
 
 		/** The downloader stages each attachment as `<random UUID>_<name>`. */
@@ -173,30 +180,82 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	/** The default preferences are cleared when the account is deleted. */
 	private val preferences by lazy { PreferenceManager.getDefaultSharedPreferences(this) }
-	internal val lightBackdrop: Boolean
+	private val followsSystem: Boolean
+		get() = preferences.getBoolean(PREF_FOLLOW_SYSTEM, false)
+	private val fixedLight: Boolean
 		get() = preferences.getBoolean(PREF_LIGHT_BACKDROP, false)
+	internal val lightBackdrop: Boolean
+		get() {
+			if (!followsSystem) return fixedLight
+			// AppCompat can override night mode for the activity independently of the device.
+			val mode = Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+			return mode == Configuration.UI_MODE_NIGHT_NO
+		}
 	private val saveFile by lazy { ViewModelProvider(this)[ConnectorSaveFileState::class.java] }
 	private val saveLauncher =
 		registerForActivityResult(StartActivityForResult(), ::onSaveDocumentResult)
 	internal var saveResolver: ContentResolver? = null
+	private val accessibility by lazy {
+		getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+	}
+	private val touchExplorationListener =
+		AccessibilityManager.TouchExplorationStateChangeListener { showToolbar() }
+
+	override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+		if (BuildConfig.MATRIX_CONNECTOR_ENABLED &&
+			loaded != null &&
+			event.hasNoModifiers() &&
+			event.repeatCount == 0
+		) {
+			when (keyCode) {
+				KeyEvent.KEYCODE_R -> viewer.rotateQuarterTurn()
+				KeyEvent.KEYCODE_0 -> findViewById<PhotoView>(R.id.connectorImageView).fitImage()
+				else -> return super.onKeyDown(keyCode, event)
+			}
+			return true
+		}
+		return super.onKeyDown(keyCode, event)
+	}
 
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		super.onCreateOptionsMenu(menu)
 		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) {
 			menu.addImageFit(loaded) { findViewById<PhotoView>(R.id.connectorImageView).fitImage() }
+			if (loaded != null) {
+				menu.addImageZoom(findViewById(R.id.connectorImageView))
+			}
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
-			menu.addImageBackdrop(loaded, lightBackdrop, ::toggleBackdrop)
+			addBackdropOptions(menu, loaded)
 			menu.addImageDetails(this, loaded)
 			menu.addImageShare(viewer.image.value as? ImageState.Loaded, ::shareImage)
+			menu.addImageCopy(viewer.image.value as? ImageState.Loaded, ::copyImage)
 			menu.addImageSave(viewer.image.value, stagedSource(), ::saveCopy)
 		}
 		return true
 	}
 
+	internal fun addBackdropOptions(menu: Menu, image: ImageState.Loaded?) {
+		if (image == null) return
+		menu.addImageBackdrop(image, fixedLight, enabled = !followsSystem, onToggle = ::toggleBackdrop)
+		val label = R.string.matrix_image_follow_system
+		menu.add(Menu.NONE, label, Menu.NONE, label).apply {
+			isCheckable = true
+			isChecked = followsSystem
+			setOnMenuItemClickListener {
+				preferences.edit().putBoolean(PREF_FOLLOW_SYSTEM, !followsSystem).apply()
+				refreshBackdrop()
+				true
+			}
+		}
+	}
+
 	internal fun toggleBackdrop() {
-		val light = !lightBackdrop
-		preferences.edit().putBoolean(PREF_LIGHT_BACKDROP, light).apply()
-		findViewById<View>(R.id.connectorImageRoot).showBackdrop(light)
+		preferences.edit().putBoolean(PREF_LIGHT_BACKDROP, !fixedLight).apply()
+		refreshBackdrop()
+	}
+
+	private fun refreshBackdrop() {
+		findViewById<View>(R.id.connectorImageRoot).showBackdrop(lightBackdrop)
 		invalidateOptionsMenu()
 	}
 
@@ -224,11 +283,33 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			loaded = image as? ImageState.Loaded
 			photoView.showImage(loaded?.bitmap)
 			invalidateOptionsMenu()
+			showToolbar()
 		}
+		photoView.setOnViewTapListener { _, _, _ -> toggleToolbar() }
+		accessibility.addTouchExplorationStateChangeListener(touchExplorationListener)
 		saveFile.result.observe(this, ::onSaveResult)
 		val file = stagedSource()
 		viewer.restoredQuarterTurns = state?.getInt(STATE_QUARTER_TURNS) ?: 0
 		viewer.load(file, ioExecutor)
+	}
+
+	private fun toggleToolbar() {
+		// A hidden toolbar would be out of reach of a screen reader.
+		if (accessibility.isTouchExplorationEnabled) return
+		viewer.toolbarHidden = !viewer.toolbarHidden
+		showToolbar()
+	}
+
+	private fun showToolbar() {
+		val hidden = viewer.toolbarHidden &&
+			viewer.image.value !is ImageState.Failed &&
+			!accessibility.isTouchExplorationEnabled
+		findViewById<View>(R.id.toolbar).visibility = if (hidden) View.GONE else View.VISIBLE
+	}
+
+	override fun onDestroy() {
+		accessibility.removeTouchExplorationStateChangeListener(touchExplorationListener)
+		super.onDestroy()
 	}
 
 	private fun stagedSource() = stagedImageFile(cacheDir, intent.getStringExtra(EXTRA_IMAGE_PATH))
@@ -236,7 +317,17 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	private fun attachmentName(staged: File) = staged.name.replaceFirst(STAGING_PREFIX, "")
 
 	/** Shares the staged file as downloaded, without the viewer's rotation. */
-	internal fun shareImage(mimeType: String?) {
+	internal fun shareImage(mimeType: String?) = withSharableImage(mimeType, action = ::sendImage)
+
+	/** Puts a copy of the staged file on the clipboard, without the viewer's rotation. */
+	internal fun copyImage(mimeType: String?, sdkInt: Int = Build.VERSION.SDK_INT) =
+		withSharableImage(mimeType, ::stageCopy) { copy, type -> clipImage(copy, type, sdkInt) }
+
+	private fun withSharableImage(
+		mimeType: String?,
+		prepare: (File, String) -> File? = { source, _ -> source },
+		action: (File, String) -> Unit,
+	) {
 		val source = stagedSource()?.takeIf { it.isFile }
 			?: return showShareError(R.string.connector_downloaded_file_unavailable)
 		val type = ConnectorCachedFileCopy.mimeType(mimeType, source.name)
@@ -246,12 +337,13 @@ class ConnectorImageViewerActivity : BriarActivity() {
 				// Refuse what the timeline's Share refuses; this reads the file.
 				val executable =
 					ConnectorConversationActivity.isExecutable(source, type, extension)
+				val file = if (executable) null else prepare(source, type)
 				runOnUiThread {
 					if (isFinishing || isDestroyed) return@runOnUiThread
-					if (executable) {
+					if (file == null) {
 						showShareError(R.string.error_start_activity)
 					} else {
-						sendImage(source, type)
+						action(file, type)
 					}
 				}
 			}
@@ -261,8 +353,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	private fun sendImage(source: File, type: String) {
 		if (!source.isFile) return showShareError(R.string.connector_downloaded_file_unavailable)
 		try {
-			val authority = "${applicationContext.packageName}.connector.fileprovider"
-			val uri = FileProvider.getUriForFile(this, authority, source)
+			val uri = providerUri(source)
 			val send = Intent(Intent.ACTION_SEND).setType(type)
 				.putExtra(Intent.EXTRA_STREAM, uri)
 				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -276,6 +367,45 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			showShareError(R.string.error_start_activity)
 		} catch (e: SecurityException) {
 			showShareError(R.string.error_start_activity)
+		}
+	}
+
+	private fun providerUri(source: File) = FileProvider.getUriForFile(
+		this,
+		"${applicationContext.packageName}.connector.fileprovider",
+		source,
+	)
+
+	/** The staged file goes with its conversation, so the clipboard gets its own copy. */
+	private fun stageCopy(source: File, type: String): File? {
+		var name = ConnectorCachedFileCopy.suggestedName(attachmentName(source), type)
+		// The provider types a file by its extension, and the composer only pastes images.
+		if (!ConnectorCachedFileCopy.mimeType(null, name).startsWith("image/")) {
+			MimeTypeMap.getSingleton().getExtensionFromMimeType(type)?.let { name += ".$it" }
+		}
+		val root = ConnectorConversationActivity.clipboardDir(cacheDir)
+		return runCatching { source.copyTo(File(root, "${UUID.randomUUID()}/$name")) }.getOrNull()
+	}
+
+	/** The system grants the pasting app read access to the clip's content URI. */
+	private fun clipImage(source: File, type: String, sdkInt: Int) {
+		if (!source.isFile) return showShareError(R.string.connector_downloaded_file_unavailable)
+		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+		try {
+			val item = ClipData.Item(providerUri(source))
+			clipboard.setPrimaryClip(ClipData(null, arrayOf(type), item))
+		} catch (e: IllegalArgumentException) {
+			return showShareError(R.string.error_start_activity)
+		} catch (e: SecurityException) {
+			return showShareError(R.string.error_start_activity)
+		}
+		// Only one image is on the clipboard, so earlier copies can go.
+		source.parentFile?.parentFile?.listFiles()
+			?.filter { it != source.parentFile }
+			?.forEach { it.deleteRecursively() }
+		// Android 13 and later confirm clipboard writes themselves.
+		if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+			Toast.makeText(this, R.string.matrix_image_copied, Toast.LENGTH_SHORT).show()
 		}
 	}
 
@@ -354,6 +484,31 @@ internal fun Menu.addImageFit(image: ImageState.Loaded?, onFit: () -> Unit) {
 	}
 }
 
+internal fun Menu.addImageZoom(photo: PhotoView) {
+	if (photo.drawable == null) return
+
+	fun addStep(label: Int, zoomIn: Boolean) {
+		add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
+			if (photo.drawable == null) return@setOnMenuItemClickListener false
+			// A pinch can leave the scale anywhere between the configured levels.
+			val current = photo.scale
+			// Animated zoom can finish slightly above or below the requested level.
+			val tolerance = 0.001f
+			val target = when {
+				zoomIn && current < photo.mediumScale - tolerance -> photo.mediumScale
+				zoomIn -> photo.maximumScale
+				current > photo.mediumScale + tolerance -> photo.mediumScale
+				else -> photo.minimumScale
+			}
+			if (target != current) photo.setScale(target, false)
+			true
+		}
+	}
+
+	addStep(R.string.matrix_image_zoom_in, true)
+	addStep(R.string.matrix_image_zoom_out, false)
+}
+
 internal fun Menu.addImageRotate(image: ImageState.Loaded?, onRotate: () -> Unit) {
 	if (image == null) return
 	add(R.string.matrix_image_rotate).setOnMenuItemClickListener {
@@ -369,11 +524,13 @@ internal fun View.showBackdrop(light: Boolean) =
 internal fun Menu.addImageBackdrop(
 	image: ImageState.Loaded?,
 	light: Boolean,
+	enabled: Boolean = true,
 	onToggle: () -> Unit,
 ) {
 	if (image == null) return
 	add(R.string.matrix_image_light_background).apply {
 		isCheckable = true
+		isEnabled = enabled
 		isChecked = light
 		setOnMenuItemClickListener {
 			onToggle()
@@ -386,6 +543,14 @@ internal fun Menu.addImageShare(image: ImageState.Loaded?, onShare: (String?) ->
 	if (image == null) return
 	add(R.string.share_button).setOnMenuItemClickListener {
 		onShare(image.mimeType)
+		true
+	}
+}
+
+internal fun Menu.addImageCopy(image: ImageState.Loaded?, onCopy: (String?) -> Unit) {
+	if (image == null) return
+	add(R.string.matrix_image_copy).setOnMenuItemClickListener {
+		onCopy(image.mimeType)
 		true
 	}
 }
@@ -458,6 +623,9 @@ internal class ConnectorImageViewerState(
 	) -> ImageState.Loaded? = { ConnectorImageViewerActivity.decodeImage(it) },
 ) : ViewModel() {
 	val image = MutableLiveData<ImageState>()
+
+	/** Kept across rotation; the error state and touch exploration override it. */
+	var toolbarHidden = false
 
 	/** Session rotation from saved state, applied when a new viewer decodes the image. */
 	var restoredQuarterTurns = 0

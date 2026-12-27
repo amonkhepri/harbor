@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<item name="connectorForwardEncryptedOnly" type="id" />
+	<string name="connector_forward_encrypted_only">Encrypted rooms only</string>
+</resources>

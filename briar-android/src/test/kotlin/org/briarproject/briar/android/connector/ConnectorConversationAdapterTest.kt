@@ -1003,7 +1003,7 @@ class ConnectorConversationAdapterTest {
 	}
 
 	@Test
-	fun removeFailedActionIsOfferedOnlyForFailedMatrixTextEchoes() {
+	fun removeFailedActionIsOfferedForFailedMatrixTextAndAttachments() {
 		val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
 		val parent = FrameLayout(activity)
 		val view = LayoutInflater.from(activity)
@@ -1043,6 +1043,15 @@ class ConnectorConversationAdapterTest {
 		)
 		menu.performIdentifierAction(action, 0)
 		assertEquals(failed, removed)
+
+		for (type in listOf(ConnectorMessageType.PHOTO, ConnectorMessageType.FILE)) {
+			holder.recycle()
+			val attachment = failed.copy(type = type, text = "")
+			holder.bind(attachment)
+			assertTrue(view.performLongClick())
+			assertTrue(holder.latestPopupMenu!!.menu.performIdentifierAction(action, 0))
+			assertEquals(attachment, removed)
+		}
 
 		val others = listOf(
 			failed.copy(localEchoStatus = ConnectorLocalEchoStatus.PENDING),

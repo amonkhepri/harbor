@@ -227,7 +227,8 @@ class ConnectorSaveFileTest {
 	}
 
 	@Config(qualifiers = "w320dp-h640dp")
-	@Test fun downloadedFilesRowTargetsAreReachableWithDpad() {
+	@Test
+	fun downloadedFilesRowTargetsAreReachableWithDpad() {
 		val a = buildActivity(ConnectorSaveFileState())
 		seed(a, "report.pdf")
 		val connector = Mockito.mock(ReadOnlyConnector::class.java)
@@ -276,11 +277,13 @@ class ConnectorSaveFileTest {
 		val (fileB, itemB) = seed(a, "beta.pdf", "\$m2")
 		field("messageState").set(a, ConnectorConversationMessageListState(listOf(itemA, itemB)))
 		val multiRow = showWithLabelFocused()
-		press(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
+		repeat(5) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
 		val nextRow = a.activeDownloadedFilesDialog!!.listView!!.getChildAt(1)
 		Assert.assertTrue((nextRow as android.view.ViewGroup).getChildAt(0).isFocused)
 		press(KeyEvent.KEYCODE_DPAD_UP)
-		Assert.assertTrue(multiRow.getChildAt(2).isFocused)
+		Assert.assertTrue(multiRow.getChildAt(4).isFocused)
+		press(KeyEvent.KEYCODE_DPAD_UP)
+		Assert.assertTrue(multiRow.getChildAt(3).isFocused)
 		press(KeyEvent.KEYCODE_DPAD_CENTER)
 		Assert.assertFalse(fileB.exists())
 		Assert.assertTrue(fileA.exists())
@@ -305,7 +308,7 @@ class ConnectorSaveFileTest {
 		fun clickRemove(rowIndex: Int = 0) {
 			val row = a.activeDownloadedFilesDialog!!.listView!!.getChildAt(rowIndex)
 				as android.view.ViewGroup
-			(row.getChildAt(2) as android.widget.Button).performClick()
+			(row.getChildAt(3) as android.widget.Button).performClick()
 			looper.idle()
 		}
 
@@ -333,7 +336,7 @@ class ConnectorSaveFileTest {
 		a.showDownloadedFiles()
 		looper.idle()
 		val dialogList = a.activeDownloadedFilesDialog!!.listView!!
-		val removeBtn = (dialogList.getChildAt(0) as android.view.ViewGroup).getChildAt(2)
+		val removeBtn = (dialogList.getChildAt(0) as android.view.ViewGroup).getChildAt(3)
 			as android.widget.Button
 		Assert.assertEquals(a.getString(R.string.connector_downloaded_remove), removeBtn.text)
 		Assert.assertEquals(

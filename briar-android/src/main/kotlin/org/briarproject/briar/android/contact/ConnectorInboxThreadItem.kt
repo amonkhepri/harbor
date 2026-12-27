@@ -18,6 +18,9 @@ interface ConnectorInboxThreadItem : InboxThreadItem {
 
 	val isLastMessageOutgoing: Boolean
 
+	val previewSenderLabel: String?
+		get() = null
+
 	val unreadCount: Int?
 		get() = null
 	val isMarkedUnread: Boolean?

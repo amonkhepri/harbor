@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_share_encryption_encrypted">Room encryption: encrypted</string>
+	<string name="matrix_share_encryption_plain">Room encryption: not encrypted</string>
+	<string name="matrix_share_encryption_unknown">Room encryption: unknown</string>
+</resources>
