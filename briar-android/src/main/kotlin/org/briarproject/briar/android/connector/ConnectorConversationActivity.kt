@@ -874,6 +874,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var sendButton: Button
 	private lateinit var attachButton: ImageButton
 	private var sendInFlight = false
+	private var roomGeneration = 0
+	private var sendResultSnackbar: Snackbar? = null
 	private val draftRestoreListener: (String?) -> Unit = { showRestoredDraft(it) }
 	private val pendingUnsent = mutableListOf<ConnectorDraftStore.Unsent>()
 	private val unsentListener: (ConnectorDraftStore.Unsent) -> Unit = {
@@ -1328,12 +1330,21 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (switching) pendingUnsent.clear()
 		intent = newIntent
 		if (switching) {
+			roomGeneration++
+			sendResultSnackbar?.dismiss()
+			sendResultSnackbar = null
+			pendingImageEchoId = null
 			activeImageSourceDialog?.dismiss()
 			activeImageSourceDialog = null
-			if (::imageUpload.isInitialized) imageUpload.clearCaptures()
+			if (::imageUpload.isInitialized) imageUpload.resetForRoomSwitch()
 			fileUpload.discard()
 			discardUnconfirmedAttachment()
 			setReplyTarget(null)
+			sendInFlight = ::fileUpload.isInitialized &&
+				(
+					fileUpload.status.value == ConnectorFileUploadState.Status.PICKING ||
+						fileUpload.status.value == ConnectorFileUploadState.Status.SENDING
+					)
 			stopRoomObserver()
 			stopTypingObserver()
 			dayPicker?.dismiss()
@@ -1428,6 +1439,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			retryOwner.invalidate()
 			unseenMessageIds.clear()
 			updateComposeBarVisibility()
+			if (::composeText.isInitialized) setComposeEnabled(!sendInFlight)
 			submitMessageState(ConnectorConversationMessageListState())
 			loadMessages(isInitialOpen = true)
 			invalidateOptionsMenu()
@@ -2870,6 +2882,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeImageSourceDialog?.dismiss()
 		activeImageSourceDialog = null
 		if (isFinishing && ::imageUpload.isInitialized) imageUpload.clearCaptures()
+		sendResultSnackbar?.dismiss()
+		sendResultSnackbar = null
 		forwardFailedSnackbar?.dismiss()
 		forwardFailedSnackbar = null
 		editFailedSnackbar?.dismiss()
@@ -4046,6 +4060,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		)
 		val echoId = messageState.localEchoes.last().item.stableId
 		val activeThreadId = threadId
+		val reply = replySender
+		val generation = roomGeneration
 
 		// The composer is gone, so keep failed text for the next visit to this room (MX-277).
 		fun keepUnsentText() {
@@ -4054,11 +4070,15 @@ class ConnectorConversationActivity : BriarActivity() {
 					.restoreUnsentDraft(sourceId, activeThreadId, composed, sendNumber, target)
 			}
 		}
+
+		fun switchedRoom() =
+			generation != roomGeneration || connector !== owner || threadId != activeThreadId
+
 		try {
 			ioExecutor.execute {
-				val sent = sendTextOrReply(sender, activeThreadId, replyToId, text)
+				val sent = sendTextOrReply(sender, reply, activeThreadId, replyToId, text)
 				runOnUiThread {
-					if (isFinishing || isDestroyed) {
+					if (isFinishing || isDestroyed || switchedRoom()) {
 						if (!sent) keepUnsentText()
 						return@runOnUiThread
 					}
@@ -4069,8 +4089,9 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 			}
 		} catch (_: RuntimeException) {
-			if (isFinishing || isDestroyed) {
-				sendInFlight = false
+			val switched = switchedRoom()
+			if (isFinishing || isDestroyed || switched) {
+				if (!switched) sendInFlight = false
 				keepUnsentText()
 				return
 			}
@@ -4082,11 +4103,11 @@ class ConnectorConversationActivity : BriarActivity() {
 	/** Sends a reply when [replyToId] is set, otherwise ordinary text (MX-057). */
 	private fun sendTextOrReply(
 		sender: ConnectorTextSender,
+		reply: ConnectorReplySender?,
 		threadId: String,
 		replyToId: String?,
 		text: String,
 	): Boolean = try {
-		val reply = replySender
 		when {
 			replyToId == null -> sender.sendText(threadId, text)
 			reply == null -> false
@@ -4249,7 +4270,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val tag = ConnectorAttachmentConfirmDialogFragment.TAG
 		(supportFragmentManager.findFragmentByTag(tag) as? DialogFragment)
 			?.dismissAllowingStateLoss()
-		imageUpload.discardUnconfirmed()
+		if (::imageUpload.isInitialized) imageUpload.discardUnconfirmed()
 		onAttachmentCancelled(isImage = false)
 	}
 
@@ -4501,11 +4522,13 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (!isRetry) imageUpload.discardUnconfirmed()
 			return
 		}
+		val uploadId = imageUpload.currentUploadId()
 		val sender = imageSender
 		if (!canSendImage() || sender == null) {
-			imageUpload.complete(false)
+			imageUpload.complete(false, uploadId)
 			return
 		}
+		val isCaptured = imageUpload.isCapturedUpload(uri.toString())
 		sendInFlight = true
 		setComposeEnabled(false)
 		submitMessageState(
@@ -4517,26 +4540,31 @@ class ConnectorConversationActivity : BriarActivity() {
 			ioExecutor.execute {
 				var sent = false
 				try {
-					sent = sendPickedImage(sender, activeThreadId, uri)
+					sent = sendPickedImage(sender, activeThreadId, uri, isCaptured)
 				} catch (e: IOException) {
 					sent = false
 				} catch (e: RuntimeException) {
 					sent = false
 				} finally {
-					imageUpload.finishIo(sent)
+					imageUpload.finishIo(sent, uploadId)
 				}
-				runOnUiThread { imageUpload.complete(sent) }
+				runOnUiThread { imageUpload.complete(sent, uploadId) }
 			}
 		} catch (_: RuntimeException) {
-			imageUpload.complete(false)
+			imageUpload.complete(false, uploadId)
 		}
 	}
 
-	private fun sendPickedImage(sender: ConnectorImageSender, threadId: String, uri: Uri): Boolean {
+	private fun sendPickedImage(
+		sender: ConnectorImageSender,
+		threadId: String,
+		uri: Uri,
+		isCaptured: Boolean = false,
+	): Boolean {
 		val rawMime = contentResolver.getType(uri)
 		val mimeType = when {
 			rawMime?.startsWith("image/") == true -> rawMime
-			::imageUpload.isInitialized && imageUpload.isCapturedUpload(uri.toString()) -> "image/jpeg"
+			isCaptured -> "image/jpeg"
 			else -> rawMime ?: return false
 		}
 		val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
@@ -4648,11 +4676,11 @@ class ConnectorConversationActivity : BriarActivity() {
 				restoreDraft(null)
 			}
 			if (!clearComposeText) {
-				BriarSnackbarBuilder().make(
+				sendResultSnackbar = BriarSnackbarBuilder().make(
 					composeBar,
 					R.string.connector_image_sent,
 					Snackbar.LENGTH_SHORT,
-				).show()
+				).also { it.show() }
 			}
 			loadMessages(showLoading = false)
 		} else {
@@ -4661,15 +4689,18 @@ class ConnectorConversationActivity : BriarActivity() {
 				imageUpload.discardUploadCapture()
 			}
 			if (expired) loadMessages(showLoading = false)
+			val generation = roomGeneration
 			val snackbar = BriarSnackbarBuilder()
 			if (expired) {
 				snackbar.setAction(R.string.connector_reconnect) { launchReconnect() }
 			} else if (!clearComposeText) {
 				snackbar.setAction(R.string.connector_image_retry) {
-					startImageUpload(imageUpload.pendingImage?.let(Uri::parse), isRetry = true)
+					if (generation == roomGeneration && !isFinishing && !isDestroyed) {
+						startImageUpload(imageUpload.pendingImage?.let(Uri::parse), isRetry = true)
+					}
 				}
 			}
-			snackbar.make(
+			sendResultSnackbar = snackbar.make(
 				list,
 				when {
 					expired -> getString(R.string.connector_conversation_session_expired, sourceName)
@@ -4677,7 +4708,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					else -> getString(R.string.connector_image_failed)
 				},
 				if (clearComposeText) Snackbar.LENGTH_LONG else Snackbar.LENGTH_INDEFINITE,
-			).show()
+			).also { it.show() }
 		}
 	}
 
@@ -5404,6 +5435,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (inFlightRetryIds.contains(echoId)) return
 		val activeConnector = connector ?: return
 		val sender = textSender ?: return
+		val reply = replySender
 		val unavailable = !activeConnector.isEnabled() || !activeConnector.isAuthorized()
 		if (unavailable || isFinishing || isDestroyed) return
 		val activeThreadId = threadId
@@ -5442,7 +5474,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				} catch (e: RuntimeException) {
 					false
 				}
-				val sent = authorized && sendTextOrReply(sender, activeThreadId, replyToId, item.text)
+				val sent = authorized &&
+					sendTextOrReply(sender, reply, activeThreadId, replyToId, item.text)
 				runOnUiThread { finishRetry(sent) }
 			}
 		} catch (_: RuntimeException) {

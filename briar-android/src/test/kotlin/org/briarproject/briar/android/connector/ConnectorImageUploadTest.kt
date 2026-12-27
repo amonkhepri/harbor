@@ -482,6 +482,55 @@ class ConnectorImageUploadTest {
 		assertTrue(captureDirs(unauthorized).isEmpty())
 	}
 
+	@Test
+	@Config(sdk = [28], application = ConnectorConversationActivityTest.LifecycleApplication::class)
+	fun roomSwitchDropsPendingAndInFlightImageRetryForOldRoom() = with(AttachmentConfirmHarness()) {
+		fun switchTo(on: ActivityController<ConnectorConversationActivity>, nextRoom: String) {
+			ConnectorConversationActivity::class.java
+				.getDeclaredMethod("onNewIntent", Intent::class.java)
+				.apply { isAccessible = true }
+				.invoke(on.get(), intent(nextRoom))
+			ShadowLooper.idleMainLooper()
+		}
+
+		connector.succeed = false
+		val activity = openWithCamera()
+		pickImage(activity)
+		click(activity, DialogInterface.BUTTON_POSITIVE)
+		assertEquals(listOf(roomId), connector.sentImageThreads)
+		assertEquals(text(R.string.connector_image_failed), snackbarText(activity))
+
+		val room2 = "!second:example.org"
+		switchTo(activity, room2)
+		val state = androidx.lifecycle.ViewModelProvider(activity.get())[
+			ConnectorImageUploadState::class.java,
+		]
+		assertNull(state.pendingImage)
+		assertNull(snackbarText(activity))
+		assertTrue(attachButton(activity).isEnabled)
+
+		val pendingIo = mutableListOf<Runnable>()
+		capture(activity, Activity.RESULT_OK, byteArrayOf(7, 8, 9))
+		val previousExecutor = activity.get().ioExecutor
+		activity.get().ioExecutor = Executor(pendingIo::add)
+		click(activity, DialogInterface.BUTTON_POSITIVE)
+		assertEquals(1, pendingIo.size)
+		assertFalse(attachButton(activity).isEnabled)
+
+		val room3 = "!third:example.org"
+		switchTo(activity, room3)
+		assertTrue(attachButton(activity).isEnabled)
+		assertNull(state.pendingImage)
+		activity.get().ioExecutor = previousExecutor
+		while (pendingIo.isNotEmpty()) pendingIo.removeAt(0).run()
+		ShadowLooper.idleMainLooper()
+
+		assertEquals(listOf(roomId, room2), connector.sentImageThreads)
+		assertNull(state.pendingImage)
+		assertNull(snackbarText(activity))
+		assertTrue(captureDirs(activity).isEmpty())
+	}
+
 	private fun snackbarText(on: ActivityController<ConnectorConversationActivity>): String? =
 		on.get().findViewById<TextView>(com.google.android.material.R.id.snackbar_text)?.text?.toString()
 
@@ -664,6 +713,7 @@ internal class AttachmentConfirmHarness {
 		var imageSends = 0
 		var fileSends = 0
 		var lastImageBytes: ByteArray? = null
+		val sentImageThreads = mutableListOf<String>()
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
 		override fun isAuthorized() = authorized
@@ -677,6 +727,7 @@ internal class AttachmentConfirmHarness {
 			mimeType: String,
 		) = succeed.also {
 			lastImageBytes = imageBytes
+			sentImageThreads.add(threadId)
 			imageSends++
 		}
 		override fun prepareFileSend(threadId: String) =

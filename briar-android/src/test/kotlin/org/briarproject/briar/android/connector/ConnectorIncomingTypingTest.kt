@@ -72,13 +72,14 @@ class ConnectorIncomingTypingTest {
 			}
 		}
 
+		var sendResult = true
 		val sentTexts = mutableListOf<Pair<String, String>>()
 		val sentReplies = mutableListOf<Triple<String, String, String>>()
-		override fun sendText(threadId: String, text: String) = true.also {
+		override fun sendText(threadId: String, text: String) = sendResult.also {
 			sentTexts.add(threadId to text)
 		}
 		override fun sendReply(threadId: String, replyToMessageId: String, text: String) =
-			true.also { sentReplies.add(Triple(threadId, replyToMessageId, text)) }
+			sendResult.also { sentReplies.add(Triple(threadId, replyToMessageId, text)) }
 
 		val subscriptions = mutableListOf<FakeSubscription>()
 		val rooms = mutableListOf<RoomSub>()
@@ -161,6 +162,7 @@ class ConnectorIncomingTypingTest {
 		setField(activity, "attachButton", ImageButton(activity))
 		setField(activity, "fileButton", ImageButton(activity))
 		setField(activity, "fileUpload", ConnectorFileUploadState())
+		setField(activity, "imageUpload", ConnectorImageUploadState())
 		setField(activity, "findBar", FrameLayout(activity))
 		setField(activity, "findQuery", android.widget.EditText(activity))
 		setField(activity, "findCount", android.widget.TextView(activity))
@@ -293,6 +295,55 @@ class ConnectorIncomingTypingTest {
 			for (room in listOf("first", "second", "empty")) {
 				ConnectorDraftStore.clearDraft(source, room)
 			}
+		}
+	}
+
+	@Test fun failedInFlightTextSendAfterRoomSwitchKeepsDraftForOriginalRoom() {
+		val source = ConnectorSources.MATRIX_ID
+		val room1 = "!room1:matrix.org"
+		val room2 = "!room2:matrix.org"
+		val activity = createActivity(room1)
+		val compose = ConnectorConversationActivity::class.java.getDeclaredField("composeText")
+			.apply { isAccessible = true }.get(activity) as ConnectorComposeText
+		val sendButton = ConnectorConversationActivity::class.java.getDeclaredField("sendButton")
+			.apply { isAccessible = true }.get(activity) as Button
+		val onSend = ConnectorConversationActivity::class.java.getDeclaredMethod("onSendClicked")
+			.apply { isAccessible = true }
+		val target = ConnectorReplyTarget("event-1", "preview")
+		setField(activity, "replyBar", FrameLayout(activity))
+		setField(activity, "replyPreview", TextView(activity))
+		try {
+			fakeConnector.sendResult = false
+			activity.setReplyTarget(target)
+			compose.setText("unsent room1")
+			onSend.invoke(activity)
+			assertNull(ConnectorDraftStore.getDraft(source, room1))
+
+			navigate(activity, room2)
+			assertEquals("", compose.text.toString())
+			assertTrue(compose.isEnabled)
+			assertTrue(sendButton.isEnabled)
+
+			drainWork()
+
+			assertEquals("unsent room1", ConnectorDraftStore.getDraft(source, room1))
+			assertEquals(target, ConnectorDraftStore.getReply(source, room1))
+			assertNull(ConnectorDraftStore.getDraft(source, room2))
+			assertEquals("", compose.text.toString())
+			assertNull(replyTarget(activity))
+
+			fakeConnector.sendResult = true
+			onSend.invoke(activity)
+			drainWork()
+			assertTrue(fakeConnector.sentTexts.none { it.first == room2 })
+			assertTrue(fakeConnector.sentReplies.none { it.first == room2 })
+
+			navigate(activity, room1)
+			assertEquals("unsent room1", compose.text.toString())
+			assertEquals(target, replyTarget(activity))
+		} finally {
+			ConnectorDraftStore.clearDraft(source, room1)
+			ConnectorDraftStore.clearDraft(source, room2)
 		}
 	}
 
