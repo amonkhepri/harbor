@@ -571,7 +571,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val dismissed = AtomicBoolean()
 		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 			.setTitle(R.string.matrix_share_confirm_title)
-			.setMessage(question)
+			.setMessage(withEncryption(question, thread))
 			.setPositiveButton(action) { _, _ ->
 				if (!handled && !isFinishing && !isDestroyed) {
 					handled = true
@@ -631,22 +631,31 @@ class MatrixShareTargetActivity : BriarActivity() {
 					if (!isFinishing && !isDestroyed && activeConfirmDialog === dialog) {
 						val room = confirmDestination(thread)
 						val formatted = ConnectorFileMetadataFormatter.formatFileSize(this, size)
-						dialog.setMessage(
-							if (formatted == null) {
-								getString(R.string.matrix_share_file_confirm_name, name, room)
-							} else {
-								getString(
-									R.string.connector_attach_confirm_file_details,
-									name,
-									formatted,
-									room,
-								)
-							},
-						)
+						val question = if (formatted == null) {
+							getString(R.string.matrix_share_file_confirm_name, name, room)
+						} else {
+							getString(
+								R.string.connector_attach_confirm_file_details,
+								name,
+								formatted,
+								room,
+							)
+						}
+						dialog.setMessage(withEncryption(question, thread))
 					}
 				}
 			}
 		}
+	}
+
+	/** Appends what is known about the destination's encryption; no statement about trust. */
+	private fun withEncryption(question: String, thread: ConnectorThread): String {
+		val encryption = when (thread.isEncrypted) {
+			true -> R.string.matrix_share_encryption_encrypted
+			false -> R.string.matrix_share_encryption_plain
+			null -> R.string.matrix_share_encryption_unknown
+		}
+		return "$question\n\n${getString(encryption)}"
 	}
 
 	/** Takes no room in the dialog until a thumbnail has been decoded. */

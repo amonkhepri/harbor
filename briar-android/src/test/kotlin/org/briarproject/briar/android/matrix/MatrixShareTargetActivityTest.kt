@@ -213,7 +213,11 @@ class MatrixShareTargetActivityTest {
 	private fun confirmMessage(activity: MatrixShareTargetActivity): String {
 		val dialog = activity.getActiveConfirmDialog()
 		assertNotNull(dialog)
-		return dialog!!.findViewById<TextView>(android.R.id.message)!!.text.toString()
+		val text = dialog!!.findViewById<TextView>(android.R.id.message)!!.text.toString()
+		// The rooms here report no encryption state; MatrixSharePrivacyTest covers the others.
+		val suffix = "\n\n" + activity.getString(R.string.matrix_share_encryption_unknown)
+		assertTrue(text.endsWith(suffix))
+		return text.removeSuffix(suffix)
 	}
 
 	private fun confirmText(activity: MatrixShareTargetActivity) =
@@ -2074,7 +2078,8 @@ class MatrixShareTargetActivityTest {
 		tasks.removeAt(0).run()
 		shadowOf(activity.mainLooper).idle()
 		assertEquals(1, queries)
-		assertEquals(before, stale.findViewById<TextView>(android.R.id.message)!!.text.toString())
+		val staleText = stale.findViewById<TextView>(android.R.id.message)!!.text.toString()
+		assertEquals(before, staleText.substringBefore("\n\n"))
 		assertEquals(before, confirmMessage(activity))
 	}
 
