@@ -271,6 +271,22 @@ internal fun sortDownloadedFiles(
 	items
 }
 
+/** Choices of the Downloaded files type filter. */
+internal enum class DownloadedFileKind(val label: Int) {
+	ALL(R.string.matrix_downloaded_kind_all),
+	IMAGES(R.string.matrix_downloaded_kind_images),
+	OTHER(R.string.matrix_downloaded_kind_other),
+	;
+
+	/** Goes by the declared type only; a missing or malformed one counts as Other. */
+	fun matches(mimeType: String?): Boolean {
+		if (this == ALL) return true
+		val image = ConnectorFileMetadataFormatter.sanitizeMimeType(mimeType)
+			?.startsWith("image/", ignoreCase = true) == true
+		return image == (this == IMAGES)
+	}
+}
+
 internal fun loadedDownloadedFiles(
 	messages: List<ConnectorConversationMessageItem>,
 	threadId: String,
@@ -5752,8 +5768,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		fun applyFilter() {
 			val query = header.filter.text.toString().trim()
 			shown.clear()
-			sortDownloadedFiles(items, header.largestFirst.isChecked)
-				.filterTo(shown) { downloadedFileName(it).contains(query, ignoreCase = true) }
+			val kind = header.kind
+			sortDownloadedFiles(items, header.largestFirst.isChecked).filterTo(shown) {
+				kind.matches(it.attachment?.mimeType) &&
+					downloadedFileName(it).contains(query, ignoreCase = true)
+			}
 			rows.setNotifyOnChange(false)
 			rows.clear()
 			rows.addAll(shown.map(::formatDownloadedFileLabel))
@@ -5761,7 +5780,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			header.noMatches.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
 		}
 
-		// Covers every listed download, like Remove all; the name filter does not change it.
+		// Covers every listed download, like Remove all; the filters do not change it.
 		fun showTotal() {
 			val bytes = items.sumOf(::cachedDownloadedBytes)
 			val total = getString(
@@ -5830,6 +5849,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog.listView.itemsCanFocus = true
 		showTotal()
 		header.largestFirst.setOnCheckedChangeListener { _, _ -> if (!handled) applyFilter() }
+		header.kinds.setOnCheckedChangeListener { _, _ -> if (!handled) applyFilter() }
 		header.filter.addTextChangedListener(
 			object : TextWatcher {
 				override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -5848,7 +5868,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
 	}
 
-	/** Covers every loaded download of the room, including rows hidden by the name filter. */
+	/** Covers every loaded download of the room, including rows hidden by the filters. */
 	private fun confirmRemoveAllDownloads(room: String, owner: ReadOnlyConnector) {
 		if (!isDownloadedFilesSessionCurrent(room, owner)) return
 		val items = loadedDownloadedFiles(messageState.messages, room)
@@ -5896,7 +5916,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun showDownloadedFileNotice(message: CharSequence) =
 		Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
-	/** Title, name filter, size order and no-match notice above the Downloaded files rows. */
+	/** Title, filters, size order and no-match notice above the Downloaded files rows. */
 	private class DownloadedFilesHeader(context: Context) : LinearLayout(context) {
 		val filter = EditText(context).apply {
 			id = android.R.id.edit
@@ -5909,6 +5929,20 @@ class ConnectorConversationActivity : BriarActivity() {
 			setText(R.string.matrix_downloaded_sort_largest)
 			isSaveEnabled = false
 		}
+		val kinds = RadioGroup(context).apply {
+			orientation = HORIZONTAL
+			isSaveEnabled = false
+		}
+		private val kindButtons = DownloadedFileKind.values().associateWith { kind ->
+			RadioButton(context).apply {
+				id = View.generateViewId()
+				setText(kind.label)
+				isSaveEnabled = false
+				kinds.addView(this)
+			}
+		}
+		val kind: DownloadedFileKind
+			get() = kindButtons.entries.first { it.value.id == kinds.checkedRadioButtonId }.key
 		val title = TextView(context).apply {
 			id = android.R.id.title
 			TextViewCompat.setTextAppearance(this, R.style.TextAppearance_AppCompat_Title)
@@ -5929,6 +5963,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			filterRow.addView(largestFirst, WRAP_CONTENT, WRAP_CONTENT)
 			addView(title, MATCH_PARENT, WRAP_CONTENT)
 			addView(filterRow, MATCH_PARENT, WRAP_CONTENT)
+			kinds.check(kindButtons.getValue(DownloadedFileKind.ALL).id)
+			addView(kinds, MATCH_PARENT, WRAP_CONTENT)
 			addView(noMatches, MATCH_PARENT, WRAP_CONTENT)
 		}
 	}
