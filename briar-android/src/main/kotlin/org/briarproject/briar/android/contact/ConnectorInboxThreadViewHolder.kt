@@ -11,6 +11,7 @@ import android.content.res.Resources
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.PersistableBundle
 import android.view.View
 import android.widget.ImageView
@@ -21,6 +22,10 @@ import androidx.annotation.UiThread
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.text.BidiFormatter
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
 import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
 import org.briarproject.briar.R
@@ -75,7 +80,27 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 	private var copyMenuHasDraft = false
 	private var boundItem: ConnectorInboxThreadItem? = null
 
+	private var joinedActions: (() -> Map<Int, () -> Unit>)? = null
+
 	init {
+		ViewCompat.setAccessibilityDelegate(
+			view,
+			object : AccessibilityDelegateCompat() {
+				override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+					super.onInitializeAccessibilityNodeInfo(host, info)
+					joinedActions?.invoke()?.keys?.forEach { id ->
+						info.addAction(AccessibilityActionCompat(id, host.context.getString(id)))
+					}
+				}
+
+				override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
+					val command = joinedActions?.invoke()?.get(action)
+						?: return super.performAccessibilityAction(host, action, args)
+					command()
+					return true
+				}
+			},
+		)
 		view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
 			override fun onViewAttachedToWindow(v: View) = Unit
 			override fun onViewDetachedFromWindow(v: View) = dismissDiscardDraftDialog()
@@ -277,96 +302,65 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		) {
 			copyMenu?.dismiss()
 		}
+		joinedActions = null
 		if (roomId == null) {
 			itemView.setOnLongClickListener(null)
 			// Setting a listener, even null, makes the view long-clickable
 			itemView.isLongClickable = false
-		} else {
-			itemView.setOnLongClickListener {
-				showRowMenu(
-					item,
-					onMarkUnread,
-					canMarkUnread,
-					onToggleMute,
-					canToggleMute,
-					onMarkRead,
-					canMarkRead,
-					onLeave,
-					canLeave,
-				)
-				true
+			return
+		}
+
+		// Resolve eligibility when opening the popup, describing the row or invoking an action.
+		fun actions(): Map<Int, () -> Unit> = buildMap {
+			val copyId = R.string.matrix_inbox_copy_room_id
+			this[copyId] = {
+				copyText(copyId, roomId, R.string.connector_room_id_copied, sensitive = false)
 			}
+			val roomLink = if (item.isInvited) null else matrixRoomLink(roomId)
+			if (roomLink != null) {
+				val copyLinkId = R.string.matrix_inbox_copy_room_link
+				this[copyLinkId] = {
+					copyText(copyLinkId, roomLink, R.string.connector_link_copied_toast, sensitive = true)
+				}
+			}
+			if (!item.isInvited && onMarkRead != null && canMarkRead(item)) {
+				this[R.string.matrix_inbox_mark_read] = { onMarkRead(item) }
+			}
+			if (!item.isInvited && onMarkUnread != null && canMarkUnread(item)) {
+				this[R.string.matrix_inbox_mark_unread] = { onMarkUnread(item) }
+			}
+			val muted = item.isMuted
+			if (!item.isInvited && muted != null && onToggleMute != null && canToggleMute(item)) {
+				val muteId = if (muted) R.string.matrix_inbox_unmute else R.string.matrix_inbox_mute
+				this[muteId] = { onToggleMute(item) }
+			}
+			if (matrixDraftPreview(item) != null) {
+				this[R.string.connector_discard_draft] = { showDiscardDraftDialog(item) }
+			}
+			if (!item.isInvited && onLeave != null && canLeave(item)) {
+				this[R.string.connector_leave_room] = { onLeave(item) }
+			}
+		}
+		if (!item.isInvited) joinedActions = ::actions
+		itemView.setOnLongClickListener {
+			showRowMenu(item, actions())
+			true
 		}
 	}
 
-	private fun showRowMenu(
-		item: ConnectorInboxThreadItem,
-		onMarkUnread: ((ConnectorInboxThreadItem) -> Unit)?,
-		canMarkUnread: (ConnectorInboxThreadItem) -> Boolean,
-		onToggleMute: ((ConnectorInboxThreadItem) -> Unit)?,
-		canToggleMute: (ConnectorInboxThreadItem) -> Boolean,
-		onMarkRead: ((ConnectorInboxThreadItem) -> Unit)?,
-		canMarkRead: (ConnectorInboxThreadItem) -> Boolean,
-		onLeave: ((ConnectorInboxThreadItem) -> Unit)?,
-		canLeave: (ConnectorInboxThreadItem) -> Boolean,
-	) {
-		val roomId = item.connectorThreadId
+	private fun showRowMenu(item: ConnectorInboxThreadItem, actions: Map<Int, () -> Unit>) {
 		val popup = PopupMenu(itemView.context, itemView)
-		val copyId = R.string.matrix_inbox_copy_room_id
-		popup.menu.add(0, copyId, 0, copyId).setOnMenuItemClickListener {
-			copyText(copyId, roomId, R.string.connector_room_id_copied, sensitive = false)
-			true
-		}
-		val roomLink = if (item.isInvited) null else matrixRoomLink(roomId)
-		if (roomLink != null) {
-			val copyLinkId = R.string.matrix_inbox_copy_room_link
-			popup.menu.add(0, copyLinkId, 0, copyLinkId).setOnMenuItemClickListener {
-				copyText(copyLinkId, roomLink, R.string.connector_link_copied_toast, sensitive = true)
-				true
-			}
-		}
-		if (!item.isInvited && onMarkRead != null && canMarkRead(item)) {
-			val readId = R.string.matrix_inbox_mark_read
-			popup.menu.add(0, readId, 0, readId).setOnMenuItemClickListener {
-				onMarkRead(item)
-				true
-			}
-		}
-		if (!item.isInvited && onMarkUnread != null && canMarkUnread(item)) {
-			val markId = R.string.matrix_inbox_mark_unread
-			popup.menu.add(0, markId, 0, markId).setOnMenuItemClickListener {
-				onMarkUnread(item)
-				true
-			}
-		}
-		val muted = item.isMuted
-		if (!item.isInvited && muted != null && onToggleMute != null && canToggleMute(item)) {
-			val muteId = if (muted) R.string.matrix_inbox_unmute else R.string.matrix_inbox_mute
-			popup.menu.add(0, muteId, 0, muteId).setOnMenuItemClickListener {
-				onToggleMute(item)
-				true
-			}
-		}
-		val hasDraft = matrixDraftPreview(item) != null
-		if (hasDraft) {
-			val discardId = R.string.connector_discard_draft
-			popup.menu.add(0, discardId, 0, discardId).setOnMenuItemClickListener {
-				showDiscardDraftDialog(item)
-				true
-			}
-		}
-		if (!item.isInvited && onLeave != null && canLeave(item)) {
-			val leaveId = R.string.connector_leave_room
-			popup.menu.add(0, leaveId, 0, leaveId).setOnMenuItemClickListener {
-				onLeave(item)
+		actions.forEach { (id, command) ->
+			popup.menu.add(0, id, 0, id).setOnMenuItemClickListener {
+				command()
 				true
 			}
 		}
 		copyMenu = popup
-		copyMenuRoomId = roomId
+		copyMenuRoomId = item.connectorThreadId
 		copyMenuInvited = item.isInvited
-		copyMenuMuted = muted
-		copyMenuHasDraft = hasDraft
+		copyMenuMuted = item.isMuted
+		copyMenuHasDraft = R.string.connector_discard_draft in actions
 		popup.show()
 	}
 
