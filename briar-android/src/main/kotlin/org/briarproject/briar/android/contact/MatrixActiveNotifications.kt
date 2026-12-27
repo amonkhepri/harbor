@@ -214,6 +214,7 @@ internal class MatrixActiveNotifications(
 				),
 			)
 			.setCategory(NotificationCompat.CATEGORY_MESSAGE)
+			.setOnlyAlertOnce(true)
 			.setContentIntent(pending)
 		if (markRead != null) {
 			builder.addAction(
