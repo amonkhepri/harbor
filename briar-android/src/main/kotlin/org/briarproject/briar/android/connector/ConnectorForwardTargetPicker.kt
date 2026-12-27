@@ -4,6 +4,7 @@ import android.content.Context
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -127,6 +128,7 @@ internal object ConnectorForwardTargetPicker {
 		var selectedDirect = initialFilters.direct?.takeIf { hasBothKinds }
 		val search = EditText(context).apply {
 			setSingleLine()
+			imeOptions = EditorInfo.IME_ACTION_DONE
 			id = android.R.id.input
 			setHint(R.string.connector_forward_filter_hint)
 		}
@@ -260,13 +262,19 @@ internal object ConnectorForwardTargetPicker {
 				}
 			}
 			.create()
+		fun selectTarget(target: ConnectorThread) {
+			if (handled || !dialog.isShowing) return
+			handled = true
+			dialog.dismiss()
+			onTargetSelected(target)
+		}
 		list.setOnItemClickListener { _, _, position, _ ->
-			val target = visibleTargets.getOrNull(position)
-			if (target != null) {
-				handled = true
-				dialog.dismiss()
-				onTargetSelected(target)
-			}
+			visibleTargets.getOrNull(position)?.let(::selectTarget)
+		}
+		search.setOnEditorActionListener { _, action, _ ->
+			if (action != EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false
+			visibleTargets.singleOrNull()?.let(::selectTarget)
+			true
 		}
 		dialog.show()
 		// Set after show() so that clearing does not dismiss the picker.
