@@ -604,6 +604,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_MEMBERS_FILTER = "membersFilter"
 		private const val STATE_MEMBERS_STATUS = "membersStatus"
 		private const val STATE_MEMBERS_SERVER = "membersServer"
+		private const val STATE_DOWNLOADS_ROOM = "downloadsRoom"
+		private const val STATE_DOWNLOADS_FILTER = "downloadsFilter"
 		private val MEMBER_SERVER_PATTERN = Regex(
 			"(\\[[0-9A-Fa-f:.]+]|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?" +
 				"(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::([0-9]{1,5}))?",
@@ -790,6 +792,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	private val activeDownloads = ConcurrentHashMap<String, AtomicBoolean>()
 	private val downloadDirs = ConcurrentHashMap<String, File>()
 	internal val ownedDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
+
+	// Carried over a recreation until the room's messages are loaded again.
+	private val restoredDownloads = HashMap<String, File>()
+	private var pendingDownloadsFilter: String? = null
 
 	@Inject
 	lateinit var connectorRegistry: ConnectorRegistry
@@ -1278,6 +1284,10 @@ class ConnectorConversationActivity : BriarActivity() {
 				state.getBoolean(STATE_FORWARD_ENCRYPTED_ONLY, false),
 			)
 		}
+		takeRetainedDownloads()
+		if (state?.getString(STATE_DOWNLOADS_ROOM) == threadId) {
+			pendingDownloadsFilter = state.getString(STATE_DOWNLOADS_FILTER)
+		}
 		loadMessages(isInitialOpen = true)
 		refreshRoomMutedState()
 		if (state?.getString(STATE_MEMBERS_ROOM) == threadId) {
@@ -1389,6 +1399,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeDownloadNoticeDialog = null
 			activeDownloadedFilesDialog?.dismiss()
 			activeDownloadedFilesDialog = null
+			restoredDownloads.clear()
+			pendingDownloadsFilter = null
 			activeDiscardDraftDialog?.dismiss()
 			activeDiscardDraftDialog = null
 			resetRoomMuteState()
@@ -1606,6 +1618,14 @@ class ConnectorConversationActivity : BriarActivity() {
 			outState.putString(STATE_MEMBERS_FILTER, membersView?.filter?.text?.toString())
 			outState.putString(STATE_MEMBERS_STATUS, membersView?.statusFilter?.name)
 			outState.putString(STATE_MEMBERS_SERVER, membersView?.serverFilter)
+		}
+		// Only the list has a filter field, so a Remove all confirmation is not reopened.
+		val downloadsFilter = activeDownloadedFilesDialog?.takeIf { it.isShowing }
+			?.findViewById<EditText>(android.R.id.edit)?.text?.toString()
+			?: pendingDownloadsFilter
+		downloadsFilter?.let {
+			outState.putString(STATE_DOWNLOADS_ROOM, threadId)
+			outState.putString(STATE_DOWNLOADS_FILTER, it)
 		}
 		// Only the source message and filters survive, never a chosen target or confirmation.
 		val openForward = activeForwardDialog?.takeIf { it.isShowing }
@@ -2877,6 +2897,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		stopTypingObserver()
 		retryCoalescer.cancel()
 		resetActiveDownloads()
+		if (isChangingConfigurations) retainDownloads()
 		clearOwnedDownloads()
 		dayPicker?.dismiss()
 		dayPicker = null
@@ -3401,7 +3422,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					}
 					val serverRows = mergeOlderRows(olderRows, state.messages)
 					if (olderRows.isNotEmpty()) olderRows = serverRows
-					messageState.reconcile(serverRows).copy(isLoading = false)
+					applyRestoredDownloads(messageState.reconcile(serverRows)).copy(isLoading = false)
 				} else {
 					state
 				}
@@ -3413,6 +3434,13 @@ class ConnectorConversationActivity : BriarActivity() {
 				submitMessageState(nextState)
 				// A failed load keeps the request so that a retry can still find the message.
 				if (availabilityState != LOAD_FAILED) restoreForwardPicker(nextState.messages)
+				if (availabilityState == EMPTY) {
+					restoreDownloadedFiles()
+				} else if (availabilityState != LOAD_FAILED) {
+					restoredDownloads.keys.forEach(::clearMessageDownload)
+					restoredDownloads.clear()
+					pendingDownloadsFilter = null
+				}
 				if (availabilityState == SESSION_EXPIRED) {
 					lastLoadFailed = false
 					retryRequested = false
@@ -5735,7 +5763,49 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	internal fun showDownloadedFiles() {
+	private fun retainDownloads() {
+		val files = HashMap(restoredDownloads)
+		loadedDownloadedFiles(messageState.messages, threadId).forEach { item ->
+			item.downloadedFile?.let { files[item.stableId] = it }
+		}
+		val retained = ViewModelProvider(this)[ConnectorRetainedDownloads::class.java]
+		for ((id, file) in files) {
+			val dir = downloadDirs.remove(id) ?: continue
+			ownedDownloadDirs.remove(dir)
+			retained.downloads[id] = file to dir
+		}
+	}
+
+	private fun takeRetainedDownloads() {
+		val retained = ViewModelProvider(this)[ConnectorRetainedDownloads::class.java]
+		for ((id, download) in retained.downloads) {
+			val (file, dir) = download
+			downloadDirs[id] = dir
+			ownedDownloadDirs.add(dir)
+			restoredDownloads[id] = file
+		}
+		retained.downloads.clear()
+	}
+
+	private fun applyRestoredDownloads(
+		state: ConnectorConversationMessageListState,
+	): ConnectorConversationMessageListState {
+		val applied = restoredDownloads.entries.fold(state) { next, (id, file) ->
+			next.updateDownloadState(id, ConnectorDownloadState.DOWNLOADED, file)
+		}
+		restoredDownloads.clear()
+		return applied
+	}
+
+	private fun restoreDownloadedFiles() {
+		val filter = pendingDownloadsFilter ?: return
+		pendingDownloadsFilter = null
+		if (loadedDownloadedFiles(messageState.messages, threadId).isNotEmpty()) {
+			showDownloadedFiles(filter)
+		}
+	}
+
+	internal fun showDownloadedFiles(initialFilter: String = "") {
 		if (isFinishing || isDestroyed) return
 		val owner = connector ?: return
 		if (owner.source.id != ConnectorSources.MATRIX_ID ||
@@ -5860,6 +5930,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				override fun afterTextChanged(s: Editable?) = applyFilter()
 			},
 		)
+		header.filter.setText(initialFilter)
 		// Done and Enter open the only row; otherwise they keep their default handling.
 		fun hasOnlyRow() = shown.size == 1 && isDownloadedFilesSessionCurrent(room, owner)
 		header.filter.setOnEditorActionListener { _, actionId, _ ->
@@ -7114,6 +7185,15 @@ class ConnectorReactionDialogFragment : DialogFragment() {
 			}
 		}
 		return dialog
+	}
+}
+
+/** Hands downloaded files to the recreated activity; deletes them if none takes them. */
+internal class ConnectorRetainedDownloads : ViewModel() {
+	val downloads = HashMap<String, Pair<File, File>>()
+
+	public override fun onCleared() {
+		downloads.values.forEach { ConnectorConversationActivity.deleteRetainedDownloadDir(it.second) }
 	}
 }
 
