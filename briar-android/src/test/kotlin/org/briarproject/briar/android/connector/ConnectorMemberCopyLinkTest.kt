@@ -5,6 +5,8 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Rect
+import android.view.View
 import android.view.View.MeasureSpec
 import android.widget.TextView
 import org.briarproject.briar.R
@@ -113,16 +115,28 @@ class ConnectorMemberCopyLinkTest {
 	}
 
 	@Test
-	fun narrowDialogKeepsButtonsSeparateAndRosterScrollable() {
-		content.measure(
-			MeasureSpec.makeMeasureSpec(280, MeasureSpec.EXACTLY),
-			MeasureSpec.makeMeasureSpec(380, MeasureSpec.EXACTLY),
+	fun narrowDialog() = checkLayout(280, 544)
+
+	@Test
+	@Config(qualifiers = "w640dp-h360dp-land-mdpi")
+	fun landscapeDialog() = checkLayout(580, 336)
+
+	private fun checkLayout(width: Int, height: Int) {
+		content.mention.visibility = View.VISIBLE
+		val decor = activity.activeMembersDialog!!.window!!.decorView
+		decor.measure(
+			MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+			MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST),
 		)
-		content.layout(0, 0, 280, 380)
-		assertTrue(content.scroll.height > 0)
+		decor.layout(0, 0, width, decor.measuredHeight)
+		val visible = Rect()
+		assertTrue(content.scroll.getGlobalVisibleRect(visible))
+		assertTrue(visible.height() >= 48)
+		select("Alice")
 		val button = content.copyLink
-		assertTrue(button.top >= content.directChat.bottom)
-		assertTrue(button.width > 0 && button.right <= content.width - content.paddingRight)
-		assertTrue(button.height > 0 && button.bottom <= content.height)
+		assertTrue(button.getGlobalVisibleRect(visible))
+		assertEquals(button.width, visible.width())
+		assertEquals(button.height, visible.height())
+		assertTrue(button.right <= content.findMessages.left)
 	}
 }

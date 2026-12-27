@@ -50,6 +50,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -2173,10 +2174,17 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 			scroll.addView(scrollContent, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-			addView(findMessages, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
-			addView(mention, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
-			addView(directChat, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
-			addView(copyLink, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+			val actions = LinearLayout(context).apply {
+				addView(copyLink)
+				addView(findMessages)
+				addView(mention)
+				addView(directChat)
+			}
+			addView(
+				HorizontalScrollView(context).apply { addView(actions) },
+				LayoutParams.MATCH_PARENT,
+				LayoutParams.WRAP_CONTENT,
+			)
 		}
 
 		fun setFilterWatcher(watcher: TextWatcher?) {
