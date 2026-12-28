@@ -95,6 +95,9 @@ internal class ConnectorConversationAdapter(
 	/** Opens a direct chat with an incoming message's sender; null unless Matrix is enabled. */
 	var onStartDirectChatClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 
+	/** Finds an incoming message's sender in the member list; null without a Matrix roster. */
+	var onShowSenderMemberClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+
 	/** Read at each day separator bind to decide Today and Yesterday; replaced in tests. */
 	var clock: () -> Long = System::currentTimeMillis
 
@@ -201,6 +204,7 @@ internal class ConnectorConversationAdapter(
 				it.onRemoveFailedClicked = onRemoveFailedClicked
 				it.onFindFromSenderClicked = onFindFromSenderClicked
 				it.onStartDirectChatClicked = onStartDirectChatClicked
+				it.onShowSenderMemberClicked = onShowSenderMemberClicked
 				it.onForwardClicked = onForwardClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.onExpandToggleClicked = ::toggleExpanded
@@ -303,6 +307,7 @@ internal class ConnectorConversationAdapter(
 		var onCopyMessageLinkClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onFindFromSenderClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onStartDirectChatClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onShowSenderMemberClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		var onLinkLongClicked: ((String) -> Unit)? = null
@@ -822,6 +827,9 @@ internal class ConnectorConversationAdapter(
 					canCopySenderId &&
 					item.localEchoStatus == null &&
 					isDirectChatUserId(item.senderId.orEmpty())
+				val canShowSenderMember = onShowSenderMemberClicked != null &&
+					canCopySenderId &&
+					isDirectChatUserId(item.senderId.orEmpty())
 				val actionCount =
 					(if (canDelete) 1 else 0) +
 						(if (canReply) 1 else 0) +
@@ -837,6 +845,7 @@ internal class ConnectorConversationAdapter(
 						(if (canFindFromSender) 1 else 0) +
 						(if (canCopySenderId) 1 else 0) +
 						(if (canStartDirectChat) 1 else 0) +
+						(if (canShowSenderMember) 1 else 0) +
 						(if (canRemoveFailed) 1 else 0)
 				when {
 					// Removal always goes through the menu so a long press alone drops nothing.
@@ -860,6 +869,7 @@ internal class ConnectorConversationAdapter(
 							canFindFromSender = canFindFromSender,
 							canCopySenderId = canCopySenderId,
 							canStartDirectChat = canStartDirectChat,
+							canShowSenderMember = canShowSenderMember,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
@@ -1125,6 +1135,7 @@ internal class ConnectorConversationAdapter(
 			canFindFromSender: Boolean = false,
 			canCopySenderId: Boolean = false,
 			canStartDirectChat: Boolean = false,
+			canShowSenderMember: Boolean = false,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -1201,6 +1212,14 @@ internal class ConnectorConversationAdapter(
 					R.string.connector_room_member_direct_chat,
 				)
 			}
+			if (canShowSenderMember) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_SHOW_SENDER_MEMBER,
+					4,
+					R.string.matrix_message_show_sender_member,
+				)
+			}
 			if (canForward) {
 				popup.menu.add(
 					Menu.NONE,
@@ -1250,6 +1269,7 @@ internal class ConnectorConversationAdapter(
 					ACTION_FIND_FROM_SENDER -> onFindFromSenderClicked?.invoke(item)
 					ACTION_COPY_SENDER_ID -> item.senderId?.let { copySenderId(it) }
 					ACTION_START_DIRECT_CHAT -> onStartDirectChatClicked?.invoke(item)
+					ACTION_SHOW_SENDER_MEMBER -> onShowSenderMemberClicked?.invoke(item)
 					ACTION_SAVE_COPY -> onSaveCopyClicked?.invoke(item)
 					ACTION_SHARE_FILE -> onShareFileClicked?.invoke(item)
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
@@ -1278,6 +1298,7 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_FIND_FROM_SENDER = 14
 			const val ACTION_COPY_SENDER_ID = 15
 			const val ACTION_START_DIRECT_CHAT = 16
+			const val ACTION_SHOW_SENDER_MEMBER = 17
 		}
 	}
 

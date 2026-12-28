@@ -1050,6 +1050,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
 		adapter.onRemoveFailedClicked = ::onRemoveFailedClicked
 		bindDirectChatAction()
+		bindShowSenderMemberAction()
 		adapter.onFindFromSenderClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onFindFromSenderClicked else null
 		imageSender = connector as? ConnectorImageSender
@@ -1453,6 +1454,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			adapter.onCopyMessageLinkClicked =
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
 			bindDirectChatAction()
+			bindShowSenderMemberAction()
 			adapter.onFindFromSenderClicked =
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onFindFromSenderClicked else null
 			imageSender = connector as? ConnectorImageSender
@@ -3885,6 +3887,22 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		val userId = item.senderId?.takeIf(::isDirectChatUserId) ?: return
 		startActivity(MatrixSetupActivity.directChatIntent(this, userId))
+	}
+
+	private fun bindShowSenderMemberAction() {
+		adapter.onShowSenderMemberClicked = if (connector is ConnectorRoomMembers &&
+			connector?.source?.id == ConnectorSources.MATRIX_ID
+		) {
+			::onShowSenderMemberClicked
+		} else {
+			null
+		}
+	}
+
+	private fun onShowSenderMemberClicked(item: ConnectorConversationMessageItem) {
+		// A menu left open across a room switch must not act for the previous room.
+		if (item.connectorThreadId != threadId || item.connectorSource != connector?.source) return
+		showRoomMembers(canonicalMemberUserId(item.senderId) ?: return)
 	}
 
 	private fun toggleFind() {
