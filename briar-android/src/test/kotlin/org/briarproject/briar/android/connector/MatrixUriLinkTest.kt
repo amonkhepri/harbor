@@ -47,6 +47,19 @@ class MatrixUriLinkTest {
 		assertEquals(if (BuildConfig.MATRIX_CONNECTOR_ENABLED) others + uris else listOf(web), ranges)
 	}
 
+	@Test fun excludesUnicodePunctuationAndColonsButKeepsIpv6Brackets() {
+		val uri = "matrix:r/a:example.org"
+		val ipv6 = "matrix:r/a:[2001:db8::1]"
+		val message = "„$uri“ «$uri» $uri。 Join $uri: now [$uri] «$ipv6»"
+		val spans = links(message)
+		val ranges = spans.map {
+			val text = view.text as Spanned
+			message.substring(text.getSpanStart(it), text.getSpanEnd(it))
+		}
+		val expected = List(5) { uri } + ipv6
+		assertEquals(if (BuildConfig.MATRIX_CONNECTOR_ENABLED) expected else emptyList(), ranges)
+	}
+
 	@Test fun rejectsMalformedOrEmbeddedTargetsWithoutLinkingPrefixes() {
 		for (uri in listOf(
 			"prematrix:r/a:example.org",
@@ -54,6 +67,10 @@ class MatrixUriLinkTest {
 			"matrix:r/a:example.org/e/msg",
 			"matrix:r/a:example.org#fragment",
 			"matrix:r/a:example.org%2",
+			"matrix:r/a:example.org%。",
+			"matrix:r/a:example.org/",
+			"matrix:r/a:example.org#",
+			"matrix:r/a:example.org-",
 			"matrix:u/%0Auser:example.org",
 			"matrix:u/name:example.org:65536",
 			"matrix:roomid/a:example.orgé",

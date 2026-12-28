@@ -81,6 +81,7 @@ internal object ConnectorMessageLinks {
 	private val MATRIX_URI_IN_TEXT = Regex(
 		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])(?i:matrix):[^\s\p{Z}<>"]+""",
 	)
+	private val TRAILING_PUNCTUATION = Regex("""[\p{P}~`|]""")
 	private val DOTTED_NUMBER = Regex("[0-9.]+")
 
 	private const val MAX_EMAIL_LENGTH = 254
@@ -130,9 +131,15 @@ internal object ConnectorMessageLinks {
 	private fun addMatrixUriSpans(text: Spannable): Boolean {
 		var found = false
 		for (match in MATRIX_URI_IN_TEXT.findAll(text)) {
-			// Keep the entire target for validation, including event paths and broken escapes.
-			val candidate = match.value.trimEnd { it in ".,;!?)}’”'*~`|…" }
-			val uri = if (candidate.endsWith(']') && '[' !in candidate) candidate.dropLast(1) else candidate
+			// Leave URI delimiters, escapes and possible server characters for validation.
+			val candidate = match.value.trimEnd {
+				it !in "/#%[]@_-\\" && TRAILING_PUNCTUATION.matches(it.toString())
+			}
+			val uri = if (candidate.endsWith(']') && '[' !in candidate) {
+				candidate.dropLast(1)
+			} else {
+				candidate
+			}
 			val start = match.range.first
 			val end = start + uri.length
 			if (text.getSpans(start, end, ClickableSpan::class.java).isNotEmpty()) continue
