@@ -3650,6 +3650,7 @@ class ConnectorConversationActivityTest {
 		assertTrue(menuItem.isVisible)
 
 		val expectedPdfUri = registerViewerForFile(activity, reportFile, "application/pdf")
+		val expectedNotesUri = registerViewerForFile(activity, notesFile, "text/plain")
 		registerViewerForFile(activity, elfFile, "text/plain")
 
 		assertTrue(menuItem.invoke())
@@ -3690,6 +3691,18 @@ class ConnectorConversationActivityTest {
 		elfList.performItemClick(elfList.getChildAt(1), 1, elfList.adapter.getItemId(1))
 		ShadowLooper.idleMainLooper()
 		assertNull(shadowOf(activity).nextStartedActivity)
+		assertTrue(fetched.isEmpty())
+
+		// The photo shifts notes.txt to the fourth row. It must still open its own file.
+		assertTrue(menuItem.invoke())
+		ShadowLooper.idleMainLooper()
+		val notesList = activity.activeDownloadedFilesDialog!!.listView!!
+		notesList.performItemClick(notesList.getChildAt(3), 3, notesList.adapter.getItemId(3))
+		ShadowLooper.idleMainLooper()
+		val chooser = shadowOf(activity).nextStartedActivity
+		assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+		val notesIntent = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+		assertEquals(expectedNotesUri, notesIntent.data)
 		assertTrue(fetched.isEmpty())
 
 		activity.clearOwnedDownloads()
