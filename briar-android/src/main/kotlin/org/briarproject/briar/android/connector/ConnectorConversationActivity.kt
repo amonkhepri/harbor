@@ -4425,7 +4425,12 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun confirmFiles(room: String, files: List<Uri>) {
-		if (room != threadId || fileUpload.status.value != ConnectorFileUploadState.Status.PICKING) return
+		if (room != threadId) return
+		// After process death the dialog retains its URIs but the prepared sender is gone.
+		if (fileUpload.status.value != ConnectorFileUploadState.Status.PICKING) {
+			Toast.makeText(this, R.string.matrix_reselect_files, Toast.LENGTH_LONG).show()
+			return
+		}
 		val send = fileUpload.choose(true) ?: return
 		fileQueue.batch = DocumentQueue.Batch(send, files.drop(1).iterator())
 		sendDocument(files.first(), send)

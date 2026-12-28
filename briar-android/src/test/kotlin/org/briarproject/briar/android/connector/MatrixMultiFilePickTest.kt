@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
@@ -30,6 +31,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = ConnectorConversationActivityTest.LifecycleApplication::class)
@@ -98,6 +100,17 @@ class MatrixMultiFilePickTest {
 		click(activity, BUTTON_POSITIVE)
 		assertEquals((1..5).toList(), attempts)
 		assertNull(dialog(activity))
+	}
+
+	@Test fun restoredConfirmationWithoutSenderAsksToSelectAgain() = with(harness) {
+		val state = Bundle()
+		select(3).pause().saveInstanceState(state).stop().destroy()
+		val restored = open(state)
+		click(restored, BUTTON_POSITIVE)
+		assertEquals(text(R.string.matrix_reselect_files), ShadowToast.getTextOfLatestToast())
+		assertNull(dialog(restored))
+		assertTrue(attachButton(restored).isEnabled)
+		assertTrue(attempts.isEmpty())
 	}
 
 	@Test fun tooManyRejectsTheWholePick() = with(harness) {
