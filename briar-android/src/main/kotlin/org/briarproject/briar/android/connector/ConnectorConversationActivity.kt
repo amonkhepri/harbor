@@ -280,6 +280,13 @@ internal enum class DownloadedFileKind(val label: Int) {
 	OTHER(R.string.matrix_downloaded_kind_other),
 	;
 
+	fun matchesItem(item: ConnectorConversationMessageItem): Boolean =
+		if (item.type == ConnectorMessageType.PHOTO) {
+			this != OTHER
+		} else {
+			matches(item.attachment?.mimeType)
+		}
+
 	/** Goes by the declared type only; a missing or malformed one counts as Other. */
 	fun matches(mimeType: String?): Boolean {
 		if (this == ALL) return true
@@ -298,7 +305,7 @@ internal fun loadedDownloadedFiles(
 		item.connectorSource == ConnectorSources.MATRIX &&
 			item.connectorThreadId == threadId &&
 			item.localEchoStatus == null &&
-			item.type == ConnectorMessageType.FILE &&
+			(item.type == ConnectorMessageType.FILE || item.type == ConnectorMessageType.PHOTO) &&
 			item.downloadState == ConnectorDownloadState.DOWNLOADED &&
 			item.downloadedFile?.isFile == true
 	}
@@ -5928,7 +5935,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			shown.clear()
 			val kind = header.kind
 			sortDownloadedFiles(items, header.largestFirst.isChecked).filterTo(shown) {
-				kind.matches(it.attachment?.mimeType) &&
+				kind.matchesItem(it) &&
 					(
 						downloadedFileName(it).contains(query, ignoreCase = true) ||
 							downloadedFileSender(it)?.contains(query, ignoreCase = true) == true
@@ -6209,7 +6216,13 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun downloadedFileName(item: ConnectorConversationMessageItem): String =
 		ConnectorFileMetadataFormatter.sanitizeFileName(
 			item.attachment?.fileName,
-			getString(R.string.connector_message_file),
+			getString(
+				if (item.type == ConnectorMessageType.PHOTO) {
+					R.string.connector_message_photo
+				} else {
+					R.string.connector_message_file
+				},
+			),
 		)
 
 	/** The sender as the row shows it; outgoing rows name nobody. */
@@ -6240,7 +6253,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				it.connectorThreadId == room &&
 				it.connectorMessageId == selected.connectorMessageId &&
 				it.localEchoStatus == null &&
-				it.type == ConnectorMessageType.FILE
+				it.type == selected.type
 		}
 		val index = replyTargetRowIndex(adapter.currentList, selected, selected.connectorMessageId)
 		if (loaded && index >= 0) {
@@ -6257,7 +6270,11 @@ class ConnectorConversationActivity : BriarActivity() {
 	) {
 		val current = currentDownloadedFile(selected, room, owner) ?: return
 		val file = current.downloadedFile ?: return
-		openDownloadedFile(file, current.attachment?.mimeType, current.stableId)
+		if (current.type == ConnectorMessageType.PHOTO) {
+			openImageViewer(file)
+		} else {
+			openDownloadedFile(file, current.attachment?.mimeType, current.stableId)
+		}
 	}
 
 	private fun saveLoadedDownloadedFile(
@@ -6346,7 +6363,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				it.connectorSource == ConnectorSources.MATRIX &&
 				it.connectorThreadId == room &&
 				it.localEchoStatus == null &&
-				it.type == ConnectorMessageType.FILE &&
+				it.type == selected.type &&
 				it.downloadState == ConnectorDownloadState.DOWNLOADED &&
 				it.downloadedFile == selected.downloadedFile
 		}
