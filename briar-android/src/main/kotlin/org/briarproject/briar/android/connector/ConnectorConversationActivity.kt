@@ -866,9 +866,10 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	@Volatile private var unreadPending = false
 	private lateinit var fileButton: ImageButton
+	private val fileQueue by lazy { ViewModelProvider(this)[DocumentQueue::class.java] }
 	private lateinit var fileUpload: ConnectorFileUploadState
 	private val fileLauncher =
-		registerForActivityResult(ActivityResultContracts.GetContent(), ::onFilePicked)
+		registerForActivityResult(ActivityResultContracts.GetMultipleContents(), ::onFilesPicked)
 	internal lateinit var saveFile: ConnectorSaveFileState
 	internal var saveFileSnackbar: Snackbar? = null
 	internal var saveFileContentResolver: ContentResolver? = null
@@ -1248,6 +1249,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 		}
 		fileUpload.status.observe(this) { status ->
+			if (status == ConnectorFileUploadState.Status.IDLE) fileQueue.batch = null
 			sendInFlight = status == ConnectorFileUploadState.Status.PICKING ||
 				status == ConnectorFileUploadState.Status.SENDING
 			setComposeEnabled(!sendInFlight)
@@ -1255,6 +1257,15 @@ class ConnectorConversationActivity : BriarActivity() {
 				status == ConnectorFileUploadState.Status.FAILED
 			) {
 				completeFileEcho(status == ConnectorFileUploadState.Status.SENT)
+				val batch = fileQueue.batch
+				if (status == ConnectorFileUploadState.Status.SENT &&
+					batch != null &&
+					batch.remaining.hasNext()
+				) {
+					fileUpload.pick(batch.send)
+					onFileChosen(batch.remaining.next())
+					return@observe
+				}
 				showFileResult(status == ConnectorFileUploadState.Status.SENT)
 				if (status == ConnectorFileUploadState.Status.SENT) loadMessages(showLoading = false)
 				fileUpload.acknowledge()
@@ -1372,14 +1383,14 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeImageSourceDialog?.dismiss()
 			activeImageSourceDialog = null
 			if (::imageUpload.isInitialized) imageUpload.resetForRoomSwitch()
+			fileQueue.generation++
+			fileQueue.batch = null
+			pendingFileEchoId = null
 			fileUpload.discard()
+			fileUpload.choose(false)
 			discardUnconfirmedAttachment()
 			setReplyTarget(null)
-			sendInFlight = ::fileUpload.isInitialized &&
-				(
-					fileUpload.status.value == ConnectorFileUploadState.Status.PICKING ||
-						fileUpload.status.value == ConnectorFileUploadState.Status.SENDING
-					)
+			sendInFlight = false
 			stopRoomObserver()
 			stopTypingObserver()
 			dayPicker?.dismiss()
@@ -4381,6 +4392,19 @@ class ConnectorConversationActivity : BriarActivity() {
 		connector?.isAuthorized() == true &&
 		hasValidThreadId(threadId)
 
+	private fun onFilesPicked(uris: List<Uri>) {
+		if (fileUpload.status.value != ConnectorFileUploadState.Status.PICKING) return
+		when {
+			uris.size <= 1 -> onFilePicked(uris.singleOrNull())
+			uris.size > 5 || uris.any { it.scheme != ContentResolver.SCHEME_CONTENT } -> {
+				fileUpload.choose(false)
+				val error = if (uris.size > 5) R.string.matrix_file_limit else R.string.connector_file_failed
+				Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+			}
+			else -> confirmAttachment(uris.first(), false, uris)
+		}
+	}
+
 	private fun onFilePicked(uri: Uri?) {
 		// Without a pending pick there is nothing to confirm, so the send path reports failure.
 		if (uri != null && fileUpload.status.value == ConnectorFileUploadState.Status.PICKING) {
@@ -4390,13 +4414,21 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	private fun confirmAttachment(uri: Uri, isImage: Boolean) {
+	private fun confirmAttachment(uri: Uri, isImage: Boolean, files: List<Uri> = emptyList()) {
 		ConnectorAttachmentConfirmDialogFragment.newInstance(
 			threadId,
 			supportActionBar?.title?.toString().orEmpty(),
 			uri,
 			isImage,
+			files,
 		).show(supportFragmentManager, ConnectorAttachmentConfirmDialogFragment.TAG)
+	}
+
+	internal fun confirmFiles(room: String, files: List<Uri>) {
+		if (room != threadId || fileUpload.status.value != ConnectorFileUploadState.Status.PICKING) return
+		val send = fileUpload.choose(true) ?: return
+		fileQueue.batch = DocumentQueue.Batch(send, files.drop(1).iterator())
+		sendDocument(files.first(), send)
 	}
 
 	internal fun onAttachmentConfirmed(confirmedThreadId: String, uri: Uri, isImage: Boolean) {
@@ -4426,26 +4458,17 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun onFileChosen(uri: Uri?) {
 		val prepared = fileUpload.choose(uri != null) ?: return
+		sendDocument(uri, prepared)
+	}
+
+	private fun sendDocument(uri: Uri?, prepared: ConnectorFileSender.PreparedFileSend) {
 		if (!canSendFile() || uri?.scheme != "content") {
 			fileUpload.complete(false)
 			return
 		}
-		submitMessageState(
-			messageState.beginMediaSend(connector!!.source, threadId, ConnectorMessageType.FILE),
-		)
-		pendingFileEchoId = messageState.localEchoes.last().item.stableId
-		try {
-			ioExecutor.execute {
-				val sent = try {
-					val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-					sendConnectorFile(prepared, mime, fileUpload::retain) { contentResolver.openInputStream(uri) }
-				} catch (e: RuntimeException) {
-					false
-				}
-				runOnUiThread { fileUpload.complete(sent) }
-			}
-		} catch (e: RuntimeException) {
-			fileUpload.complete(false)
+		runFileSend { retain ->
+			val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+			sendConnectorFile(prepared, mime, retain) { contentResolver.openInputStream(uri) }
 		}
 	}
 
@@ -4755,6 +4778,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			builder.setAction(R.string.connector_reconnect) { launchReconnect() }
 		} else if (payload != null) {
 			builder.setAction(R.string.connector_file_retry) {
+				if (fileUpload.retained() !== payload) return@setAction
 				retrySelected = true
 				retryFile()
 			}
@@ -4796,18 +4820,33 @@ class ConnectorConversationActivity : BriarActivity() {
 			return
 		}
 		val payload = fileUpload.retry() ?: return
+		runFileSend { payload.send.send(payload.bytes, "document", payload.mime) }
+	}
+
+	private fun runFileSend(
+		send: ((ByteArray, String, ConnectorFileSender.PreparedFileSend) -> Unit) -> Boolean,
+	) {
 		submitMessageState(
 			messageState.beginMediaSend(connector!!.source, threadId, ConnectorMessageType.FILE),
 		)
 		pendingFileEchoId = messageState.localEchoes.last().item.stableId
+		val generation = fileQueue.generation
 		try {
 			ioExecutor.execute {
+				if (generation != fileQueue.generation) return@execute
+				var retry: ConnectorFileUploadState.Payload? = null
 				val sent = try {
-					payload.send.send(payload.bytes, "document", payload.mime)
+					send { bytes, type, sender ->
+						retry = ConnectorFileUploadState.Payload(bytes, type, sender)
+					}
 				} catch (e: RuntimeException) {
 					false
 				}
-				runOnUiThread { fileUpload.complete(sent) }
+				runOnUiThread {
+					if (generation != fileQueue.generation) return@runOnUiThread
+					if (!sent) retry?.let { fileUpload.retain(it.bytes, it.mime, it.send) }
+					fileUpload.complete(sent)
+				}
 			}
 		} catch (e: RuntimeException) {
 			fileUpload.complete(false)
@@ -6631,6 +6670,13 @@ class ConnectorLeaveRoomDialogFragment : DialogFragment() {
 	}
 }
 
+internal class DocumentQueue : ViewModel() {
+	class Batch(val send: ConnectorFileSender.PreparedFileSend, val remaining: Iterator<Uri>)
+	var batch: Batch? = null
+
+	@Volatile var generation = 0L
+}
+
 /** Asks before a picked attachment is read. Only the selection survives recreation. */
 class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 	companion object {
@@ -6642,18 +6688,63 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 		private const val PREVIEW_MAX_HEIGHT_DP = 200
 		internal const val PREVIEW_MAX_DIMENSION = 480
 
-		fun newInstance(threadId: String, roomName: String, uri: Uri, isImage: Boolean) =
-			ConnectorAttachmentConfirmDialogFragment().apply {
-				arguments = Bundle().apply {
-					putString(ARG_THREAD_ID, threadId)
-					putString(ARG_ROOM_NAME, roomName)
-					putString(ARG_URI, uri.toString())
-					putBoolean(ARG_IS_IMAGE, isImage)
-				}
+		fun newInstance(
+			threadId: String,
+			roomName: String,
+			uri: Uri,
+			isImage: Boolean,
+			files: List<Uri> = emptyList(),
+		) = ConnectorAttachmentConfirmDialogFragment().apply {
+			arguments = Bundle().apply {
+				putString(ARG_THREAD_ID, threadId)
+				putString(ARG_ROOM_NAME, roomName)
+				putString(ARG_URI, uri.toString())
+				if (files.isNotEmpty()) putStringArrayList("files", files.mapTo(ArrayList()) { it.toString() })
+				putBoolean(ARG_IS_IMAGE, isImage)
 			}
+		}
 	}
 
+	private var loadingFiles = false
 	private val isImage get() = requireArguments().getBoolean(ARG_IS_IMAGE)
+
+	private fun showDocuments(
+		activity: ConnectorConversationActivity,
+		dialog: AlertDialog,
+		files: List<Uri>,
+		room: String?,
+	) {
+		val question = getString(R.string.matrix_confirm_files, files.size, room)
+		dialog.setMessage(question)
+		loadingFiles = true
+		cancelled = false
+		try {
+			activity.ioExecutor.execute {
+				val limit = ConnectorFileSender.MAX_FILE_BYTES.toLong()
+				val labels = files.mapIndexed { index, uri ->
+					if (cancelled) return@execute
+					val details = queryAttachmentDetails(activity.contentResolver, uri)
+					val name = details?.first?.let(BidiFormatter.getInstance()::unicodeWrap)
+						?: activity.getString(R.string.matrix_numbered_file, index + 1)
+					val size = details?.second ?: 0L
+					if (size > limit) {
+						oversize = true
+						tooLargeMessage(activity, name, Formatter.formatFileSize(activity, size), limit)
+					} else {
+						name
+					}
+				}
+				activity.runOnUiThread {
+					if (cancelled) return@runOnUiThread
+					loadingFiles = false
+					dialog.setMessage((listOf(question) + labels).joinToString("\n"))
+					dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.isEnabled = !oversize
+				}
+			}
+		} catch (_: RuntimeException) {
+			dialog.setMessage(getString(R.string.connector_file_failed))
+		}
+	}
 
 	@Volatile
 	private var previewWanted = false
@@ -6673,11 +6764,16 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 			R.string.connector_attach_confirm_file
 		}
 		val roomName = args.getString(ARG_ROOM_NAME)
+		val files = args.getStringArrayList("files")?.map(Uri::parse)
 		val dialog = AlertDialog.Builder(activity, R.style.BriarDialogTheme)
 			.setMessage(getString(message, roomName))
 			.setPositiveButton(R.string.connector_attach_confirm_send) { _, _ ->
-				if (oversize) {
+				if (oversize || loadingFiles) {
 					activity.onAttachmentCancelled(isImage)
+					return@setPositiveButton
+				}
+				if (files != null) {
+					activity.confirmFiles(args.getString(ARG_THREAD_ID)!!, files)
 					return@setPositiveButton
 				}
 				activity.onAttachmentConfirmed(
@@ -6688,14 +6784,20 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 			}
 			.setNegativeButton(R.string.cancel) { dialog, _ -> dialog.cancel() }
 			.create()
-		showAttachmentDetails(activity, dialog, Uri.parse(args.getString(ARG_URI)), roomName)
+		if (files == null) {
+			showAttachmentDetails(activity, dialog, Uri.parse(args.getString(ARG_URI)), roomName)
+		} else {
+			showDocuments(activity, dialog, files, roomName)
+		}
 		return dialog
 	}
 
 	/** Started once the dialog is shown, so the message view the preview sits under exists. */
 	override fun onStart() {
 		super.onStart()
-		(dialog as? AlertDialog)?.getButton(DialogInterface.BUTTON_POSITIVE)?.isEnabled = !oversize
+		(dialog as? AlertDialog)?.getButton(DialogInterface.BUTTON_POSITIVE)?.isEnabled =
+			!oversize &&
+			!loadingFiles
 		if (!isImage || previewWanted || oversize) return
 		val activity = requireActivity() as ConnectorConversationActivity
 		val uri = Uri.parse(requireArguments().getString(ARG_URI))
@@ -6793,6 +6895,7 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 			activity.ioExecutor.execute {
 				if (cancelled) return@execute
 				val (name, size) = queryAttachmentDetails(resolver, uri) ?: return@execute
+				if (size <= 0L) return@execute
 				val tooLarge = size > maxBytes
 				if (tooLarge) oversize = true
 				activity.runOnUiThread {
@@ -6848,9 +6951,7 @@ class ConnectorAttachmentConfirmDialogFragment : DialogFragment() {
 				if (!cursor.moveToFirst()) return@use null
 				val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
 				val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
-				if (sizeColumn < 0 || cursor.isNull(sizeColumn)) return@use null
-				val size = cursor.getLong(sizeColumn)
-				if (size <= 0L) return@use null
+				val size = if (sizeColumn < 0 || cursor.isNull(sizeColumn)) 0L else cursor.getLong(sizeColumn)
 				val rawName = nameColumn.takeIf { it >= 0 && !cursor.isNull(it) }
 					?.let(cursor::getString)
 				val name = ConnectorFileMetadataFormatter.sanitizeFileName(rawName, "")

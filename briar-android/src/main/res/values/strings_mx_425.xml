@@ -1,0 +1,5 @@
+<resources>
+    <string name="matrix_file_limit">Select up to 5 files at a time.</string>
+    <string name="matrix_confirm_files">Send %1$d files to %2$s?</string>
+    <string name="matrix_numbered_file">File %1$d</string>
+</resources>
