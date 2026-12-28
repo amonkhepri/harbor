@@ -3,4 +3,5 @@
     <string name="matrix_confirm_files">Send %1$d files to %2$s?</string>
     <string name="matrix_numbered_file">File %1$d</string>
     <string name="matrix_reselect_files">Files were not sent. Select them again to retry.</string>
+    <string name="matrix_batch_failed">File %1$d of %2$d failed. Unsent files: %3$d.</string>
 </resources>

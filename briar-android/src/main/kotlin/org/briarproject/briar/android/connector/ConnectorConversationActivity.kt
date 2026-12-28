@@ -4432,7 +4432,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			return
 		}
 		val send = fileUpload.choose(true) ?: return
-		fileQueue.batch = DocumentQueue.Batch(send, files.drop(1).iterator())
+		fileQueue.batch = DocumentQueue.Batch(send, files)
 		sendDocument(files.first(), send)
 	}
 
@@ -4772,6 +4772,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				.also { it.show() }
 		}
 		val expired = connector?.isSessionExpired() == true
+		val batch = if (::fileUpload.isInitialized) fileQueue.batch else null
 		val payload = if (::fileUpload.isInitialized) fileUpload.retained() else null
 		if (expired) {
 			if (::fileUpload.isInitialized) fileUpload.discard()
@@ -4792,6 +4793,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			list,
 			if (expired) {
 				getString(R.string.connector_conversation_session_expired, sourceName)
+			} else if (batch != null) {
+				val position = batch.remaining.nextIndex()
+				getString(R.string.matrix_batch_failed, position, batch.total, batch.total - position + 1)
 			} else {
 				getString(R.string.connector_file_failed)
 			},
@@ -6676,7 +6680,10 @@ class ConnectorLeaveRoomDialogFragment : DialogFragment() {
 }
 
 internal class DocumentQueue : ViewModel() {
-	class Batch(val send: ConnectorFileSender.PreparedFileSend, val remaining: Iterator<Uri>)
+	class Batch(val send: ConnectorFileSender.PreparedFileSend, files: List<Uri>) {
+		val total = files.size
+		val remaining = files.listIterator(1)
+	}
 	var batch: Batch? = null
 
 	@Volatile var generation = 0L

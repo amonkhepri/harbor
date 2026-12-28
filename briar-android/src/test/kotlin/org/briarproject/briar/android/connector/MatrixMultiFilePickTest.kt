@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
+import android.widget.TextView
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import org.briarproject.briar.R
 import org.briarproject.briar.api.connector.ConnectorFileSender
@@ -40,6 +41,7 @@ class MatrixMultiFilePickTest {
 	private val harness = AttachmentConfirmHarness()
 	private val attempts = mutableListOf<Int>()
 	private var large = false
+	private var unknownSize = false
 	private var failSecond = false
 	private var afterSend: () -> Unit = {}
 
@@ -142,6 +144,21 @@ class MatrixMultiFilePickTest {
 		assertTrue(attempts.isEmpty())
 	}
 
+	@Test fun unknownSizeOverLimitReportsFailedPositionAndUnsentCount() = with(harness) {
+		unknownSize = true
+		val activity = select(3)
+		shadowOf(activity.get().contentResolver).registerInputStream(
+			Uri.parse("content://docs/2"),
+			ByteArray(ConnectorFileSender.MAX_FILE_BYTES + 1).inputStream(),
+		)
+		click(activity, BUTTON_POSITIVE)
+		assertEquals(listOf(1), attempts)
+		val id = com.google.android.material.R.id.snackbar_text
+		val notice = activity.get().findViewById<TextView>(id)
+		assertEquals(activity.get().getString(R.string.matrix_batch_failed, 2, 3, 2), notice.text)
+		assertTrue(attachButton(activity).isEnabled)
+	}
+
 	@Test fun retryResumesWithoutRepeatingFirstFile() = with(harness) {
 		failSecond = true
 		val activity = select(3)
@@ -169,7 +186,11 @@ class MatrixMultiFilePickTest {
 			sortOrder: String?,
 		): MatrixCursor {
 			val id = uri.lastPathSegment
-			val size = if (large && id == "2") ConnectorFileSender.MAX_FILE_BYTES + 1 else 1
+			val size = when {
+				unknownSize -> null
+				large && id == "2" -> ConnectorFileSender.MAX_FILE_BYTES + 1
+				else -> 1
+			}
 			return MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply {
 				addRow(arrayOf("report$id.pdf", size))
 			}
