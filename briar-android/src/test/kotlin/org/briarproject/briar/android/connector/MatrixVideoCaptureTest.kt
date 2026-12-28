@@ -82,6 +82,20 @@ class MatrixVideoCaptureTest {
 		assertFalse(dir.exists())
 	}
 
+	@Test fun confirmedVideoSurvivesFinishUntilQueuedSendCompletes() {
+		val dir = capture(Activity.RESULT_OK)
+		val pending = ArrayDeque<Runnable>()
+		activity.get().ioExecutor = java.util.concurrent.Executor { pending.addLast(it) }
+		harness.click(activity, DialogInterface.BUTTON_POSITIVE)
+		assertEquals(0, harness.connector.fileSends)
+		activity.get().finish()
+		activity.pause().stop().destroy()
+		assertTrue(dir.exists())
+		while (pending.isNotEmpty()) pending.removeFirst().run()
+		assertEquals(1, harness.connector.fileSends)
+		assertFalse(dir.exists())
+	}
+
 	@Test fun cancelFromCameraOrConfirmationDeletesOutput() {
 		assertFalse(capture(Activity.RESULT_CANCELED).exists())
 		assertNull(harness.dialog(activity))

@@ -4481,7 +4481,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			fileUpload.complete(false)
 			return
 		}
-		runFileSend { retain ->
+		// A confirmed recording belongs to the worker even if the conversation closes.
+		val videoDir = fileQueue.videoDir
+		fileQueue.videoDir = null
+		runFileSend(videoDir) { retain ->
 			val mime = contentResolver.getType(uri) ?: "application/octet-stream"
 			sendConnectorFile(prepared, mime, retain) { contentResolver.openInputStream(uri) }
 		}
@@ -4902,6 +4905,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun runFileSend(
+		videoDir: File? = null,
 		send: ((ByteArray, String, ConnectorFileSender.PreparedFileSend) -> Unit) -> Boolean,
 	) {
 		submitMessageState(
@@ -4911,14 +4915,16 @@ class ConnectorConversationActivity : BriarActivity() {
 		val generation = fileQueue.generation
 		try {
 			ioExecutor.execute {
-				if (generation != fileQueue.generation) return@execute
 				var retry: ConnectorFileUploadState.Payload? = null
 				val sent = try {
+					if (generation != fileQueue.generation) return@execute
 					send { bytes, type, sender ->
 						retry = ConnectorFileUploadState.Payload(bytes, type, sender)
 					}
 				} catch (e: RuntimeException) {
 					false
+				} finally {
+					videoDir?.let(::deleteRetainedDownloadDir)
 				}
 				runOnUiThread {
 					if (generation != fileQueue.generation) return@runOnUiThread
@@ -4927,6 +4933,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 			}
 		} catch (e: RuntimeException) {
+			videoDir?.let(::deleteRetainedDownloadDir)
 			fileUpload.complete(false)
 		}
 	}
