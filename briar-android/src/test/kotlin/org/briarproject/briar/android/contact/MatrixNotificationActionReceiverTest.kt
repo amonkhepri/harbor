@@ -86,7 +86,8 @@ class MatrixNotificationActionReceiverTest {
 
 	@After fun cancelAlerts() = MatrixPostedNotifications.cancelAll()
 
-	private fun action() = manager.activeNotifications.single().notification.actions.single()
+	private fun action() = manager.activeNotifications.single().notification.actions
+		.single { it.title.toString() == "Mark read" }
 
 	private fun tap() {
 		val intent = Shadows.shadowOf(action().actionIntent).savedIntent
