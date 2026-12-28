@@ -8,11 +8,13 @@ import android.view.KeyEvent
 import android.widget.TextView
 import androidx.activity.result.ActivityResult
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import androidx.core.content.FileProvider
 import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorConversationAdapter.MessageViewHolder.Companion.ACTION_SHARE_FILE
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ReadOnlyConnector
+import org.junit.After
 import org.junit.Assert
 import org.junit.Before
 import org.junit.Rule
@@ -39,6 +41,13 @@ class ConnectorSaveFileTest {
 	private val out = ByteArrayOutputStream()
 	private val resolver = Mockito.mock(ContentResolver::class.java)
 	private var observer: androidx.lifecycle.Observer<ConnectorCachedFileCopy.Result?>? = null
+
+	// Robolectric changes cache directories between tests, but FileProvider retains its roots.
+	@Before
+	@After
+	fun resetFileProviderCache() = FileProvider::class.java.getDeclaredField("sCache")
+		.apply { isAccessible = true }
+		.let { (it.get(null) as MutableMap<*, *>).clear() }
 
 	@Before fun setUp() {
 		val app = org.robolectric.RuntimeEnvironment.getApplication()
