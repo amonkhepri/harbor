@@ -203,12 +203,15 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
 		if (BuildConfig.MATRIX_CONNECTOR_ENABLED &&
-			keyCode == KeyEvent.KEYCODE_S &&
 			event.hasModifiers(KeyEvent.META_CTRL_ON) &&
 			event.repeatCount == 0
 		) {
 			val state = viewer.image.value
-			if (offersImageSave(state, stagedSource())) {
+			if (keyCode == KeyEvent.KEYCODE_C && state is ImageState.Loaded) {
+				copyImage(state.mimeType)
+				return true
+			}
+			if (keyCode == KeyEvent.KEYCODE_S && offersImageSave(state, stagedSource())) {
 				saveCopy((state as? ImageState.Loaded)?.mimeType)
 				return true
 			}
