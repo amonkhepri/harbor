@@ -4083,7 +4083,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (visible && attachButton.visibility == View.VISIBLE) composeImageInserter else null
 	}
 
-	/** Ctrl+Enter sends, Escape cancels a reply and Up edits the last eligible message. */
+	/**
+	 * Ctrl+Enter sends, Escape cancels a reply, Up edits the last eligible message and Ctrl+Up
+	 * replies to the newest eligible incoming message.
+	 */
 	internal fun bindSendShortcut() {
 		var escapeHeld = false
 		composeText.setOnKeyListener { _, keyCode, event ->
@@ -4102,6 +4105,15 @@ class ConnectorConversationActivity : BriarActivity() {
 						it.type == ConnectorMessageType.TEXT
 				} ?: return@setOnKeyListener false
 				showEditDialog(target)
+				return@setOnKeyListener true
+			}
+			if (keyCode == KeyEvent.KEYCODE_DPAD_UP && event.hasModifiers(KeyEvent.META_CTRL_ON)) {
+				val target = messageState.messages.lastOrNull {
+					!it.isOutgoing && canSelectReply(it)
+				} ?: return@setOnKeyListener false
+				if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+					selectReplyTarget(target)
+				}
 				return@setOnKeyListener true
 			}
 			if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
