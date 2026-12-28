@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_record_audio">Record audio</string>
+	<string name="connector_record_audio_no_recorder">No audio recorder app is available.</string>
+	<string name="connector_record_audio_failed">Could not record audio.</string>
+</resources>

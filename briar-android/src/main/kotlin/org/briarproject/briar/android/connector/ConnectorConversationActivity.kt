@@ -971,6 +971,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		ActivityResultContracts.StartActivityForResult(),
 		::onVideoResult,
 	)
+	private val audioLauncher = registerForActivityResult(
+		ActivityResultContracts.StartActivityForResult(),
+		::onAudioResult,
+	)
 	internal var activeImageSourceDialog: AlertDialog? = null
 	internal var messageState = ConnectorConversationMessageListState()
 	private var retryRequested = false
@@ -4503,13 +4507,17 @@ class ConnectorConversationActivity : BriarActivity() {
 			getString(R.string.connector_attach_choose_image),
 			getString(R.string.connector_attach_take_photo),
 		)
-		if (canSendFile()) items.add(getString(R.string.connector_record_video))
+		if (canSendFile()) {
+			items.add(getString(R.string.connector_record_video))
+			items.add(getString(R.string.connector_record_audio))
+		}
 		activeImageSourceDialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 			.setItems(items.toTypedArray()) { _, which ->
 				when (which) {
 					0 -> pick()
 					1 -> onTakePhotoClicked()
 					2 -> recordVideo()
+					3 -> recordAudio()
 				}
 			}
 			.setOnDismissListener { if (activeImageSourceDialog === it) activeImageSourceDialog = null }
@@ -4565,6 +4573,53 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		val uri = captureUriFor(dir, VIDEO_NAME) ?: return cancelVideo(R.string.connector_video_failed)
 		onFilePicked(uri)
+	}
+
+	private fun recordAudio() {
+		if (!canSendFile() || sendInFlight) return
+		val intent = Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION)
+			.putExtra(MediaStore.Audio.Media.EXTRA_MAX_BYTES, ConnectorFileSender.MAX_FILE_BYTES.toLong())
+		if (intent.resolveActivity(packageManager) == null &&
+			packageManager.queryIntentActivities(intent, 0).isEmpty()
+		) {
+			return showCaptureError(R.string.connector_record_audio_no_recorder)
+		}
+		fileUpload.discard()
+		val prepared = fileSender?.prepareFileSend(threadId)
+			?: return showCaptureError(R.string.connector_file_failed)
+		fileUpload.pick(prepared)
+		fileQueue.awaitingAudio = true
+		runCatching { audioLauncher.launch(intent) }.onFailure {
+			cancelAudio(
+				if (it is ActivityNotFoundException) {
+					R.string.connector_record_audio_no_recorder
+				} else {
+					R.string.connector_record_audio_failed
+				},
+			)
+		}
+	}
+
+	private fun cancelAudio(error: Int? = null) = cancelVideo(error)
+
+	private fun onAudioResult(result: ActivityResult) {
+		if (!fileQueue.awaitingAudio) return
+		fileQueue.awaitingAudio = false
+		if (fileUpload.status.value != ConnectorFileUploadState.Status.PICKING) return
+		if (result.resultCode != RESULT_OK || isFinishing || isDestroyed) return cancelAudio()
+		val uri = result.data?.data
+		val invalid = uri == null || !isForeignContent(uri) || !canSendFile()
+		if (invalid || supportFragmentManager.isStateSaved) {
+			return cancelAudio(R.string.connector_record_audio_failed)
+		}
+		onFilePicked(uri!!)
+	}
+
+	private fun isForeignContent(uri: Uri): Boolean {
+		if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.isOpaque) return false
+		val authority = uri.authority?.substringAfterLast('@')?.takeIf { it.isNotBlank() }
+			?: return false
+		return packageManager.resolveContentProvider(authority, 0)?.packageName != packageName
 	}
 
 	private fun onTakePhotoClicked() {
@@ -6762,10 +6817,12 @@ internal class DocumentQueue : ViewModel() {
 	}
 	var batch: Batch? = null
 	var awaitingVideoPermission = false
+	var awaitingAudio = false
 	var videoDir: File? = null
 
 	fun clearVideo() {
 		awaitingVideoPermission = false
+		awaitingAudio = false
 		videoDir?.let { ConnectorConversationActivity.deleteRetainedDownloadDir(it) }
 		videoDir = null
 	}
