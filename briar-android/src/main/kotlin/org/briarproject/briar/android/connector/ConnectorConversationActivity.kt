@@ -590,6 +590,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		internal const val STATE_UPLOAD_IN_FLIGHT = "uploadInFlight"
 		private const val CAPTURE_DIR_PREFIX = "capture-"
 		private const val CLIPBOARD_DIR_NAME = "clipboard"
+		private const val VIDEO_NAME = "video.mp4"
 		private const val CAPTURE_FILE_NAME = "photo.jpg"
 
 		private const val MESSAGE_LIMIT = 50
@@ -964,6 +965,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		ActivityResultContracts.StartActivityForResult(),
 		::onTakePhotoResult,
 	)
+	private val videoPermissionLauncher =
+		registerForActivityResult(ActivityResultContracts.RequestPermission(), ::onVideoPermission)
+	private val videoLauncher = registerForActivityResult(
+		ActivityResultContracts.StartActivityForResult(),
+		::onVideoResult,
+	)
 	internal var activeImageSourceDialog: AlertDialog? = null
 	internal var messageState = ConnectorConversationMessageListState()
 	private var retryRequested = false
@@ -1256,6 +1263,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (status == ConnectorFileUploadState.Status.SENT ||
 				status == ConnectorFileUploadState.Status.FAILED
 			) {
+				fileQueue.clearVideo()
 				completeFileEcho(status == ConnectorFileUploadState.Status.SENT)
 				val batch = fileQueue.batch
 				if (status == ConnectorFileUploadState.Status.SENT &&
@@ -1291,7 +1299,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				else -> Unit
 			}
 		}
-		if (missingRestoredCapture) showTakePhotoError(R.string.connector_take_photo_failed)
+		if (missingRestoredCapture) showCaptureError(R.string.connector_take_photo_failed)
 
 		pendingForward = state?.getString(STATE_FORWARD_MESSAGE_ID)?.let {
 			it to ForwardFilters(
@@ -1383,6 +1391,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeImageSourceDialog?.dismiss()
 			activeImageSourceDialog = null
 			if (::imageUpload.isInitialized) imageUpload.resetForRoomSwitch()
+			fileQueue.clearVideo()
 			fileQueue.generation++
 			fileQueue.batch = null
 			pendingFileEchoId = null
@@ -4448,6 +4457,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (isImage) {
 			imageUpload.discardUnconfirmed()
 		} else if (fileUpload.status.value == ConnectorFileUploadState.Status.PICKING) {
+			fileQueue.clearVideo()
 			fileUpload.choose(false)
 		}
 	}
@@ -4486,14 +4496,72 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		if (connector?.source?.id != ConnectorSources.MATRIX_ID) return pick()
 		activeImageSourceDialog?.dismiss()
-		val items = arrayOf(
+		val items = mutableListOf(
 			getString(R.string.connector_attach_choose_image),
 			getString(R.string.connector_attach_take_photo),
 		)
+		if (canSendFile()) items.add(getString(R.string.connector_record_video))
 		activeImageSourceDialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
-			.setItems(items) { _, which -> if (which == 0) pick() else onTakePhotoClicked() }
+			.setItems(items.toTypedArray()) { _, which ->
+				when (which) {
+					0 -> pick()
+					1 -> onTakePhotoClicked()
+					2 -> recordVideo()
+				}
+			}
 			.setOnDismissListener { if (activeImageSourceDialog === it) activeImageSourceDialog = null }
 			.show()
+	}
+
+	private fun recordVideo() {
+		if (!canSendFile() || sendInFlight) return
+		val prepared = fileSender?.prepareFileSend(threadId)
+			?: return showCaptureError(R.string.connector_file_failed)
+		fileUpload.pick(prepared)
+		fileQueue.awaitingVideoPermission = true
+		runCatching { videoPermissionLauncher.launch(Manifest.permission.CAMERA) }
+			.onFailure { cancelVideo(R.string.connector_video_failed) }
+	}
+
+	private fun cancelVideo(error: Int? = null) {
+		onAttachmentCancelled(isImage = false)
+		if (error != null) showCaptureError(error)
+	}
+
+	private fun onVideoPermission(granted: Boolean) {
+		if (!fileQueue.awaitingVideoPermission) return
+		fileQueue.awaitingVideoPermission = false
+		if (!granted) return cancelVideo(R.string.connector_video_permission)
+		if (!canSendFile()) return cancelVideo(R.string.connector_file_failed)
+		val dir = File(File(cacheDir, ATTACHMENTS_DIR_NAME), "$CAPTURE_DIR_PREFIX${UUID.randomUUID()}")
+		if (!dir.mkdirs()) return cancelVideo(R.string.connector_video_failed)
+		retainCaptureDir(dir)
+		fileQueue.videoDir = dir
+		val uri = captureUriFor(dir, VIDEO_NAME) ?: return cancelVideo(R.string.connector_video_failed)
+		// Launch directly so Android package visibility cannot hide a valid camera.
+		val intent = Intent(MediaStore.ACTION_VIDEO_CAPTURE)
+			.putExtra(MediaStore.EXTRA_SIZE_LIMIT, ConnectorFileSender.MAX_FILE_BYTES.toLong())
+		runCatching { videoLauncher.launch(intent.withCaptureOutput(uri)) }.onFailure {
+			cancelVideo(
+				if (it is ActivityNotFoundException) {
+					R.string.connector_take_photo_no_camera
+				} else {
+					R.string.connector_video_failed
+				},
+			)
+		}
+	}
+
+	private fun onVideoResult(result: ActivityResult) {
+		val dir = fileQueue.videoDir ?: return
+		if (result.resultCode != RESULT_OK) return cancelVideo()
+		val file = File(dir, VIDEO_NAME)
+		if (!file.isFile || file.length() == 0L) return cancelVideo(R.string.connector_video_failed)
+		if (file.length() > ConnectorFileSender.MAX_FILE_BYTES) {
+			return cancelVideo(R.string.connector_video_large)
+		}
+		val uri = captureUriFor(dir, VIDEO_NAME) ?: return cancelVideo(R.string.connector_video_failed)
+		onFilePicked(uri)
 	}
 
 	private fun onTakePhotoClicked() {
@@ -4504,13 +4572,13 @@ class ConnectorConversationActivity : BriarActivity() {
 			launchTakePhoto()
 		} else {
 			runCatching { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
-				.onFailure { showTakePhotoError(R.string.connector_take_photo_failed) }
+				.onFailure { showCaptureError(R.string.connector_take_photo_failed) }
 		}
 	}
 
 	internal fun onCameraPermissionResult(granted: Boolean) {
 		if (isFinishing || isDestroyed) return
-		if (!granted) return showTakePhotoError(R.string.connector_take_photo_permission_denied)
+		if (!granted) return showCaptureError(R.string.connector_take_photo_permission_denied)
 		if (canSendImage() && !sendInFlight) launchTakePhoto()
 	}
 
@@ -4519,29 +4587,24 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (intent.resolveActivity(packageManager) == null &&
 			packageManager.queryIntentActivities(intent, 0).isEmpty()
 		) {
-			return showTakePhotoError(R.string.connector_take_photo_no_camera)
+			return showCaptureError(R.string.connector_take_photo_no_camera)
 		}
 		val dir = File(File(cacheDir, ATTACHMENTS_DIR_NAME), "$CAPTURE_DIR_PREFIX${UUID.randomUUID()}")
 		val uri = if (dir.mkdirs()) captureUriFor(dir) else null
 		if (uri == null) {
 			runCatching { dir.deleteRecursively() }
-			return showTakePhotoError(R.string.connector_take_photo_failed)
-		}
-		intent.apply {
-			putExtra(MediaStore.EXTRA_OUTPUT, uri)
-			clipData = ClipData.newRawUri(null, uri)
-			addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			return showCaptureError(R.string.connector_take_photo_failed)
 		}
 		retainCaptureDir(dir)
 		if (imageUpload.swapCapture(dir) === dir) return deleteRetainedDownloadDir(dir)
-		runCatching { takePhotoLauncher.launch(intent) }.onFailure { e ->
+		runCatching { takePhotoLauncher.launch(intent.withCaptureOutput(uri)) }.onFailure { e ->
 			imageUpload.swapCapture(null)?.let(::deleteRetainedDownloadDir)
 			val errorRes = if (e is ActivityNotFoundException) {
 				R.string.connector_take_photo_no_camera
 			} else {
 				R.string.connector_take_photo_failed
 			}
-			showTakePhotoError(errorRes)
+			showCaptureError(errorRes)
 		}
 	}
 
@@ -4558,7 +4621,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				imageSender == null ||
 				!hasValidThreadId(threadId) -> {
 				deleteRetainedDownloadDir(dir)
-				showTakePhotoError(R.string.connector_take_photo_failed)
+				showCaptureError(R.string.connector_take_photo_failed)
 			}
 			else -> {
 				val grant = ConnectorImageGrant(captureDir = dir)
@@ -4568,9 +4631,15 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	private fun captureUriFor(dir: File): Uri? = runCatching {
+	private fun Intent.withCaptureOutput(uri: Uri) = apply {
+		putExtra(MediaStore.EXTRA_OUTPUT, uri)
+		clipData = ClipData.newRawUri(null, uri)
+		addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+	}
+
+	private fun captureUriFor(dir: File, name: String = CAPTURE_FILE_NAME): Uri? = runCatching {
 		val auth = "${applicationContext.packageName}.connector.fileprovider"
-		FileProvider.getUriForFile(this, auth, File(dir, CAPTURE_FILE_NAME))
+		FileProvider.getUriForFile(this, auth, File(dir, name))
 	}.getOrNull()
 
 	private fun validatedCaptureDir(name: String?): File? = name
@@ -4615,7 +4684,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		return missingCapture
 	}
 
-	private fun showTakePhotoError(messageRes: Int) {
+	private fun showCaptureError(messageRes: Int) {
 		if (isFinishing || isDestroyed || !::list.isInitialized) return
 		BriarSnackbarBuilder().make(list, messageRes, Snackbar.LENGTH_LONG).show()
 	}
@@ -6685,6 +6754,16 @@ internal class DocumentQueue : ViewModel() {
 		val remaining = files.listIterator(1)
 	}
 	var batch: Batch? = null
+	var awaitingVideoPermission = false
+	var videoDir: File? = null
+
+	fun clearVideo() {
+		awaitingVideoPermission = false
+		videoDir?.let { ConnectorConversationActivity.deleteRetainedDownloadDir(it) }
+		videoDir = null
+	}
+
+	override fun onCleared() = clearVideo()
 
 	@Volatile var generation = 0L
 }
