@@ -30,6 +30,7 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.android.matrix.isDirectChatUserId
 import org.briarproject.briar.android.matrix.isRoomJoinDestination
+import org.briarproject.briar.android.matrix.matrixUriIdentifier
 import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
@@ -77,6 +78,9 @@ internal object ConnectorMessageLinks {
 			"""(\[[0-9A-Fa-f:.]+]|[A-Za-z0-9.\-]*[A-Za-z0-9])(?::([0-9]{1,5}))?""" +
 			"""(?=[\p{P}<>~`|]*(?:[\s\p{Z}]|$))""",
 	)
+	private val MATRIX_URI_IN_TEXT = Regex(
+		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])(?i:matrix):[^\s\p{Z}<>"]+""",
+	)
 	private val DOTTED_NUMBER = Regex("[0-9.]+")
 
 	private const val MAX_EMAIL_LENGTH = 254
@@ -114,12 +118,36 @@ internal object ConnectorMessageLinks {
 			found = true
 		}
 		if (addEmailSpans(spannable)) found = true
+		if (addMatrixUriSpans(spannable)) found = true
 		if (!found) return
 		textView.text = spannable
 		textView.movementMethod = LinkTouchMovementMethod.getInstance()
 		textView.isFocusable = false
 		textView.isClickable = false
 		textView.isLongClickable = false
+	}
+
+	private fun addMatrixUriSpans(text: Spannable): Boolean {
+		var found = false
+		for (match in MATRIX_URI_IN_TEXT.findAll(text)) {
+			// Keep the entire target for validation, including event paths and broken escapes.
+			val candidate = match.value.trimEnd { it in ".,;!?)}’”'*~`|…" }
+			val uri = if (candidate.endsWith(']') && '[' !in candidate) candidate.dropLast(1) else candidate
+			val start = match.range.first
+			val end = start + uri.length
+			if (text.getSpans(start, end, ClickableSpan::class.java).isNotEmpty()) continue
+			if (messageUriIdentifier(uri) == null) continue
+			text.setSpan(WebUrlSpan(uri), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+			found = true
+		}
+		return found
+	}
+
+	private fun messageUriIdentifier(uri: String): String? {
+		val id = matrixUriIdentifier(uri) ?: return null
+		if (id.toByteArray().size > MAX_MATRIX_ID_LENGTH) return null
+		val server = SERVER_NAME.matchEntire(id.substringAfter(':')) ?: return null
+		return id.takeIf { isValidServer(server.groupValues[1], server.groups[2]?.value?.drop(1)) }
 	}
 
 	private fun addEmailSpans(spannable: Spannable): Boolean {
@@ -213,7 +241,7 @@ internal object ConnectorMessageLinks {
 	@JvmStatic
 	fun bindOpenInHarbor(dialog: DialogFragment, button: Button, url: String) {
 		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
-		val identifier = matrixToIdentifier(url) ?: return
+		val identifier = matrixToIdentifier(url) ?: messageUriIdentifier(url) ?: return
 		button.visibility = View.VISIBLE
 		button.setOnClickListener {
 			dialog.startActivity(
