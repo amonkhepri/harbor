@@ -1,11 +1,13 @@
 package org.briarproject.briar.android.contact
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Resources
 import android.graphics.Color
@@ -322,6 +324,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 				this[copyLinkId] = {
 					copyText(copyLinkId, roomLink, R.string.connector_link_copied_toast, sensitive = true)
 				}
+				this[R.string.matrix_inbox_share_room_link] = { shareText(roomLink) }
 			}
 			if (!item.isInvited && onMarkRead != null && canMarkRead(item)) {
 				this[R.string.matrix_inbox_mark_read] = { onMarkRead(item) }
@@ -415,6 +418,18 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		clipboard.setPrimaryClip(clip)
 		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
 			Toast.makeText(context, toastRes, Toast.LENGTH_SHORT).show()
+		}
+	}
+
+	private fun shareText(text: String) {
+		val context = itemView.context
+		val send = Intent(Intent.ACTION_SEND)
+			.setType("text/plain")
+			.putExtra(Intent.EXTRA_TEXT, text)
+		try {
+			context.startActivity(Intent.createChooser(send, null))
+		} catch (e: ActivityNotFoundException) {
+			Toast.makeText(context, R.string.error_start_activity, Toast.LENGTH_SHORT).show()
 		}
 	}
 
