@@ -131,14 +131,16 @@ internal object ConnectorMessageLinks {
 	private fun addMatrixUriSpans(text: Spannable): Boolean {
 		var found = false
 		for (match in MATRIX_URI_IN_TEXT.findAll(text)) {
-			// Leave URI delimiters, escapes and possible server characters for validation.
-			val candidate = match.value.trimEnd {
-				it !in "/#%[]@_-\\" && TRAILING_PUNCTUATION.matches(it.toString())
-			}
-			val uri = if (candidate.endsWith(']') && '[' !in candidate) {
-				candidate.dropLast(1)
-			} else {
-				candidate
+			val candidate = match.value
+			// Only unmatched closing brackets are prose. Keep IPv6 literals intact.
+			var extraClosers = candidate.count { it == ']' } - candidate.count { it == '[' }
+			val uri = candidate.trimEnd {
+				if (it == ']') {
+					extraClosers-- > 0
+				} else {
+					// Leave URI delimiters, escapes and possible server characters for validation.
+					it !in "/#%[@_-\\" && TRAILING_PUNCTUATION.matches(it.toString())
+				}
 			}
 			val start = match.range.first
 			val end = start + uri.length

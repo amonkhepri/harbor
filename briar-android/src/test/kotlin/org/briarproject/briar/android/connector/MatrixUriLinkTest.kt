@@ -50,13 +50,14 @@ class MatrixUriLinkTest {
 	@Test fun excludesUnicodePunctuationAndColonsButKeepsIpv6Brackets() {
 		val uri = "matrix:r/a:example.org"
 		val ipv6 = "matrix:r/a:[2001:db8::1]"
-		val message = "„$uri“ «$uri» $uri。 Join $uri: now [$uri] «$ipv6»"
+		val message = "„$uri“ «$uri» $uri。 Join $uri: now [$uri] [Join $uri.] " +
+			"«$ipv6» [$ipv6] [$ipv6:8448]."
 		val spans = links(message)
 		val ranges = spans.map {
 			val text = view.text as Spanned
 			message.substring(text.getSpanStart(it), text.getSpanEnd(it))
 		}
-		val expected = List(5) { uri } + ipv6
+		val expected = List(6) { uri } + listOf(ipv6, ipv6, "$ipv6:8448")
 		assertEquals(if (BuildConfig.MATRIX_CONNECTOR_ENABLED) expected else emptyList(), ranges)
 	}
 
