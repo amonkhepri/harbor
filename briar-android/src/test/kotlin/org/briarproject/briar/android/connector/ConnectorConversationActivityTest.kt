@@ -3657,12 +3657,13 @@ class ConnectorConversationActivityTest {
 		val dialog = activity.activeDownloadedFilesDialog!!
 		assertTrue(dialog.isShowing)
 		val listView = dialog.listView!!
-		assertEquals(3, listView.count)
+		assertEquals(4, listView.count)
 		val labels = (0 until listView.count).map { listView.adapter.getItem(it).toString() }
 		assertTrue(labels[0].startsWith("report.pdf"))
 		assertFalse(labels[0].contains(".."))
 		assertTrue(labels[1].startsWith("disguised.txt"))
-		assertTrue(labels[2].startsWith("notes.txt"))
+		assertTrue(labels[2].startsWith("pic.jpg"))
+		assertTrue(labels[3].startsWith("notes.txt"))
 
 		// Selecting the safe PDF routes through FileProvider chooser without fetching.
 		shadowOf(activity).clearNextStartedActivities()
