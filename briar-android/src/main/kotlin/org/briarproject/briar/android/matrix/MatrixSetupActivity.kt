@@ -511,7 +511,8 @@ internal fun matrixUriIdentifier(uri: String): String? {
 	}
 	val identifier = decodeMatrixIdentifier("$sigil$encoded") ?: return null
 	return identifier.takeUnless {
-		it[1] in "#@!" || it.substringAfter(':').any { c -> c in "/?#" }
+		(type != "r" && it[1] in "#@!") ||
+			it.substringAfter(':').any { c -> c in "/?#" }
 	}
 }
 

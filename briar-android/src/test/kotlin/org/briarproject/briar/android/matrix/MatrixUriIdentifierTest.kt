@@ -15,6 +15,11 @@ class MatrixUriIdentifierTest {
 		assertEquals("#a%2Fb:example.org", matrixUriIdentifier("matrix:r/a%252Fb:example.org"))
 	}
 
+	@Test fun preservesLeadingHashInAliasLocalpart() {
+		assertEquals("##abc:example.org", matrixUriIdentifier("matrix:r/%23abc:example.org"))
+		assertEquals("##linux:example.org", matrixUriIdentifier("matrix:r/%23linux%3Aexample.org"))
+	}
+
 	@Test fun rejectsEventsUnknownTypesAndUnsafeTargets() {
 		for (uri in listOf(
 			"matrix:e/abc:example.org",
@@ -23,7 +28,7 @@ class MatrixUriIdentifierTest {
 			"matrix:r/abc:example.org/e/msg",
 			"matrix:roomid/abc:example.org%2Fe%2Fmsg",
 			"matrix:u/abc:example.org#fragment",
-			"matrix:r/%23abc:example.org",
+			"matrix:u/%40abc:example.org",
 			"matrix:r/abc",
 			"matrix:u/:example.org",
 			"matrix:u/a%0Ab:example.org",
