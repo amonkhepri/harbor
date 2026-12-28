@@ -18,6 +18,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import org.briarproject.briar.R
+import org.briarproject.briar.android.matrix.MatrixShareTargetActivity.Companion.groupLabel
 import org.briarproject.briar.android.matrix.MatrixShareTargetActivity.Companion.roomServerDomain
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
@@ -93,17 +94,6 @@ internal object ConnectorForwardTargetPicker {
 			val name = visible ?: it.threadId
 			if (name in duplicates && visible != null) "$visible (${it.threadId})" else name
 		}
-	}
-
-	private fun groupLabel(context: Context, name: String, count: Int?): String {
-		val group = context.getString(R.string.matrix_share_row_group, name)
-		if (count == null || count < 0) return group
-		val members = context.resources.getQuantityString(
-			R.plurals.connector_conversation_members,
-			count,
-			count,
-		)
-		return context.getString(R.string.connector_forward_group_audience, group, members)
 	}
 
 	fun showTargetPickerDialog(
