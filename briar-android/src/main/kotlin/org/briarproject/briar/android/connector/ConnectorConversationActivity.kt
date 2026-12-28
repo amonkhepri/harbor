@@ -3871,27 +3871,30 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	private var heldFindKey = KeyEvent.KEYCODE_UNKNOWN
+	private var heldShortcutKey = KeyEvent.KEYCODE_UNKNOWN
 
 	override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-		handleFindShortcut(event) || super.dispatchKeyEvent(event)
+		handleShortcut(event) || super.dispatchKeyEvent(event)
 
 	/**
 	 * Ctrl+F opens or focuses find, Escape closes it, and F3 / Shift+F3 step through matches
-	 * while find is open. The rest of a handled press is consumed too, so a held key cannot type
-	 * into find, repeat steps, or fall back to Back and leave the conversation.
+	 * while find is open. Ctrl+Down presses a shown jump-to-latest button. The rest of a handled
+	 * press is consumed too, so a held key cannot type into find, repeat steps, or fall back to
+	 * Back and leave the conversation.
 	 */
-	private fun handleFindShortcut(event: KeyEvent): Boolean {
+	private fun handleShortcut(event: KeyEvent): Boolean {
 		val key = event.keyCode
 		if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) {
-			val held = key == heldFindKey
-			if (held && event.action == KeyEvent.ACTION_UP) heldFindKey = KeyEvent.KEYCODE_UNKNOWN
+			val held = key == heldShortcutKey
+			if (held && event.action == KeyEvent.ACTION_UP) heldShortcutKey = KeyEvent.KEYCODE_UNKNOWN
 			return held
 		}
-		if (key == heldFindKey) heldFindKey = KeyEvent.KEYCODE_UNKNOWN
+		if (key == heldShortcutKey) heldShortcutKey = KeyEvent.KEYCODE_UNKNOWN
 		val findVisible = findBar.visibility == View.VISIBLE
 		val isFind = key == KeyEvent.KEYCODE_F && event.hasModifiers(KeyEvent.META_CTRL_ON)
 		val isClose = key == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers()
+		val isLatest = key == KeyEvent.KEYCODE_DPAD_DOWN &&
+			event.hasModifiers(KeyEvent.META_CTRL_ON)
 		val isStep = key == KeyEvent.KEYCODE_F3 &&
 			(event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON))
 		when {
@@ -3899,9 +3902,11 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (findVisible) findQuery.requestFocus() else toggleFind()
 			isClose && findVisible -> closeFind()
 			isStep && findVisible -> navigateFind(forward = event.hasNoModifiers())
+			isLatest && jumpToLatestButton.visibility == View.VISIBLE ->
+				jumpToLatestButton.performClick()
 			else -> return false
 		}
-		heldFindKey = key
+		heldShortcutKey = key
 		return true
 	}
 
