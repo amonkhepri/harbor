@@ -5,14 +5,17 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.view.KeyEvent
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
 import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.android.Localizer
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -25,6 +28,13 @@ import java.util.concurrent.Executor
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
 class MatrixViewerCopyKeyTest {
+	// Robolectric changes cache directories between tests, but FileProvider retains its roots.
+	@Before
+	@After
+	fun resetFileProviderCache() = FileProvider::class.java.getDeclaredField("sCache")
+		.apply { isAccessible = true }
+		.let { (it.get(null) as MutableMap<*, *>).clear() }
+
 	@Test
 	fun ctrlCCopiesOnlyOnInitialPressWithLoadedImage() {
 		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
