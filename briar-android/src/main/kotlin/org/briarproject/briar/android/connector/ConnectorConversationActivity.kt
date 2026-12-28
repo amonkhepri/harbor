@@ -79,6 +79,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.snackbar.Snackbar
 import org.briarproject.bramble.api.lifecycle.IoExecutor
+import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
@@ -91,6 +92,7 @@ import org.briarproject.briar.android.connector.ConnectorConversationAvailabilit
 import org.briarproject.briar.android.connector.ConnectorForwardTargetPicker.ForwardFilters
 import org.briarproject.briar.android.contact.MATRIX_ROOM_ACTION_PREFIX
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
+import org.briarproject.briar.android.matrix.isDirectChatUserId
 import org.briarproject.briar.android.matrix.signedInUserId
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.android.util.ActivityLaunchers.GetImageAdvanced
@@ -1047,6 +1049,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		adapter.onCopyMessageLinkClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
 		adapter.onRemoveFailedClicked = ::onRemoveFailedClicked
+		bindDirectChatAction()
 		adapter.onFindFromSenderClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onFindFromSenderClicked else null
 		imageSender = connector as? ConnectorImageSender
@@ -1449,6 +1452,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onShareFileClicked else null
 			adapter.onCopyMessageLinkClicked =
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
+			bindDirectChatAction()
 			adapter.onFindFromSenderClicked =
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onFindFromSenderClicked else null
 			imageSender = connector as? ConnectorImageSender
@@ -3858,6 +3862,29 @@ class ConnectorConversationActivity : BriarActivity() {
 		// A menu left open across a room switch must not search the new room.
 		if (item.connectorThreadId != threadId || item.connectorSource != connector?.source) return
 		findMessagesFrom(item.sender ?: return)
+	}
+
+	internal fun bindDirectChatAction() {
+		adapter.onStartDirectChatClicked = if (BuildConfig.MATRIX_CONNECTOR_ENABLED &&
+			connector?.source?.id == ConnectorSources.MATRIX_ID
+		) {
+			::onStartDirectChatClicked
+		} else {
+			null
+		}
+	}
+
+	private fun onStartDirectChatClicked(item: ConnectorConversationMessageItem) {
+		// A menu left open across a room switch must not act for the previous room.
+		if (isFinishing ||
+			isDestroyed ||
+			item.connectorThreadId != threadId ||
+			item.connectorSource != connector?.source
+		) {
+			return
+		}
+		val userId = item.senderId?.takeIf(::isDirectChatUserId) ?: return
+		startActivity(MatrixSetupActivity.directChatIntent(this, userId))
 	}
 
 	private fun toggleFind() {
