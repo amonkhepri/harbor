@@ -1,7 +1,6 @@
 package org.briarproject.briar.android.matrix
 
 import android.content.ContentResolver
-import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -312,7 +311,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val rowLabels = threads.mapIndexed { index, thread ->
 			when (thread.isDirect) {
 				true -> getString(R.string.matrix_share_row_direct, labels[index])
-				false -> groupLabel(this, labels[index], thread.memberCount)
+				false -> groupLabel(labels[index], thread.memberCount)
 				null -> labels[index]
 			}
 		}
@@ -930,18 +929,18 @@ class MatrixShareTargetActivity : BriarActivity() {
 		finish()
 	}
 
-	internal companion object {
-		internal fun groupLabel(context: Context, name: String, count: Int?): String {
-			val group = context.getString(R.string.matrix_share_row_group, name)
-			if (count == null || count < 0) return group
-			val members = context.resources.getQuantityString(
-				R.plurals.connector_conversation_members,
-				count,
-				count,
-			)
-			return context.getString(R.string.connector_forward_group_audience, group, members)
-		}
+	private fun groupLabel(name: String, count: Int?): String {
+		val group = getString(R.string.matrix_share_row_group, name)
+		if (count == null || count < 0) return group
+		val members = resources.getQuantityString(
+			R.plurals.connector_conversation_members,
+			count,
+			count,
+		)
+		return getString(R.string.connector_forward_group_audience, group, members)
+	}
 
+	internal companion object {
 		internal const val STATE_SELECTED_ROOM_ID = "matrixShareSelectedRoomId"
 		internal const val STATE_EDITED_TEXT = "matrixShareEditedText"
 		internal const val STATE_SELECTED_SERVER = "matrixShareSelectedServer"
