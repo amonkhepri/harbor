@@ -119,6 +119,7 @@ class MatrixFindResultsListTest {
 		)
 		submit(items)
 		find("alpha")
+		assertTrue(findCount.minHeight >= (48 * activity.resources.displayMetrics.density).toInt())
 		assertTrue(findCount.isClickable)
 		findCount.performClick()
 		val dialog = activity.activeFindResultsDialog!!

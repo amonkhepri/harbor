@@ -3801,6 +3801,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		connector?.source?.id == ConnectorSources.MATRIX_ID
 
 	internal fun bindFindResultsTrigger() {
+		findCount.minHeight = (48 * resources.displayMetrics.density).toInt()
 		findCount.setOnClickListener { showFindResultsDialog() }
 		findCount.isClickable = false
 	}
