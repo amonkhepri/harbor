@@ -359,22 +359,24 @@ internal class MatrixSetupViewModel(
 					if (snapshot.errorDetail != RecoverableErrorDetail.NONE) {
 						LOG.warning("Matrix setup failed: step=$step detail=${snapshot.errorDetail}")
 					}
+					val ready = !reconcileLogoutFailure && setupStep(snapshot) == MatrixSetupStep.READY
+					val keepVerification = ready && previous.snapshot?.authState == MatrixAuthState.READY
 					MatrixSetupState(
 						snapshot,
 						started = true,
 						roomJoined = joiningRoom,
 						openedRoomId = openingRoomId?.invoke(),
-						deviceTrustState = if (reconcileLogoutFailure) {
-							MatrixDeviceTrustState.UNVERIFIED
-						} else if (current.deviceTrustState == MatrixDeviceTrustState.VERIFIED) {
-							MatrixDeviceTrustState.VERIFIED
-						} else {
-							trust ?: current.deviceTrustState
+						deviceTrustState = when {
+							!ready -> MatrixDeviceTrustState.UNVERIFIED
+							!keepVerification -> trust ?: MatrixDeviceTrustState.UNVERIFIED
+							current.deviceTrustState == MatrixDeviceTrustState.VERIFIED ->
+								MatrixDeviceTrustState.VERIFIED
+							else -> trust ?: current.deviceTrustState
 						},
-						verificationState = if (reconcileLogoutFailure) {
-							MatrixVerificationState.Idle
-						} else {
+						verificationState = if (keepVerification) {
 							current.verificationState
+						} else {
+							MatrixVerificationState.Idle
 						},
 					)
 				} catch (e: Exception) {
