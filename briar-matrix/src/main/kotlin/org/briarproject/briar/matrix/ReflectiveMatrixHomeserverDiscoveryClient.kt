@@ -1762,6 +1762,43 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	override fun prepareDirectChat(userId: String): PreparedDirectChat? {
 		val value = userId.trim()
 		if (!value.matches(Regex("@[^\\s:]+:[^\\s]+"))) return null
+		return prepareRoomCreation(value) { client, attempt ->
+			createRoomReflective(client, attempt, null, value)
+		}
+	}
+
+	override fun prepareCreateGroup(name: String): PreparedDirectChat? {
+		val value = name.trim()
+		if (value.isEmpty() || value.length > 100) return null
+		val prepared = prepareRoomCreation("\n$value") { client, attempt ->
+			createRoomReflective(client, attempt, value, null)
+		} ?: return null
+		return object : PreparedDirectChat by prepared {
+			override fun start(): String? =
+				prepared.start()?.takeIf { isEncryptionConfirmed(it) && prepared.isCurrent() }
+		}
+	}
+
+	private fun isEncryptionConfirmed(roomId: String): Boolean {
+		val client = synchronized(this) { loginClient } ?: return false
+		var room: Any? = null
+		return try {
+			room = client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
+			val state = room?.let {
+				invokeCloseableValue(it, "latestEncryptionState", emptyArray(), emptyArray(), {})
+			}
+			(state as? Enum<*>)?.name == "ENCRYPTED"
+		} catch (_: Exception) {
+			false
+		} finally {
+			closeQuietly(room)
+		}
+	}
+
+	private fun prepareRoomCreation(
+		value: String,
+		create: (Any, DirectChatAttempt) -> Unit,
+	): PreparedDirectChat? {
 		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
 		var createdRoomId: String? = null
 		return object : PreparedDirectChat {
@@ -1803,7 +1840,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 							if (!isCurrent()) return null
 							loginClient
 						} ?: return null
-						createDirectRoomReflective(client, value, attempt)
+						create(client, attempt)
 					} catch (e: Exception) {
 						val cause = (e as? InvocationTargetException)?.targetException ?: e
 						attempt.outcome.set(Result.failure(cause))
@@ -1849,7 +1886,12 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
-	private fun createDirectRoomReflective(client: Any, userId: String, attempt: DirectChatAttempt) {
+	private fun createRoomReflective(
+		client: Any,
+		attempt: DirectChatAttempt,
+		name: String?,
+		userId: String?,
+	) {
 		val createRoomParamsClass = Class.forName(CREATE_ROOM_PARAMETERS_CLASS_NAME)
 		val privateVisibility = try {
 			val privateClass = Class.forName(ROOM_VISIBILITY_PRIVATE_CLASS_NAME)
@@ -1863,16 +1905,16 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 		val presetClass = Class.forName(ROOM_PRESET_CLASS_NAME)
 		val preset = presetClass.getMethod("valueOf", String::class.java)
-			.invoke(null, "TRUSTED_PRIVATE_CHAT")
+			.invoke(null, if (userId != null) "TRUSTED_PRIVATE_CHAT" else "PRIVATE_CHAT")
 		val constructor = createRoomParamsClass.constructors.first { it.parameterTypes.size == 13 }
 		val params = constructor.newInstance(
-			null, // name
+			name,
 			null, // topic
 			true, // isEncrypted
-			true, // isDirect
+			userId != null, // isDirect
 			privateVisibility,
 			preset,
-			listOf(userId), // invite
+			userId?.let(::listOf), // invite
 			null, // avatar
 			null, // powerLevelContentOverride
 			null, // joinRuleOverride

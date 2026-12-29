@@ -49,6 +49,8 @@ interface MatrixAuthSession {
 	/** Captures the current session before queued direct chat creation; failures never expose SDK text. */
 	fun prepareDirectChat(userId: String): (() -> String?)? = null
 
+	fun prepareCreateGroup(name: String): (() -> String?)? = null
+
 	fun getDeviceTrustState(): MatrixDeviceTrustState = MatrixDeviceTrustState.UNVERIFIED
 	fun startDeviceVerification(
 		listener: (MatrixVerificationState) -> Unit,

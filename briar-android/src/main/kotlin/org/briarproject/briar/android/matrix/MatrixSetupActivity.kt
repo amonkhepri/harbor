@@ -88,6 +88,8 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var signOut: Button
 	private lateinit var roomIdentifier: EditText
 	private lateinit var joinRoom: Button
+	private lateinit var groupName: EditText
+	private lateinit var createGroup: Button
 	private lateinit var deviceTrust: TextView
 	private lateinit var recoveryUnavailable: TextView
 	private lateinit var verifyDevice: Button
@@ -165,6 +167,16 @@ class MatrixSetupActivity : BriarActivity() {
 			?.let(roomIdentifier::setText)
 		joinRoom = findViewById(R.id.matrixJoinRoom)
 		joinRoom.setOnClickListener { handleJoinRoomClick() }
+		groupName = findViewById(R.id.matrixGroupName)
+		createGroup = findViewById(R.id.matrixCreateGroup)
+		createGroup.setOnClickListener {
+			val name = groupName.text.toString().trim()
+			if (name.isEmpty()) {
+				groupName.error = getString(R.string.matrix_group_name_required)
+			} else {
+				model.createGroup(name)
+			}
+		}
 		deviceTrust = findViewById(R.id.matrixDeviceTrust)
 		recoveryUnavailable = findViewById(R.id.matrixRecoveryUnavailable)
 		verifyDevice = findViewById(R.id.matrixVerifyDevice)
@@ -286,10 +298,15 @@ class MatrixSetupActivity : BriarActivity() {
 		roomIdentifier.isEnabled = !state.busy
 		if (step != MatrixSetupStep.READY) roomIdentifier.error = null
 		joinRoom.isEnabled = !state.busy
+		groupName.visibility = signOut.visibility
+		createGroup.visibility = signOut.visibility
+		groupName.isEnabled = !state.busy
+		createGroup.isEnabled = !state.busy
 		val openRoom = state.openedRoomId
 		if (openRoom != null) {
 			model.clearOpenedRoom()
 			roomIdentifier.text.clear()
+			groupName.text.clear()
 			startActivity(
 				ConnectorConversationActivity.intent(
 					this,
@@ -312,6 +329,7 @@ class MatrixSetupActivity : BriarActivity() {
 		val message = when {
 			state.busy -> R.string.matrix_working
 			state.logoutFailed -> R.string.matrix_sign_out_failed
+			state.groupFailed && step == MatrixSetupStep.READY -> R.string.matrix_group_failed
 			state.directChatFailed && step == MatrixSetupStep.READY ->
 				R.string.matrix_direct_chat_failed
 			state.actionFailed && step == MatrixSetupStep.READY -> R.string.matrix_join_failed

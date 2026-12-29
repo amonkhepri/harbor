@@ -167,6 +167,8 @@ class Room(
 	fun membership(): Membership = roomMembership
 	fun encryptionState(): EncryptionState = roomEncryptionState ?: FakeMatrixSdkState.encryptionState
 
+	suspend fun latestEncryptionState(): EncryptionState = encryptionState()
+
 	suspend fun roomInfo(): RoomInfo {
 		FakeMatrixSdkState.roomInfoCallCount++
 		FakeMatrixSdkState.roomInfoFailureToThrow?.let { throw it }

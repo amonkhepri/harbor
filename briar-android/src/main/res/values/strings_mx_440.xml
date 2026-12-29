@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_group_name">Group name</string>
+	<string name="matrix_create_group">Create private group</string>
+	<string name="matrix_group_name_required">Enter a group name</string>
+	<string name="matrix_group_failed">Could not confirm a new encrypted group. It may still have been created, so check your rooms before trying again.</string>
+</resources>

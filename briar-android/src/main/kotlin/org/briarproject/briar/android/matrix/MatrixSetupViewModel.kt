@@ -45,6 +45,7 @@ internal data class MatrixSetupState(
 	val busy: Boolean = false,
 	val actionFailed: Boolean = false,
 	val directChatFailed: Boolean = false,
+	val groupFailed: Boolean = false,
 	val logoutFailed: Boolean = false,
 	val started: Boolean = false,
 	val roomJoined: Boolean = false,
@@ -121,6 +122,15 @@ internal class MatrixSetupViewModel(
 			return
 		}
 		runAction(joiningRoom = true) { check(join?.invoke() == true) }
+	}
+
+	fun createGroup(name: String) {
+		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
+		val create = runCatching { session.prepareCreateGroup(name) }.getOrNull()
+		var createdRoomId: String? = null
+		runAction(creatingGroup = true, openingRoomId = { createdRoomId }) {
+			createdRoomId = checkNotNull(create?.invoke())
+		}
 	}
 
 	fun clearOpenedRoom() {
@@ -317,6 +327,7 @@ internal class MatrixSetupViewModel(
 		startingSession: Boolean = false,
 		joiningRoom: Boolean = false,
 		openingRoomId: (() -> String?)? = null,
+		creatingGroup: Boolean = false,
 		action: () -> Unit,
 	) {
 		if (!enabled || state.value?.busy == true) return
@@ -331,6 +342,7 @@ internal class MatrixSetupViewModel(
 				directChatFailed = false,
 				logoutFailed = false,
 				roomJoined = false,
+				groupFailed = false,
 				openedRoomId = null,
 			)
 		try {
@@ -391,7 +403,7 @@ internal class MatrixSetupViewModel(
 						failureState(
 							current.copy(started = stillStarted),
 							directChatFailed = openingRoomId != null,
-						)
+						).copy(groupFailed = creatingGroup)
 					}
 				}
 				mutableState.postValue(result)
@@ -413,7 +425,7 @@ internal class MatrixSetupViewModel(
 			mutableState.value = failureState(
 				stateToFail,
 				directChatFailed = openingRoomId != null,
-			).copy(logoutFailed = reconcileLogoutFailure)
+			).copy(logoutFailed = reconcileLogoutFailure, groupFailed = creatingGroup)
 		}
 	}
 
