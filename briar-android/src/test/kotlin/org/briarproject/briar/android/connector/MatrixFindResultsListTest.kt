@@ -222,4 +222,48 @@ class MatrixFindResultsListTest {
 		assertFalse(findCount.isClickable)
 		assertNull(activity.showFindResultsDialog())
 	}
+
+	@Test fun anchorsLongExcerptOnActualSearchMatch() {
+		val wholeWordMsg = msg("m0", "category " + "x".repeat(200) + " cat", "Alice")
+		val sameLineMsg = msg("m1", "foo\nbar " + "x".repeat(200) + " foo bar", "Bob")
+		val acrossLinesMsg = msg("m2", "x".repeat(120) + " foo\n\t  bar " + "y".repeat(120), "Carol")
+		setField(
+			activity,
+			"messageState",
+			ConnectorConversationMessageListState(listOf(wholeWordMsg, sameLineMsg, acrossLinesMsg)),
+		)
+		find("cat") { checks[0].isChecked = true }
+		val wholeWordExcerpt = activity.showFindResultsDialog()!!.let { dialog ->
+			val text = rows(dialog).single().substringAfter('\n')
+			dialog.dismiss()
+			text
+		}
+		assertTrue(wholeWordExcerpt.startsWith("…") && wholeWordExcerpt.endsWith(" cat"))
+		assertFalse(wholeWordExcerpt.contains("category"))
+		assertTrue(wholeWordExcerpt.codePointCount(0, wholeWordExcerpt.length) <= 84)
+
+		find("foo bar")
+		val sameLineExcerpt = activity.showFindResultsDialog()!!.let { dialog ->
+			val text = rows(dialog).single().substringAfter('\n')
+			dialog.dismiss()
+			text
+		}
+		assertTrue(sameLineExcerpt.startsWith("…") && sameLineExcerpt.endsWith(" foo bar"))
+		assertTrue(sameLineExcerpt.codePointCount(0, sameLineExcerpt.length) <= 84)
+
+		find("foo bar") { checks[4].isChecked = true }
+		val acrossLinesExcerpts = activity.showFindResultsDialog()!!.let { dialog ->
+			val texts = rows(dialog).map { it.substringAfter('\n') }
+			dialog.dismiss()
+			texts
+		}
+		assertEquals(2, acrossLinesExcerpts.size)
+		assertTrue(acrossLinesExcerpts[0].startsWith("foo bar "))
+		assertTrue(
+			acrossLinesExcerpts[1].startsWith("…") &&
+				acrossLinesExcerpts[1].endsWith("…") &&
+				acrossLinesExcerpts[1].contains("foo bar"),
+		)
+		assertTrue(acrossLinesExcerpts[1].codePointCount(0, acrossLinesExcerpts[1].length) <= 84)
+	}
 }

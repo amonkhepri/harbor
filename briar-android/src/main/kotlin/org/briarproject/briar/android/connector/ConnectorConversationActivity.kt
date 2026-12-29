@@ -744,11 +744,22 @@ class ConnectorConversationActivity : BriarActivity() {
 			null -> null
 		}
 
-		internal fun normalizeHeaderText(topic: String?): String? {
+		internal fun normalizeHeaderText(topic: String?): String? =
+			topic?.let { normalizeTextWithRange(it, null).first.takeIf { s -> s.isNotEmpty() } }
+
+		private fun normalizeTextWithRange(raw: String, range: IntRange?): Pair<String, IntRange?> {
 			val text = StringBuilder()
+			val rawStart = range?.first ?: -1
+			val rawEnd = range?.let { it.last + 1 } ?: -1
+			var normStart = -1
+			var normEnd = -1
 			var index = 0
-			while (topic != null && index < topic.length) {
-				val point = topic.codePointAt(index)
+			while (index < raw.length) {
+				if (range != null) {
+					if (normStart < 0 && index >= rawStart) normStart = text.length
+					if (normEnd < 0 && index >= rawEnd) normEnd = text.length
+				}
+				val point = raw.codePointAt(index)
 				index += Character.charCount(point)
 				when {
 					Character.isWhitespace(point) || Character.isSpaceChar(point) -> {
@@ -759,22 +770,28 @@ class ConnectorConversationActivity : BriarActivity() {
 						text.appendCodePoint(point)
 				}
 			}
-			return text.toString().trim().takeIf { it.isNotEmpty() }
+			val normalized = text.toString().trim()
+			if (range == null) return normalized to null
+			val start = (if (normStart < 0) normalized.length else normStart)
+				.coerceIn(0, normalized.length)
+			val end = (if (normEnd < 0) normalized.length else normEnd)
+				.coerceIn(start, normalized.length)
+			return normalized to (start until end)
 		}
 
 		private fun boundFindText(text: String, maxCp: Int): String =
 			text.takeIf { it.codePointCount(0, it.length) <= maxCp }
 				?: (text.substring(0, text.offsetByCodePoints(0, maxCp - 1)).trimEnd() + "…")
 
-		private fun boundFindExcerpt(body: String, state: ConnectorConversationSearchState): String {
+		private fun boundFindExcerpt(body: String, matchRange: IntRange?): String {
 			val total = body.codePointCount(0, body.length)
 			if (total <= 80) return body
-			val q = normalizeHeaderText(state.query).orEmpty()
-			val hit = if (q.isEmpty()) -1 else body.indexOf(q, ignoreCase = !state.matchCase)
-			val hitCp = if (hit >= 0) body.codePointCount(0, hit) else 0
-			val qCp = q.codePointCount(0, q.length).coerceAtMost(78)
-			if (hit < 0 || hitCp + qCp < 80) return boundFindText(body, 80)
-			val from = (hitCp - (78 - qCp) / 2).coerceIn(1, total - 78)
+			val hitStart = (matchRange?.first ?: return boundFindText(body, 80)).coerceIn(0, body.length)
+			val hitEnd = (matchRange.last + 1).coerceIn(hitStart, body.length)
+			val hitCp = body.codePointCount(0, hitStart)
+			val matchCp = body.codePointCount(hitStart, hitEnd).coerceAtMost(78)
+			if (hitCp + matchCp < 80) return boundFindText(body, 80)
+			val from = (hitCp - (78 - matchCp) / 2).coerceIn(1, total - 78)
 			val to = (from + 78).coerceAtMost(total)
 			val start = if (to == total) (total - 79).coerceAtLeast(1) else from
 			val slice = body.substring(body.offsetByCodePoints(0, start), body.offsetByCodePoints(0, to))
@@ -3867,13 +3884,14 @@ class ConnectorConversationActivity : BriarActivity() {
 			?.let { bidi.unicodeWrap(formatDateAbsolute(this, it)) }
 		val header = listOfNotNull(sender, time)
 			.reduceOrNull { a, b -> getString(R.string.connector_file_details, a, b) }
-		val body = if (item.type == ConnectorMessageType.FILE) {
+		val (body, matchRange) = if (item.type == ConnectorMessageType.FILE) {
 			val fallback = getString(R.string.connector_message_file)
-			ConnectorFileMetadataFormatter.sanitizeFileName(item.attachment?.fileName, fallback)
+			val name = ConnectorFileMetadataFormatter.sanitizeFileName(item.attachment?.fileName, fallback)
+			name to searchState.matchRangeIn(name)
 		} else {
-			normalizeHeaderText(item.text).orEmpty()
+			normalizeTextWithRange(item.text, searchState.matchRangeIn(item.text))
 		}
-		val excerpt = bidi.unicodeWrap(boundFindExcerpt(body, searchState))
+		val excerpt = bidi.unicodeWrap(boundFindExcerpt(body, matchRange))
 		return if (header != null) "$header\n$excerpt" else excerpt
 	}
 
