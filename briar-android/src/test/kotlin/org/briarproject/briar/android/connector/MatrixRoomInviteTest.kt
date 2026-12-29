@@ -181,4 +181,87 @@ class MatrixRoomInviteTest {
 		assertNull(toast())
 		assertEquals(loadsBefore, sdk.roomMembersCallCount)
 	}
+
+	@Test
+	fun checksRoomMembershipBeyondFirstFiftyMembers() {
+		val sdk = FakeMatrixSdkState
+		val room = "!large:ex"
+		val ok = MatrixAuthSession.RecoverableErrorDetail.NONE
+		val ready = MatrixAuthSession.Snapshot(MatrixAuthState.READY, ok, userId = "@self:ex")
+		assertEquals(ok, client.login("https://matrix.example.org", "a", "p"))
+		sdk.roomsToReturn = listOf(FakeRoomSpec(room))
+		val firstPage = (1..50).map { RoomMember("@u$it:ex", "User $it", MembershipState.Join) }
+		sdk.roomMembersByRoom = mapOf(
+			room to firstPage + listOf(
+				RoomMember("@latejoin:ex", "Late Join", MembershipState.Join),
+				RoomMember("@lateinvite:ex", "Late Invite", MembershipState.Invite),
+				RoomMember("@former:ex", "Former", MembershipState.Leave),
+			),
+		)
+		val auth = mock(MatrixAuthSession::class.java)
+		`when`(auth.getSnapshot()).thenReturn(ready)
+		val clock = mock(org.briarproject.bramble.api.system.Clock::class.java)
+		val conn = MatrixRoomConnector(client, auth, client, client, clock)
+		val app = org.robolectric.RuntimeEnvironment.getApplication() as LifecycleApplication
+		org.briarproject.briar.android.Localizer.initialize(app.getSharedPreferences("test", 0))
+		with(app.component) {
+			`when`(accountManager().hasDatabaseKey()).thenReturn(true)
+			`when`(lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
+			`when`(connectorRegistry().connectors).thenReturn(listOf(conn))
+			`when`(matrixAuthSession()).thenReturn(auth)
+			`when`(ioExecutor()).thenReturn(Executor { it.run() })
+		}
+		val src = org.briarproject.briar.api.connector.ConnectorSources.MATRIX_ID
+		val intent = ConnectorConversationActivity.intent(app, src, room, "Large")
+		val ctrl = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+		val act = ctrl.get().apply { setTheme(R.style.BriarTheme) }
+		ctrl.create().start().resume().visible()
+		fun idle() = shadowOf(act.mainLooper).idle()
+		fun submitInvite(view: MemberListView, id: String) {
+			ShadowToast.reset()
+			view.invite.performClick()
+			val dlg = act.activeInviteDialog!!
+			dlg.findViewById<EditText>(android.R.id.edit)!!.setText(id)
+			dlg.getButton(BUTTON_POSITIVE).performClick()
+			act.activeInviteDialog!!.getButton(BUTTON_POSITIVE).performClick()
+			idle()
+		}
+		idle()
+		act.showRoomMembers()
+		idle()
+		val view = MemberListView.findIn(act.activeMembersDialog!!)!!
+		assertTrue(view.footer.text.toString().contains("50"))
+		sdk.inviteUserFailureToThrow = ClientException.MatrixApi(
+			ErrorKind.Forbidden,
+			"M_FORBIDDEN",
+			"already in room",
+			"",
+		)
+		submitInvite(view, "@latejoin:ex")
+		assertEquals(
+			act.getString(R.string.matrix_room_invite_already_member),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		submitInvite(view, "@latejoin:EX")
+		assertEquals(
+			act.getString(R.string.matrix_room_invite_already_member),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		submitInvite(view, "@lateinvite:ex")
+		assertEquals(
+			act.getString(R.string.matrix_room_invite_already_invited),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		assertTrue(sdk.invitedUsers.isEmpty())
+		submitInvite(view, "@outsider:ex")
+		assertEquals(
+			act.getString(R.string.matrix_room_invite_forbidden),
+			ShadowToast.getTextOfLatestToast(),
+		)
+		assertEquals(listOf(room to "@outsider:ex"), sdk.invitedUsers)
+		sdk.inviteUserFailureToThrow = null
+		submitInvite(view, "@former:ex")
+		assertEquals("Invited @former:ex", ShadowToast.getTextOfLatestToast())
+		assertEquals(listOf(room to "@outsider:ex", room to "@former:ex"), sdk.invitedUsers)
+	}
 }

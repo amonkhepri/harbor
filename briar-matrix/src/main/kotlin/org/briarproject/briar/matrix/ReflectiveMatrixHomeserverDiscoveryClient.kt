@@ -186,9 +186,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		return object : ConnectorRoomInviter.PreparedInvite {
 			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
 			override fun invite(userId: String): InviteResult {
-				val value = userId.trim()
+				val trimmed = userId.trim()
 				if (!isCurrent()) return InviteResult.SESSION_LOST
-				if (!value.matches(INVITE_ID_REGEX)) return InviteResult.FAILED
+				if (!trimmed.matches(INVITE_ID_REGEX)) return InviteResult.FAILED
+				val value = "${trimmed.substringBefore(':')}:" +
+					trimmed.substringAfter(':').lowercase(java.util.Locale.ROOT)
 				var room: Any? = null
 				return try {
 					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
@@ -200,6 +202,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					val joined = (room.javaClass.getMethod("membership").invoke(room) as? Enum<*>)?.name ==
 						"JOINED"
 					if (!joined) return InviteResult.FAILED
+					if (!isCurrent()) return InviteResult.SESSION_LOST
+					existingMemberInviteResult(room, value, ::isCurrent)?.let { return it }
 					if (!isCurrent()) return InviteResult.SESSION_LOST
 					invokeUnit(room, "inviteUserById", arrayOf(String::class.java), arrayOf(value))
 					if (isCurrent()) InviteResult.INVITED else InviteResult.SESSION_LOST
@@ -214,6 +218,32 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					closeQuietly(room)
 				}
 			}
+		}
+	}
+
+	private fun existingMemberInviteResult(
+		room: Any,
+		userId: String,
+		isCurrent: () -> Boolean,
+	): InviteResult? {
+		val member = try {
+			invokeValue(room, "member", arrayOf(String::class.java), arrayOf(userId))
+		} catch (e: InterruptedException) {
+			throw e
+		} catch (e: Exception) {
+			if (!isCurrent()) return InviteResult.SESSION_LOST
+			val target = (e as? InvocationTargetException)?.targetException ?: e
+			if (isUnauthorized(target)) {
+				handleSessionExpired()
+				return InviteResult.SESSION_LOST
+			}
+			null
+		} ?: return null
+		if (!isCurrent()) return InviteResult.SESSION_LOST
+		return when (mapRoomMember(member)?.membership) {
+			ConnectorRoomMembers.Membership.JOINED -> InviteResult.ALREADY_MEMBER
+			ConnectorRoomMembers.Membership.INVITED -> InviteResult.ALREADY_INVITED
+			null -> null
 		}
 	}
 

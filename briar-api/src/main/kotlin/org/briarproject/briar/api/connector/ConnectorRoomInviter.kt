@@ -9,5 +9,13 @@ interface ConnectorRoomInviter {
 		fun invite(userId: String): InviteResult
 	}
 
-	enum class InviteResult { INVITED, FORBIDDEN, OFFLINE, SESSION_LOST, FAILED }
+	enum class InviteResult {
+		INVITED,
+		ALREADY_MEMBER,
+		ALREADY_INVITED,
+		FORBIDDEN,
+		OFFLINE,
+		SESSION_LOST,
+		FAILED,
+	}
 }

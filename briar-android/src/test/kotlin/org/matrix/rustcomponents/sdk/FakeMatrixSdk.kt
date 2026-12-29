@@ -250,6 +250,10 @@ class Room(
 		FakeMatrixSdkState.roomMembersByRoom += roomId to next
 	}
 
+	suspend fun member(userId: String): RoomMember = FakeMatrixSdkState.roomMembersByRoom[roomId]
+		?.firstOrNull { it.userId == userId }
+		?: throw ClientException.Generic("Room member not found", "")
+
 	suspend fun members(): RoomMembersIterator {
 		FakeMatrixSdkState.roomMembersCallCount++
 		FakeMatrixSdkState.roomMembersFailureToThrow?.let { throw it }

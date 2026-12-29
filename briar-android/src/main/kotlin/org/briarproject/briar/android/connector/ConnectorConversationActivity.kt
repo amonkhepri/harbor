@@ -2877,6 +2877,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (ok) mentionRoster = null
 			val msg = when (res) {
 				InviteResult.INVITED -> getString(R.string.matrix_room_invite_sent, target)
+				InviteResult.ALREADY_MEMBER -> getString(R.string.matrix_room_invite_already_member)
+				InviteResult.ALREADY_INVITED -> getString(R.string.matrix_room_invite_already_invited)
 				InviteResult.FORBIDDEN -> getString(R.string.matrix_room_invite_forbidden)
 				InviteResult.OFFLINE -> getString(R.string.matrix_room_invite_offline)
 				else -> getString(R.string.matrix_room_invite_failed)
@@ -2931,7 +2933,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (err != null) return run { input.error = getString(err) }
 			input.error = null
 			d.dismiss()
-			showConfirm(id!!)
+			showConfirm(key!!)
 		}
 		val b = AlertDialog.Builder(this).setTitle(R.string.matrix_room_invite_title).setView(box)
 		show(b, R.string.matrix_room_invite_continue, ::submit)
