@@ -744,22 +744,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			null -> null
 		}
 
-		internal fun normalizeHeaderText(topic: String?): String? =
-			topic?.let { normalizeTextWithRange(it, null).first.takeIf { s -> s.isNotEmpty() } }
-
-		private fun normalizeTextWithRange(raw: String, range: IntRange?): Pair<String, IntRange?> {
+		internal fun normalizeHeaderText(topic: String?): String? {
 			val text = StringBuilder()
-			val rawStart = range?.first ?: -1
-			val rawEnd = range?.let { it.last + 1 } ?: -1
-			var normStart = -1
-			var normEnd = -1
 			var index = 0
-			while (index < raw.length) {
-				if (range != null) {
-					if (normStart < 0 && index >= rawStart) normStart = text.length
-					if (normEnd < 0 && index >= rawEnd) normEnd = text.length
-				}
-				val point = raw.codePointAt(index)
+			while (topic != null && index < topic.length) {
+				val point = topic.codePointAt(index)
 				index += Character.charCount(point)
 				when {
 					Character.isWhitespace(point) || Character.isSpaceChar(point) -> {
@@ -770,33 +759,27 @@ class ConnectorConversationActivity : BriarActivity() {
 						text.appendCodePoint(point)
 				}
 			}
-			val normalized = text.toString().trim()
-			if (range == null) return normalized to null
-			val start = (if (normStart < 0) normalized.length else normStart)
-				.coerceIn(0, normalized.length)
-			val end = (if (normEnd < 0) normalized.length else normEnd)
-				.coerceIn(start, normalized.length)
-			return normalized to (start until end)
+			return text.toString().trim().takeIf { it.isNotEmpty() }
 		}
 
 		private fun boundFindText(text: String, maxCp: Int): String =
 			text.takeIf { it.codePointCount(0, it.length) <= maxCp }
 				?: (text.substring(0, text.offsetByCodePoints(0, maxCp - 1)).trimEnd() + "…")
 
-		private fun boundFindExcerpt(body: String, matchRange: IntRange?): String {
-			val total = body.codePointCount(0, body.length)
-			if (total <= 80) return body
-			val hitStart = (matchRange?.first ?: return boundFindText(body, 80)).coerceIn(0, body.length)
-			val hitEnd = (matchRange.last + 1).coerceIn(hitStart, body.length)
-			val hitCp = body.codePointCount(0, hitStart)
-			val matchCp = body.codePointCount(hitStart, hitEnd).coerceAtMost(78)
-			if (hitCp + matchCp < 80) return boundFindText(body, 80)
-			val from = (hitCp - (78 - matchCp) / 2).coerceIn(1, total - 78)
-			val to = (from + 78).coerceAtMost(total)
-			val start = if (to == total) (total - 79).coerceAtLeast(1) else from
+		private fun boundFindExcerpt(raw: String, range: IntRange?): String {
+			fun cp(s: String) = s.codePointCount(0, s.length)
+			val body = normalizeHeaderText(raw).orEmpty()
+			val total = cp(body)
+			if (total <= 80 || range == null) return boundFindText(body, 80)
+			val s = range.first.coerceIn(0, raw.length)
+			val e = (range.last + 1).coerceIn(s, raw.length)
+			val hitCp = cp(normalizeHeaderText(raw.substring(0, s)).orEmpty())
+			val matchCp = cp(normalizeHeaderText(raw.substring(s, e)).orEmpty()).coerceAtMost(78)
+			if (hitCp + matchCp < 79) return boundFindText(body, 80)
+			val to = (hitCp - (78 - matchCp) / 2).coerceIn(1, total - 78) + 78
+			val start = to - if (to == total) 79 else 78
 			val slice = body.substring(body.offsetByCodePoints(0, start), body.offsetByCodePoints(0, to))
-				.trim()
-			return if (to < total) "…$slice…" else "…$slice"
+			return "…${slice.trim()}" + if (to < total) "…" else ""
 		}
 
 		internal fun topicSubtitle(topic: String?): String? {
@@ -3821,14 +3804,13 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun showFindResultsDialog(): AlertDialog? {
 		val owner = connector.takeIf { canUseMatrixFind() } ?: return null
 		val room = threadId
-		val shown = currentFindMatches(room, owner)
-		if (shown.isEmpty()) return null
+		val shown = currentFindMatches(searchState.matchIds).ifEmpty { return null }
 		dismissFindResultsDialog()
 		val labels = shown.map(::formatFindResultLabel).toTypedArray()
 		val checked = shown.indexOfFirst { it.stableId == searchState.selectedId }
-		val title = getString(R.string.connector_conversation_find_results_title, shown.size)
 		lateinit var dialog: AlertDialog
-		dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme).setTitle(title)
+		dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(getString(R.string.connector_conversation_find_results_title, shown.size))
 			.setSingleChoiceItems(labels, checked) { _, i ->
 				if (activeFindResultsDialog !== dialog) return@setSingleChoiceItems
 				dismissFindResultsDialog()
@@ -3837,37 +3819,29 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog.setOnDismissListener {
 			if (activeFindResultsDialog === dialog) activeFindResultsDialog = null
 		}
-		activeFindResultsDialog = dialog
-		dialog.show()
-		return dialog
+		return dialog.also { activeFindResultsDialog = it }.apply { show() }
 	}
 
 	private fun dismissFindResultsDialog() {
 		activeFindResultsDialog?.also { activeFindResultsDialog = null }?.dismiss()
 	}
 
-	private fun currentFindMatches(
-		room: String,
-		owner: ReadOnlyConnector,
-		ids: List<String> = searchState.matchIds,
-	): List<ConnectorConversationMessageItem> {
-		if (owner.source.id != ConnectorSources.MATRIX_ID || ids.isEmpty()) return emptyList()
+	private fun currentFindMatches(ids: List<String>): List<ConnectorConversationMessageItem> {
+		val source = connector?.source ?: return emptyList()
 		val byId = messageState.messages.associateBy { it.stableId }
-		return ids.mapNotNull { id ->
-			byId[id]?.takeIf {
-				it.connectorSource == owner.source &&
-					it.connectorThreadId == room &&
-					it.type != ConnectorMessageType.DELETED &&
-					it.localEchoStatus != ConnectorLocalEchoStatus.PENDING &&
-					it.localEchoStatus != ConnectorLocalEchoStatus.FAILED
-			}
+		return ids.mapNotNull(byId::get).filter {
+			it.connectorSource == source &&
+				it.connectorThreadId == threadId &&
+				it.type != ConnectorMessageType.DELETED &&
+				it.localEchoStatus != ConnectorLocalEchoStatus.PENDING &&
+				it.localEchoStatus != ConnectorLocalEchoStatus.FAILED
 		}
 	}
 
 	private fun selectFindResult(stableId: String, room: String, owner: ReadOnlyConnector) {
 		if (!canUseMatrixFind() || connector !== owner || threadId != room) return
 		val latest = searchState.withMessages(messageState.messages)
-		val ok = currentFindMatches(room, owner, latest.matchIds).any { it.stableId == stableId }
+		val ok = currentFindMatches(latest.matchIds).any { it.stableId == stableId }
 		searchState = if (ok) latest.copy(selectedId = stableId) else latest
 		updateFindUi()
 		val msg = R.string.connector_conversation_find_result_missing
@@ -3877,22 +3851,20 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun formatFindResultLabel(item: ConnectorConversationMessageItem): String {
 		val bidi = BidiFormatter.getInstance()
 		val raw = if (item.isOutgoing) getString(R.string.you) else normalizeHeaderText(item.sender)
-		val sender = (raw ?: normalizeHeaderText(item.senderId))?.let {
-			bidi.unicodeWrap(boundFindText(it, 40))
-		}
+		val sender = (raw ?: normalizeHeaderText(item.senderId))
+			?.let { bidi.unicodeWrap(boundFindText(it, 40)) }
 		val time = item.dateMillis.takeIf { it > 0L }
 			?.let { bidi.unicodeWrap(formatDateAbsolute(this, it)) }
 		val header = listOfNotNull(sender, time)
 			.reduceOrNull { a, b -> getString(R.string.connector_file_details, a, b) }
-		val (body, matchRange) = if (item.type == ConnectorMessageType.FILE) {
+		val rawBody = if (item.type == ConnectorMessageType.FILE) {
 			val fallback = getString(R.string.connector_message_file)
-			val name = ConnectorFileMetadataFormatter.sanitizeFileName(item.attachment?.fileName, fallback)
-			name to searchState.matchRangeIn(name)
+			ConnectorFileMetadataFormatter.sanitizeFileName(item.attachment?.fileName, fallback)
 		} else {
-			normalizeTextWithRange(item.text, searchState.matchRangeIn(item.text))
+			item.text
 		}
-		val excerpt = bidi.unicodeWrap(boundFindExcerpt(body, matchRange))
-		return if (header != null) "$header\n$excerpt" else excerpt
+		val excerpt = bidi.unicodeWrap(boundFindExcerpt(rawBody, searchState.matchRangeIn(rawBody)))
+		return listOfNotNull(header, excerpt).joinToString("\n")
 	}
 
 	internal fun bindFindDateControls() {
