@@ -243,7 +243,7 @@ internal class MatrixActiveNotifications(
 			app.getString(R.string.matrix_alert_mute),
 			createMatrixMutePendingIntent(app, room.threadId),
 		)
-		MatrixPostedNotifications.postBurst(app, room.threadId, count, builder, markRead, reply, mute)
+		MatrixPostedNotifications.postBurst(app, room, count, builder, markRead, reply, mute)
 	}
 
 	private fun postInvite(roomId: String) {
@@ -299,35 +299,42 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	private val muteActions = HashMap<String, MatrixAlertWrite>()
 	private var logouts = 0
 
-	private data class Alert(val count: Int, val dismissal: String)
+	private class Alert {
+		var total = 0L // Includes messages covered by earlier reads until this alert is removed.
+		var count = 0
+		lateinit var dismissal: String
+		lateinit var builder: NotificationCompat.Builder
+	}
 
 	private val alerts = HashMap<String, Alert>()
+
+	private fun Application.countText(n: Int) =
+		resources.getQuantityString(R.plurals.matrix_message_notification_text, n, n)
 
 	@Synchronized
 	fun postBurst(
 		application: Application,
-		room: String,
+		thread: ConnectorThread,
 		burst: Int,
 		builder: NotificationCompat.Builder,
 		markRead: MatrixAlertWrite?,
 		reply: MatrixNotificationReply?,
 		mute: MatrixAlertWrite,
 	) {
+		val room = thread.threadId
 		val tag = "$ROOM_TAG_PREFIX$room"
-		val previous = alerts[tag]?.takeIf { app === application }
-		val count = (previous?.count ?: 0) + burst
+		val alert = alerts[tag]?.takeIf { app === application } ?: Alert()
+		val limit = thread.unreadCount?.takeIf { it >= burst } ?: Int.MAX_VALUE
+		val count = minOf(alert.count + burst, limit)
 		val dismissal = "$MATRIX_DISMISS_ACTION_PREFIX${java.util.UUID.randomUUID()}:"
 		builder.setDeleteIntent(createMatrixActionPendingIntent(application, dismissal, room))
-		builder.setContentText(
-			application.resources.getQuantityString(
-				R.plurals.matrix_message_notification_text,
-				count,
-				count,
-			),
-		)
-		if (post(application, room, builder.build(), markRead, reply, mute)) {
-			alerts[tag] = Alert(count, dismissal)
-		}
+		builder.setContentText(application.countText(count))
+		if (!post(application, room, builder.build(), markRead, reply, mute)) return
+		alert.total += burst
+		alert.count = count
+		alert.dismissal = dismissal
+		alert.builder = builder
+		alerts[tag] = alert
 	}
 
 	// A delayed swipe callback must never clear a replacement alert.
@@ -386,9 +393,21 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	/** Dismisses the alert only on success. [done] always runs once the attempt is over. */
 	fun markRead(room: String, done: () -> Unit) {
 		val tag = "$ROOM_TAG_PREFIX$room"
-		val action = synchronized(this) { markReadActions[tag] } ?: return done()
-		// A newer alert for the room may replace this one meanwhile, and must stay.
-		run(action, done) { if (markReadActions[tag] === action) cancelTag(tag) }
+		val (action, tapped, total) = synchronized(this) {
+			val alert = alerts[tag]
+			Triple(markReadActions[tag], alert, alert?.total ?: 0L)
+		}
+		if (action == null) return done()
+		run(action, done) {
+			if (markReadActions[tag] === action) return@run cancelTag(tag)
+			if (tapped == null || alerts[tag] !== tapped) return@run
+			val remaining = tapped.total - total
+			if (remaining >= tapped.count) return@run
+			tapped.count = remaining.toInt()
+			val application = app ?: return@run
+			tapped.builder.setContentText(application.countText(tapped.count))
+			postTag(application, tag, tapped.builder.build())
+		}
 	}
 
 	/** Like [markRead], but success also silences any alert that replaced this one. */

@@ -1,15 +1,12 @@
 package org.briarproject.briar.android.contact
 
 import android.app.Application
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import org.briarproject.bramble.test.ImmediateExecutor
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.Success
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
-import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ReadOnlyConnector
@@ -26,36 +23,29 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], application = Application::class)
+@Config(sdk = [24], application = Application::class)
 class MatrixAlertRunningCountTest {
 	private val app: Application = RuntimeEnvironment.getApplication()
 	private val manager = app.getSystemService(NotificationManager::class.java)
-	private val connector = Mockito.mock(
-		ReadOnlyConnector::class.java,
-		Mockito.withSettings().extraInterfaces(
-			ConnectorRoomNotifications::class.java,
-			ConnectorReadMarker::class.java,
-		),
-	)
-	private val marker = connector as ConnectorReadMarker
-	private val prefs = Mockito.mock(PreparedNotifications::class.java)
-	private val notifier = MatrixActiveNotifications(app, ImmediateExecutor()) { it() }
+	interface Rooms :
+		ReadOnlyConnector,
+		ConnectorRoomNotifications,
+		ConnectorReadMarker
+	private val connector = Mockito.mock(Rooms::class.java)
+	private val prefs = Mockito.mock(ConnectorRoomNotifications.PreparedNotifications::class.java)
+	private lateinit var write: Runnable
+	private val notifier = MatrixActiveNotifications(app, { write = it }) { it() }
 
-	private val session = Any()
 	private val rooms = listOf("a", "b").map {
 		ConnectorThread(ConnectorSources.MATRIX, it, it, 0, "", false, ConnectorMessageType.TEXT)
 	}
 
 	@Before fun baseline() {
-		manager.createNotificationChannel(
-			NotificationChannel("contacts", "Messages", NotificationManager.IMPORTANCE_DEFAULT),
-		)
 		notifier.onActivityResumed(Robolectric.buildActivity(android.app.Activity::class.java).get())
 		Mockito.`when`(connector.source).thenReturn(ConnectorSources.MATRIX)
 		Mockito.`when`(prefs.isCurrent()).thenReturn(true)
 		Mockito.`when`(prefs.readMuted()).thenReturn(false)
-		val settings = connector as ConnectorRoomNotifications
-		rooms.forEach { Mockito.`when`(settings.prepareRoomNotifications(it.threadId)).thenReturn(prefs) }
+		Mockito.`when`(connector.prepareRoomNotifications(Mockito.anyString())).thenReturn(prefs)
 		refresh(0)
 	}
 
@@ -64,24 +54,15 @@ class MatrixAlertRunningCountTest {
 		MatrixPostedNotifications.cancelAll()
 	}
 
-	private fun refresh(a: Int, b: Int = 0) {
+	private fun refresh(a: Int, b: Int = 0, unread: Int? = null) {
 		rooms.forEach { room ->
 			val id = room.threadId
 			val events = (1..(if (id == "a") a else b)).map {
-				ConnectorMessage(
-					ConnectorSources.MATRIX,
-					id,
-					"event-$it",
-					1,
-					false,
-					"",
-					1,
-					ConnectorMessageType.TEXT,
-				)
+				ConnectorMessage(room.source, id, "event-$it", 1, false, "", 1, ConnectorMessageType.TEXT)
 			}
 			Mockito.`when`(connector.getRecentMessageReadResult(id, 50)).thenReturn(Success(events))
 		}
-		notifier.update(connector, session, rooms) { true }
+		notifier.update(connector, connector, rooms.map { it.copy(unreadCount = unread) }) { true }
 	}
 
 	private fun alert(room: String) =
@@ -97,8 +78,8 @@ class MatrixAlertRunningCountTest {
 		MatrixNotificationActionReceiver().onReceive(app, old)
 		assertEquals("6 new Matrix messages.", text("a"))
 		assertEquals("3 new Matrix messages.", text("b"))
-		refresh(7, 3)
-		assertEquals("7 new Matrix messages.", text("a"))
+		refresh(7, 3, unread = 1)
+		assertEquals("New Matrix message.", text("a"))
 	}
 
 	@Test fun swipeResetsOnlyDismissedRoom() {
@@ -126,12 +107,15 @@ class MatrixAlertRunningCountTest {
 
 	@Test fun successfulMarkReadAndLogoutResetCounts() {
 		refresh(5, 2)
-		Mockito.`when`(marker.markThreadRead("a")).thenReturn(true)
+		Mockito.`when`(connector.markThreadRead("a")).thenReturn(true)
 		MatrixPostedNotifications.markRead("a") {}
 		refresh(6, 2)
+		write.run()
 		assertEquals("New Matrix message.", text("a"))
+		refresh(7, 2)
+		assertEquals("2 new Matrix messages.", text("a"))
 		MatrixPostedNotifications.cancelAll()
-		refresh(7, 3)
+		refresh(8, 3)
 		assertEquals("New Matrix message.", text("a"))
 		assertEquals("New Matrix message.", text("b"))
 	}
