@@ -1033,8 +1033,31 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun registerTimelineScrollListener(recyclerView: RecyclerView) {
+		val label = findViewById<TextView>(R.id.connectorFloatingDate)
 		recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+			private var scrolling = false
+			private var shownDate: Long? = null
+
+			private fun updateDate() {
+				if (label == null) return
+				val date = if (scrolling && connector?.source?.id == ConnectorSources.MATRIX_ID) {
+					topMessageDate(
+						adapter.currentList,
+						layoutManager.findFirstVisibleItemPosition(),
+						layoutManager.findLastVisibleItemPosition(),
+					)
+				} else {
+					null
+				}
+				if (date == shownDate) return
+				shownDate = date
+				if (date != null) label.bindTimelineDate(date, System.currentTimeMillis())
+				label.visibility = if (date == null) View.GONE else View.VISIBLE
+			}
+
 			override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+				scrolling = newState != RecyclerView.SCROLL_STATE_IDLE
+				updateDate()
 				if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
 					val inputMethodManager = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
 					inputMethodManager.hideSoftInputFromWindow(composeText.windowToken, 0)
@@ -1043,6 +1066,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 			override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
 				super.onScrolled(recyclerView, dx, dy)
+				updateDate()
 				updateJumpToLatestVisibility()
 			}
 		})
@@ -7717,4 +7741,13 @@ internal class ConnectorSaveFileState : ViewModel() {
 	public override fun onCleared() {
 		if (phase != Phase.SAVING) finish(null, phase)
 	}
+}
+
+internal fun topMessageDate(rows: List<ConnectorConversationRow>, first: Int, last: Int): Long? {
+	if (first < 0) return null
+	for (position in first..minOf(last, rows.lastIndex)) {
+		val row = rows[position] as? ConnectorConversationRow.Message ?: continue
+		return row.item.dateMillis.takeIf { it > 0 }
+	}
+	return null
 }

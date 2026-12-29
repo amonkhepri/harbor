@@ -256,26 +256,7 @@ internal class ConnectorConversationAdapter(
 		}
 
 		fun bind(dayStartMillis: Long, nowMillis: Long) {
-			// Noon keeps the step back one day clear of daylight-saving transitions.
-			val day = Calendar.getInstance().apply {
-				timeInMillis = nowMillis
-				set(Calendar.HOUR_OF_DAY, 12)
-			}
-			val isToday = day.isSameDate(dayStartMillis)
-			day.add(Calendar.DAY_OF_MONTH, -1)
-			label.text = when {
-				isToday -> label.context.getString(R.string.connector_day_today)
-				day.isSameDate(dayStartMillis) ->
-					label.context.getString(R.string.connector_day_yesterday)
-				else -> formatDateFull(label.context, dayStartMillis)
-			}
-		}
-
-		private fun Calendar.isSameDate(millis: Long): Boolean {
-			val other = (clone() as Calendar).apply { timeInMillis = millis }
-			return get(Calendar.ERA) == other.get(Calendar.ERA) &&
-				get(Calendar.YEAR) == other.get(Calendar.YEAR) &&
-				get(Calendar.DAY_OF_YEAR) == other.get(Calendar.DAY_OF_YEAR)
+			label.bindTimelineDate(dayStartMillis, nowMillis)
 		}
 	}
 
@@ -1463,4 +1444,27 @@ internal class ConnectorReactionFlowLayout(context: Context, attrs: AttributeSet
 		}
 		return top + rowHeight
 	}
+}
+
+internal fun TextView.bindTimelineDate(dateMillis: Long, nowMillis: Long) {
+	// Noon keeps the step back one day clear of daylight-saving transitions.
+	val day = Calendar.getInstance().apply {
+		timeInMillis = nowMillis
+		set(Calendar.HOUR_OF_DAY, 12)
+	}
+	val isToday = day.isSameDate(dateMillis)
+	day.add(Calendar.DAY_OF_MONTH, -1)
+	text = when {
+		isToday -> context.getString(R.string.connector_day_today)
+		day.isSameDate(dateMillis) ->
+			context.getString(R.string.connector_day_yesterday)
+		else -> formatDateFull(context, dateMillis)
+	}
+}
+
+private fun Calendar.isSameDate(millis: Long): Boolean {
+	val other = (clone() as Calendar).apply { timeInMillis = millis }
+	return get(Calendar.ERA) == other.get(Calendar.ERA) &&
+		get(Calendar.YEAR) == other.get(Calendar.YEAR) &&
+		get(Calendar.DAY_OF_YEAR) == other.get(Calendar.DAY_OF_YEAR)
 }
