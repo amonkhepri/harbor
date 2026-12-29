@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -250,6 +251,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			addBackdropOptions(menu, loaded)
 			menu.addImageDetails(this, loaded)
 			menu.addImageShare(viewer.image.value as? ImageState.Loaded, ::shareImage)
+			menu.addImageOpenWith(viewer.image.value as? ImageState.Loaded, ::openImageWith)
 			menu.addImageCopy(viewer.image.value as? ImageState.Loaded, ::copyImage)
 			menu.addImageSave(viewer.image.value, stagedSource(), ::saveCopy)
 		}
@@ -338,6 +340,9 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	private fun attachmentName(staged: File) = staged.name.replaceFirst(STAGING_PREFIX, "")
 
+	/** Opens the staged file in another app for viewing, without the viewer's rotation. */
+	internal fun openImageWith(mimeType: String?) = withSharableImage(mimeType, action = ::viewImage)
+
 	/** Shares the staged file as downloaded, without the viewer's rotation. */
 	internal fun shareImage(mimeType: String?) = withSharableImage(mimeType, action = ::sendImage)
 
@@ -372,15 +377,27 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		}.onFailure { showShareError(R.string.error_start_activity) }
 	}
 
-	private fun sendImage(source: File, type: String) {
+	private fun viewImage(source: File, type: String) =
+		launchChooser(source, getString(R.string.matrix_image_open_with)) { uri ->
+			val viewType = if (type.startsWith("image/")) type else "image/*"
+			val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, viewType)
+			val handled = view.resolveActivity(packageManager) != null ||
+				packageManager.queryIntentActivities(view, 0).isNotEmpty()
+			if (handled) view else null
+		}
+
+	private fun sendImage(source: File, type: String) = launchChooser(source, null) { uri ->
+		Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri)
+	}
+
+	private fun launchChooser(source: File, title: CharSequence?, build: (Uri) -> Intent?) {
 		if (!source.isFile) return showShareError(R.string.connector_downloaded_file_unavailable)
 		try {
 			val uri = providerUri(source)
-			val send = Intent(Intent.ACTION_SEND).setType(type)
-				.putExtra(Intent.EXTRA_STREAM, uri)
-				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-			send.clipData = ClipData.newRawUri(null, uri)
-			val chooser = Intent.createChooser(send, null)
+			val target = build(uri) ?: return showShareError(R.string.error_start_activity)
+			target.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			target.clipData = ClipData.newRawUri(null, uri)
+			val chooser = Intent.createChooser(target, title)
 				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 			startActivity(chooser)
 		} catch (e: ActivityNotFoundException) {
@@ -563,6 +580,15 @@ internal fun Menu.addImageBackdrop(
 			onToggle()
 			true
 		}
+	}
+}
+
+internal fun Menu.addImageOpenWith(image: ImageState.Loaded?, onOpenWith: (String?) -> Unit) {
+	if (image == null) return
+	val label = R.string.matrix_image_open_with
+	add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
+		onOpenWith(image.mimeType)
+		true
 	}
 }
 
