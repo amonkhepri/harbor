@@ -60,6 +60,7 @@ internal class MatrixSetupViewModel(
 	private val mainExecutor: Executor = Executor { command ->
 		androidx.arch.core.executor.ArchTaskExecutor.getInstance().postToMainThread(command)
 	},
+	private val onSignOut: () -> Unit = {},
 ) : ViewModel() {
 	private val mutableState = MutableLiveData(MatrixSetupState())
 	val state: LiveData<MatrixSetupState> = mutableState
@@ -296,6 +297,7 @@ internal class MatrixSetupViewModel(
 				// On the main thread, so it cannot interleave with a pending alert post.
 				mainExecutor.execute { MatrixPostedNotifications.cancelAll() }
 			} finally {
+				onSignOut()
 				ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID)
 			}
 		}

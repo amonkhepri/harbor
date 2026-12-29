@@ -32,6 +32,7 @@ import org.briarproject.bramble.PoliteExecutor
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
+import org.briarproject.briar.android.connector.ConnectorRoomShortcut
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
@@ -106,6 +107,8 @@ class MatrixSetupActivity : BriarActivity() {
 			finish()
 			return
 		}
+		// Not the activity: the model outlives it across configuration changes.
+		val appContext = applicationContext
 		val setupModel = ViewModelProvider(
 			this,
 			object : ViewModelProvider.Factory {
@@ -114,6 +117,7 @@ class MatrixSetupActivity : BriarActivity() {
 					matrixAuthSession,
 					PoliteExecutor("MatrixAuth", ioExecutor, 1),
 					BuildConfig.MATRIX_CONNECTOR_ENABLED,
+					onSignOut = { ConnectorRoomShortcut.disableAll(appContext) },
 				) as T
 			},
 		)[MatrixSetupViewModel::class.java]

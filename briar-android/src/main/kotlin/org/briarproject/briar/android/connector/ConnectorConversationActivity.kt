@@ -78,6 +78,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.BuildConfig
@@ -1441,6 +1442,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			pendingImageEchoId = null
 			activeImageSourceDialog?.dismiss()
 			activeImageSourceDialog = null
+			activePinRoomDialog?.dismiss()
+			activePinRoomDialog = null
 			if (::imageUpload.isInitialized) imageUpload.resetForRoomSwitch()
 			fileQueue.clearVideo()
 			fileQueue.generation++
@@ -1578,6 +1581,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal var activeDownloadedFilesDialog: AlertDialog? = null
 	private var discardDraftItem: MenuItem? = null
 	internal var activeDiscardDraftDialog: AlertDialog? = null
+	private var pinRoomItem: MenuItem? = null
+	internal var activePinRoomDialog: AlertDialog? = null
 
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		menuInflater.inflate(R.menu.connector_conversation_actions, menu)
@@ -1620,7 +1625,38 @@ class ConnectorConversationActivity : BriarActivity() {
 				confirmDiscardDraft()
 				true
 			}
+		pinRoomItem = menu.add(R.string.connector_pin_room)
+			.setOnMenuItemClickListener {
+				confirmPinRoom()
+				true
+			}
 		return super.onCreateOptionsMenu(menu)
+	}
+
+	private fun canPinRoom(): Boolean = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+		connector?.isEnabled() == true &&
+		connector?.isAuthorized() == true &&
+		hasValidThreadId(threadId)
+
+	private fun confirmPinRoom() {
+		// A menu left open across a room switch or sign-out must not pin a stale room.
+		if (!canPinRoom()) return
+		val room = threadId
+		val name = topicSubtitle(threadTitle) ?: room
+		activePinRoomDialog?.dismiss()
+		activePinRoomDialog = MaterialAlertDialogBuilder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.connector_pin_room)
+			.setMessage(getString(R.string.connector_pin_room_message, name))
+			.setPositiveButton(R.string.connector_pin_room_confirm) { _, _ ->
+				if (threadId == room &&
+					canPinRoom() &&
+					!ConnectorRoomShortcut.request(this, room, name)
+				) {
+					Toast.makeText(this, R.string.connector_pin_room_failed, Toast.LENGTH_LONG).show()
+				}
+			}
+			.setNegativeButton(R.string.cancel, null)
+			.show()
 	}
 
 	private fun canDiscardDraft(): Boolean = connector?.source?.id == ConnectorSources.MATRIX_ID &&
@@ -1907,6 +1943,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		exactTimesItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID
 		exactTimesItem?.isChecked = adapter.showExactTimes
 		updateDiscardDraftItem()
+		pinRoomItem?.isVisible = canPinRoom() && ConnectorRoomShortcut.isSupported(this)
 		val canQuickMute = canQuickMuteRoom()
 		if (!canQuickMute) {
 			roomMutedState = null
@@ -3046,6 +3083,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		leaveOwner.invalidate()
 		unreadOwner.invalidate()
 		resetRoomMuteState()
+		activePinRoomDialog?.dismiss()
+		activePinRoomDialog = null
 		synchronized(unreadAnchorLock) { loadOwner.invalidate() }
 		retryOwner.invalidate()
 		inFlightRetryIds.clear()
