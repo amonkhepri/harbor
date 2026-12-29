@@ -13,6 +13,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -99,6 +100,7 @@ import org.briarproject.briar.android.util.ActivityLaunchers.GetImageAdvanced
 import org.briarproject.briar.android.util.ActivityLaunchers.OpenImageDocumentAdvanced
 import org.briarproject.briar.android.util.BriarSnackbarBuilder
 import org.briarproject.briar.android.util.UiUtils.formatDate
+import org.briarproject.briar.android.util.UiUtils.formatDateAbsolute
 import org.briarproject.briar.android.util.UiUtils.formatDateFull
 import org.briarproject.briar.android.util.UiUtils.launchActivityToOpenFile
 import org.briarproject.briar.android.view.BriarRecyclerView
@@ -760,6 +762,26 @@ class ConnectorConversationActivity : BriarActivity() {
 			return text.toString().trim().takeIf { it.isNotEmpty() }
 		}
 
+		private fun boundFindText(text: String, maxCp: Int): String =
+			text.takeIf { it.codePointCount(0, it.length) <= maxCp }
+				?: (text.substring(0, text.offsetByCodePoints(0, maxCp - 1)).trimEnd() + "…")
+
+		private fun boundFindExcerpt(body: String, state: ConnectorConversationSearchState): String {
+			val total = body.codePointCount(0, body.length)
+			if (total <= 80) return body
+			val q = normalizeHeaderText(state.query).orEmpty()
+			val hit = if (q.isEmpty()) -1 else body.indexOf(q, ignoreCase = !state.matchCase)
+			val hitCp = if (hit >= 0) body.codePointCount(0, hit) else 0
+			val qCp = q.codePointCount(0, q.length).coerceAtMost(78)
+			if (hit < 0 || hitCp + qCp < 80) return boundFindText(body, 80)
+			val from = (hitCp - (78 - qCp) / 2).coerceIn(1, total - 78)
+			val to = (from + 78).coerceAtMost(total)
+			val start = if (to == total) (total - 79).coerceAtLeast(1) else from
+			val slice = body.substring(body.offsetByCodePoints(0, start), body.offsetByCodePoints(0, to))
+				.trim()
+			return if (to < total) "…$slice…" else "…$slice"
+		}
+
 		internal fun topicSubtitle(topic: String?): String? {
 			val normalized = normalizeHeaderText(topic) ?: return null
 			return if (normalized.codePointCount(0, normalized.length) > 120) {
@@ -940,6 +962,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var clearingFind = false
 	private var findDateRange = ConnectorSearchDateRange()
 	private var findDatePickerDialog: DatePickerDialog? = null
+	internal var activeFindResultsDialog: AlertDialog? = null
 	private lateinit var findCount: TextView
 	private lateinit var findPrevious: ImageButton
 	private lateinit var findNext: ImageButton
@@ -1135,6 +1158,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		findClear = findViewById(R.id.connectorConversationFindClear)
 		findClear?.setOnClickListener { clearFindFilters() }
 		findCount = findViewById(R.id.connectorConversationFindCount)
+		bindFindResultsTrigger()
 		findPrevious = findViewById(R.id.connectorConversationFindPrevious)
 		findNext = findViewById(R.id.connectorConversationFindNext)
 		findOlder = findViewById(R.id.connectorConversationFindOlder)
@@ -2962,6 +2986,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		dayPicker = null
 		findDatePickerDialog?.dismiss()
 		findDatePickerDialog = null
+		dismissFindResultsDialog()
 		activeMembersDialog?.dismiss()
 		activeMembersDialog = null
 		resetMentionSuggest()
@@ -3767,8 +3792,90 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun canUseMatrixFind(): Boolean = !isFinishing &&
 		!isDestroyed &&
+		::findBar.isInitialized &&
 		findBar.visibility == View.VISIBLE &&
 		connector?.source?.id == ConnectorSources.MATRIX_ID
+
+	internal fun bindFindResultsTrigger() {
+		findCount.setOnClickListener { showFindResultsDialog() }
+		findCount.isClickable = false
+	}
+
+	internal fun showFindResultsDialog(): AlertDialog? {
+		val owner = connector.takeIf { canUseMatrixFind() } ?: return null
+		val room = threadId
+		val shown = currentFindMatches(room, owner)
+		if (shown.isEmpty()) return null
+		dismissFindResultsDialog()
+		val labels = shown.map(::formatFindResultLabel).toTypedArray()
+		val checked = shown.indexOfFirst { it.stableId == searchState.selectedId }
+		val title = getString(R.string.connector_conversation_find_results_title, shown.size)
+		lateinit var dialog: AlertDialog
+		dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme).setTitle(title)
+			.setSingleChoiceItems(labels, checked) { _, i ->
+				if (activeFindResultsDialog !== dialog) return@setSingleChoiceItems
+				dismissFindResultsDialog()
+				shown.getOrNull(i)?.let { selectFindResult(it.stableId, room, owner) }
+			}.setNegativeButton(R.string.close, null).create()
+		dialog.setOnDismissListener {
+			if (activeFindResultsDialog === dialog) activeFindResultsDialog = null
+		}
+		activeFindResultsDialog = dialog
+		dialog.show()
+		return dialog
+	}
+
+	private fun dismissFindResultsDialog() {
+		activeFindResultsDialog?.also { activeFindResultsDialog = null }?.dismiss()
+	}
+
+	private fun currentFindMatches(
+		room: String,
+		owner: ReadOnlyConnector,
+		ids: List<String> = searchState.matchIds,
+	): List<ConnectorConversationMessageItem> {
+		if (owner.source.id != ConnectorSources.MATRIX_ID || ids.isEmpty()) return emptyList()
+		val byId = messageState.messages.associateBy { it.stableId }
+		return ids.mapNotNull { id ->
+			byId[id]?.takeIf {
+				it.connectorSource == owner.source &&
+					it.connectorThreadId == room &&
+					it.type != ConnectorMessageType.DELETED &&
+					it.localEchoStatus != ConnectorLocalEchoStatus.PENDING &&
+					it.localEchoStatus != ConnectorLocalEchoStatus.FAILED
+			}
+		}
+	}
+
+	private fun selectFindResult(stableId: String, room: String, owner: ReadOnlyConnector) {
+		if (!canUseMatrixFind() || connector !== owner || threadId != room) return
+		val latest = searchState.withMessages(messageState.messages)
+		val ok = currentFindMatches(room, owner, latest.matchIds).any { it.stableId == stableId }
+		searchState = if (ok) latest.copy(selectedId = stableId) else latest
+		updateFindUi()
+		val msg = R.string.connector_conversation_find_result_missing
+		if (ok) scrollToSelectedMatch() else Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+	}
+
+	private fun formatFindResultLabel(item: ConnectorConversationMessageItem): String {
+		val bidi = BidiFormatter.getInstance()
+		val raw = if (item.isOutgoing) getString(R.string.you) else normalizeHeaderText(item.sender)
+		val sender = (raw ?: normalizeHeaderText(item.senderId))?.let {
+			bidi.unicodeWrap(boundFindText(it, 40))
+		}
+		val time = item.dateMillis.takeIf { it > 0L }
+			?.let { bidi.unicodeWrap(formatDateAbsolute(this, it)) }
+		val header = listOfNotNull(sender, time)
+			.reduceOrNull { a, b -> getString(R.string.connector_file_details, a, b) }
+		val body = if (item.type == ConnectorMessageType.FILE) {
+			val fallback = getString(R.string.connector_message_file)
+			ConnectorFileMetadataFormatter.sanitizeFileName(item.attachment?.fileName, fallback)
+		} else {
+			normalizeHeaderText(item.text).orEmpty()
+		}
+		val excerpt = bidi.unicodeWrap(boundFindExcerpt(body, searchState))
+		return if (header != null) "$header\n$excerpt" else excerpt
+	}
 
 	internal fun bindFindDateControls() {
 		findFromDate?.setOnClickListener { showFindDatePicker(isEnd = false) }
@@ -3858,6 +3965,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		findBackCallback.isEnabled = false
 		findDatePickerDialog?.dismiss()
 		findDatePickerDialog = null
+		dismissFindResultsDialog()
 		searchState = ConnectorConversationSearchState()
 		resetFindInputs()
 		updateFindUi()
@@ -4118,6 +4226,15 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		// The count is a live region: rewriting unchanged text can announce it again.
 		if (findCount.text.toString() != countText) findCount.text = countText
+		val canList = canUseMatrixFind() && searchState.matchCount > 0
+		findCount.isClickable = canList
+		findCount.isFocusable = canList
+		val mask = Paint.UNDERLINE_TEXT_FLAG
+		findCount.paintFlags = (findCount.paintFlags and mask.inv()) or if (canList) mask else 0
+		val idx = searchState.selectedIndex.coerceAtLeast(0) + 1
+		val descId = R.string.connector_conversation_find_list_description
+		val countDesc = if (canList) getString(descId, idx, searchState.matchCount) else null
+		if (findCount.contentDescription != countDesc) findCount.contentDescription = countDesc
 		if (::findOlder.isInitialized) {
 			findOlder.visibility = if (connector is ConnectorOlderMessageLoader) View.VISIBLE else View.GONE
 			findOlder.isEnabled = searchState.isActive && canLoadOlder()
@@ -4125,6 +4242,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		findPrevious.isEnabled = searchState.matchCount > 0
 		findNext.isEnabled = searchState.matchCount > 0
 		adapter.searchHighlight = searchState.highlight(messageState.messages)
+		if (!canList) dismissFindResultsDialog()
 	}
 
 	private fun scrollToSelectedMatch() {
