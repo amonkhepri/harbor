@@ -242,12 +242,11 @@ class Room(
 		FakeMatrixSdkState.roomsToReturn = FakeMatrixSdkState.roomsToReturn.filter { it.roomId != roomId }
 	}
 
-	suspend fun inviteUserById(userId: String) {
-		FakeMatrixSdkState.invitedUsers.add(roomId to userId)
-		FakeMatrixSdkState.inviteUserFailureToThrow?.let { throw it }
-		val next = FakeMatrixSdkState.roomMembersByRoom[roomId].orEmpty() +
-			RoomMember(userId, null, MembershipState.Invite)
-		FakeMatrixSdkState.roomMembersByRoom += roomId to next
+	suspend fun inviteUserById(userId: String) = with(FakeMatrixSdkState) {
+		invitedUsers.add(roomId to userId)
+		inviteUserFailureToThrow?.let { throw it }
+		roomMembersByRoom += roomId to
+			(roomMembersByRoom[roomId].orEmpty() + RoomMember(userId, null, MembershipState.Invite))
 	}
 
 	suspend fun member(userId: String): RoomMember = FakeMatrixSdkState.roomMembersByRoom[roomId]

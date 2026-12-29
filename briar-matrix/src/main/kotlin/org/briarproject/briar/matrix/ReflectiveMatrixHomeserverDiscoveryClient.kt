@@ -194,22 +194,25 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				var room: Any? = null
 				return try {
 					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
-						if (!isCurrent()) return@synchronized null
-						loginClient?.let {
+						loginClient?.takeIf { isCurrent() }?.let {
 							it.javaClass.getMethod("getRoom", String::class.java).invoke(it, threadId)
 						}
 					} ?: return if (isCurrent()) InviteResult.FAILED else InviteResult.SESSION_LOST
-					val joined = (room.javaClass.getMethod("membership").invoke(room) as? Enum<*>)?.name ==
-						"JOINED"
-					if (!joined) return InviteResult.FAILED
+					val state = room.javaClass.getMethod("membership").invoke(room) as? Enum<*>
+					if (state?.name != "JOINED") return InviteResult.FAILED
 					if (!isCurrent()) return InviteResult.SESSION_LOST
-					existingMemberInviteResult(room, value, ::isCurrent)?.let { return it }
+					val strArg = arrayOf<Class<*>>(String::class.java)
+					val member = try {
+						invokeValue(room, "member", strArg, arrayOf(value))
+					} catch (e: Exception) {
+						if (e is InterruptedException || !isCurrent() || isUnauthorized(e)) throw e else null
+					}
 					if (!isCurrent()) return InviteResult.SESSION_LOST
-					invokeUnit(room, "inviteUserById", arrayOf(String::class.java), arrayOf(value))
+					val existing = member?.let(::mapRoomMember)?.membership
+					if (existing == ConnectorRoomMembers.Membership.JOINED) return InviteResult.ALREADY_MEMBER
+					if (existing == ConnectorRoomMembers.Membership.INVITED) return InviteResult.ALREADY_INVITED
+					invokeUnit(room, "inviteUserById", strArg, arrayOf(value))
 					if (isCurrent()) InviteResult.INVITED else InviteResult.SESSION_LOST
-				} catch (e: InterruptedException) {
-					Thread.currentThread().interrupt()
-					if (isCurrent()) InviteResult.FAILED else InviteResult.SESSION_LOST
 				} catch (e: Exception) {
 					mapInviteError(e, ::isCurrent)
 				} catch (_: LinkageError) {
@@ -221,34 +224,10 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
-	private fun existingMemberInviteResult(
-		room: Any,
-		userId: String,
-		isCurrent: () -> Boolean,
-	): InviteResult? {
-		val member = try {
-			invokeValue(room, "member", arrayOf(String::class.java), arrayOf(userId))
-		} catch (e: InterruptedException) {
-			throw e
-		} catch (e: Exception) {
-			if (!isCurrent()) return InviteResult.SESSION_LOST
-			val target = (e as? InvocationTargetException)?.targetException ?: e
-			if (isUnauthorized(target)) {
-				handleSessionExpired()
-				return InviteResult.SESSION_LOST
-			}
-			null
-		} ?: return null
-		if (!isCurrent()) return InviteResult.SESSION_LOST
-		return when (mapRoomMember(member)?.membership) {
-			ConnectorRoomMembers.Membership.JOINED -> InviteResult.ALREADY_MEMBER
-			ConnectorRoomMembers.Membership.INVITED -> InviteResult.ALREADY_INVITED
-			null -> null
-		}
-	}
-
 	private fun mapInviteError(e: Exception, isCurrent: () -> Boolean): InviteResult {
+		if (e is InterruptedException) Thread.currentThread().interrupt()
 		if (!isCurrent()) return InviteResult.SESSION_LOST
+		if (e is InterruptedException) return InviteResult.FAILED
 		val t = (e as? InvocationTargetException)?.targetException ?: e
 		if (isUnauthorized(t)) return InviteResult.SESSION_LOST.also { handleSessionExpired() }
 		fun prop(n: String) = runCatching { t.javaClass.getMethod(n).invoke(t) }.getOrNull()
@@ -257,10 +236,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		return when {
 			kind == "Forbidden" || prop("getCode") == "M_FORBIDDEN" || "m_forbidden" in msg ->
 				InviteResult.FORBIDDEN
-			t is IOException ||
-				t is DiscoveryAdapterFailure ||
-				kind == "ConnectionFailed" ||
-				kind == "ConnectionTimeout" ||
+			t is IOException || t is DiscoveryAdapterFailure -> InviteResult.OFFLINE
+			kind in setOf("ConnectionFailed", "ConnectionTimeout") ||
 				OFFLINE_ERROR_REGEX.containsMatchIn(msg) -> InviteResult.OFFLINE
 			else -> InviteResult.FAILED
 		}
