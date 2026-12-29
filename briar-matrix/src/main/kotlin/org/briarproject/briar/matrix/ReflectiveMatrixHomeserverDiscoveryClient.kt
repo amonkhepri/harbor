@@ -1422,7 +1422,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			val initialEvents = deduplicateSnapshots(
 				readTimelineSnapshot(loadedTimeline, listenerClass),
 			)
-			initialSnapshot = initialEvents
+			initialSnapshot = initialEvents.takeIf { it.isNotEmpty() }
 			if (initialEvents.size >= limit) return initialEvents.takeLast(limit)
 			val remaining = (limit - initialEvents.size).coerceAtMost(MAX_UNSIGNED_SHORT)
 			invokeUnit(
