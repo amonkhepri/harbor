@@ -227,13 +227,6 @@ internal class MatrixActiveNotifications(
 		val builder = BriarNotificationBuilder(app, CONTACT_CHANNEL_ID)
 			.setSmallIcon(R.drawable.notification_private_message)
 			.setContentTitle(app.getString(R.string.app_name))
-			.setContentText(
-				app.resources.getQuantityString(
-					R.plurals.matrix_message_notification_text,
-					count,
-					count,
-				),
-			)
 			.setCategory(NotificationCompat.CATEGORY_MESSAGE)
 			.setOnlyAlertOnce(true)
 			.setContentIntent(pending)
@@ -250,7 +243,7 @@ internal class MatrixActiveNotifications(
 			app.getString(R.string.matrix_alert_mute),
 			createMatrixMutePendingIntent(app, room.threadId),
 		)
-		MatrixPostedNotifications.post(app, room.threadId, builder.build(), markRead, reply, mute)
+		MatrixPostedNotifications.postBurst(app, room.threadId, count, builder, markRead, reply, mute)
 	}
 
 	private fun postInvite(roomId: String) {
@@ -306,6 +299,45 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	private val muteActions = HashMap<String, MatrixAlertWrite>()
 	private var logouts = 0
 
+	private data class Alert(val count: Int, val dismissal: String)
+
+	private val alerts = HashMap<String, Alert>()
+
+	@Synchronized
+	fun postBurst(
+		application: Application,
+		room: String,
+		burst: Int,
+		builder: NotificationCompat.Builder,
+		markRead: MatrixAlertWrite?,
+		reply: MatrixNotificationReply?,
+		mute: MatrixAlertWrite,
+	) {
+		val tag = "$ROOM_TAG_PREFIX$room"
+		val previous = alerts[tag]?.takeIf { app === application }
+		val count = (previous?.count ?: 0) + burst
+		val dismissal = "$MATRIX_DISMISS_ACTION_PREFIX${java.util.UUID.randomUUID()}:"
+		builder.setDeleteIntent(createMatrixActionPendingIntent(application, dismissal, room))
+		builder.setContentText(
+			application.resources.getQuantityString(
+				R.plurals.matrix_message_notification_text,
+				count,
+				count,
+			),
+		)
+		if (post(application, room, builder.build(), markRead, reply, mute)) {
+			alerts[tag] = Alert(count, dismissal)
+		}
+	}
+
+	// A delayed swipe callback must never clear a replacement alert.
+	@Synchronized
+	fun dismissed(room: String, action: String?) {
+		val tag = "$ROOM_TAG_PREFIX$room"
+		val alert = alerts[tag] ?: return
+		if (action == "${alert.dismissal}$room") forgetTag(tag)
+	}
+
 	@Synchronized
 	fun post(
 		application: Application,
@@ -314,15 +346,17 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		markRead: MatrixAlertWrite? = null,
 		reply: MatrixNotificationReply? = null,
 		mute: MatrixAlertWrite? = null,
-	) {
+	): Boolean {
 		val tag = "$ROOM_TAG_PREFIX$room"
-		if (!postTag(application, tag, notification)) return
+		if (!postTag(application, tag, notification)) return false
+		alerts.remove(tag)
 		reply?.open = notification.contentIntent
 		// A replaced or removed alert's reply may still arrive, so replies last until logout.
 		if (reply != null) replies.getOrPut(tag) { mutableListOf() }.add(reply)
 		// An alert without an action must not inherit the one it replaces.
 		if (markRead == null) markReadActions.remove(tag) else markReadActions[tag] = markRead
 		if (mute == null) muteActions.remove(tag) else muteActions[tag] = mute
+		return true
 	}
 
 	fun reply(room: String, action: String?, text: String, done: () -> Unit) {
@@ -397,6 +431,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 			application.registerActivityLifecycleCallbacks(this)
 			app = application
 			tags.clear()
+			alerts.clear()
 			markReadActions.clear()
 			muteActions.clear()
 			replies.clear()
@@ -435,9 +470,14 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 
 	private fun cancelTag(tag: String) {
 		val application = app ?: return
+		if (forgetTag(tag)) NotificationManagerCompat.from(application).cancel(tag, 0)
+	}
+
+	private fun forgetTag(tag: String): Boolean {
+		alerts.remove(tag)
 		markReadActions.remove(tag)
 		muteActions.remove(tag)
-		if (tags.remove(tag)) NotificationManagerCompat.from(application).cancel(tag, 0)
+		return tags.remove(tag)
 	}
 
 	@Synchronized
@@ -467,6 +507,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 internal const val MATRIX_ROOM_ACTION_PREFIX = "matrix-room:"
 internal const val MATRIX_INVITATION_ACTION = "matrix-invite"
 internal const val MATRIX_MARK_READ_ACTION_PREFIX = "matrix-mark-read:"
+internal const val MATRIX_DISMISS_ACTION_PREFIX = "matrix-dismiss:"
 internal const val MATRIX_MUTE_ACTION_PREFIX = "matrix-mute:"
 
 internal fun createMatrixInvitationNotificationIntent(context: Context): Intent =
