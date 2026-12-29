@@ -8,6 +8,7 @@ import org.briarproject.bramble.api.db.DatabaseConfig;
 import org.briarproject.bramble.api.identity.IdentityManager;
 import org.briarproject.briar.R;
 import org.briarproject.briar.android.Localizer;
+import org.briarproject.briar.android.connector.ConnectorRoomShortcut;
 import org.briarproject.briar.android.util.UiUtils;
 
 import javax.inject.Inject;
@@ -24,6 +25,7 @@ class BriarAccountManager extends AndroidAccountManager {
 	@Override
 	public void deleteAccount() {
 		synchronized (stateChangeLock) {
+			ConnectorRoomShortcut.removeAll(appContext);
 			super.deleteAccount();
 			Localizer.reinitialize();
 			UiUtils.setTheme(appContext,

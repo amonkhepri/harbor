@@ -5,4 +5,5 @@
 	<string name="connector_pin_room_confirm">Add</string>
 	<string name="connector_pin_room_failed">Could not add the room to the home screen</string>
 	<string name="connector_shortcut_signed_out">Signed out of Matrix</string>
+	<string name="connector_shortcut_removed">Shortcut removed</string>
 </resources>

@@ -52,23 +52,46 @@ internal object ConnectorRoomShortcut {
 			.build()
 		// A shortcut disabled by an earlier sign-out must be enabled before it is pinned again.
 		manager.enableShortcuts(listOf(id))
+		// Pinning again does not refresh an existing shortcut's name.
+		manager.updateShortcuts(listOf(shortcut))
 		return manager.requestPinShortcut(shortcut, null)
 	}
 
 	/** Disables every pinned room shortcut, so none outlives the Matrix session. */
-	fun disableAll(context: Context) {
+	fun disableAll(context: Context, message: Int = R.string.connector_shortcut_signed_out) {
 		if (SDK_INT < 26) return
 		try {
 			val manager = manager(context) ?: return
-			val ids = manager.pinnedShortcuts.map { it.id }
-				.filter { it.startsWith(MATRIX_ROOM_ACTION_PREFIX) }
-			if (ids.isNotEmpty()) {
-				manager.disableShortcuts(ids, context.getString(R.string.connector_shortcut_signed_out))
-			}
+			val ids = pinnedRooms(manager)
+			if (ids.isNotEmpty()) manager.disableShortcuts(ids, context.getString(message))
 		} catch (e: RuntimeException) {
 			// Must not fail the sign-out; the room itself still requires a signed-in session.
 		}
 	}
+
+	/** For account deletion: the launcher must not keep a room's name, so replace it first. */
+	@JvmStatic
+	fun removeAll(context: Context) {
+		if (SDK_INT < 26) return
+		try {
+			val manager = manager(context) ?: return
+			val ids = pinnedRooms(manager)
+			// Disabled shortcuts are enabled first so that they can be updated too.
+			manager.enableShortcuts(ids)
+			val inbox = Intent(context, NavDrawerActivity::class.java).setAction(Intent.ACTION_VIEW)
+			val label = context.getString(R.string.connector_shortcut_removed)
+			manager.updateShortcuts(
+				ids.map { ShortcutInfo.Builder(context, it).setShortLabel(label).setIntent(inbox).build() },
+			)
+		} catch (e: RuntimeException) {
+			// Must not stop the account deletion.
+		}
+		disableAll(context, R.string.connector_shortcut_removed)
+	}
+
+	@RequiresApi(26)
+	private fun pinnedRooms(manager: ShortcutManager): List<String> =
+		manager.pinnedShortcuts.map { it.id }.filter { it.startsWith(MATRIX_ROOM_ACTION_PREFIX) }
 
 	@RequiresApi(26)
 	private fun manager(context: Context): ShortcutManager? =
