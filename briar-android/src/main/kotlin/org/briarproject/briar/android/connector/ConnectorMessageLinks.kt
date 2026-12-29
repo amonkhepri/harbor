@@ -47,6 +47,8 @@ internal object ConnectorMessageLinks {
 			"http://" + url.substring(7)
 		} else if (url.startsWith("https://", ignoreCase = true)) {
 			"https://" + url.substring(8)
+		} else if (url.startsWith("www.", ignoreCase = true)) {
+			"https://$url"
 		} else {
 			url
 		}
@@ -58,10 +60,18 @@ internal object ConnectorMessageLinks {
 		"https://matrix\\.to/#/(?:[^\\s\\p{Z}<>\"]*" +
 			"(?:[a-zA-Z0-9+&@#/%=~_|$]|[^\\x00-\\x7F\\p{Z}\\p{P}]))?"
 
+	private const val WEB_URL_BODY =
+		"(?:[a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))*" +
+			"(?:[a-zA-Z0-9+&@#/%=~_|]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))"
+
+	private const val WWW_URL =
+		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])www\.""" +
+			"""(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}""" +
+			"""(?::[0-9]{1,5})?(?:[/?#](?:$WEB_URL_BODY)?)?""" +
+			"""(?=[.,!?;:'"\p{Pe}\p{Pf}*~`|>]*(?:[\s\p{Z}]|$))"""
+
 	private val WEB_URL_PATTERN: Pattern = Pattern.compile(
-		"$MATRIX_TO_URL|" +
-			"https?://(?:[a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))*" +
-			"(?:[a-zA-Z0-9+&@#/%=~_|]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))",
+		"$MATRIX_TO_URL|https?://$WEB_URL_BODY|$WWW_URL",
 		Pattern.CASE_INSENSITIVE,
 	)
 
