@@ -1,5 +1,6 @@
 package org.briarproject.briar.matrix
 
+import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.bramble.api.system.Clock
@@ -77,6 +78,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	private val maxInvitations: Int = DEFAULT_INVITATION_LIMIT,
 ) : MatrixConnector,
 	ConnectorRoomMembers,
+	ConnectorRoomInviter,
 	org.briarproject.briar.api.connector.ConnectorRoomNotifications,
 	ConnectorTextSender,
 	ConnectorReplySender,
@@ -130,6 +132,22 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
 			override fun loadMembers(limit: Int) =
 				if (isCurrent()) prepared.loadMembers(limit)?.takeIf { isCurrent() } else null
+		}
+	}
+
+	override fun prepareRoomInvite(threadId: String): ConnectorRoomInviter.PreparedInvite? {
+		if (!isAuthorized()) return null
+		val inviter = (roomSnapshotClient as? ConnectorRoomInviter)
+			?: (messageSendClient as? ConnectorRoomInviter) ?: return null
+		val prepared = inviter.prepareRoomInvite(threadId) ?: return null
+		return object : ConnectorRoomInviter.PreparedInvite {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun invite(userId: String) = if (isCurrent()) {
+				prepared.invite(userId).takeIf { isCurrent() }
+					?: ConnectorRoomInviter.InviteResult.SESSION_LOST
+			} else {
+				ConnectorRoomInviter.InviteResult.SESSION_LOST
+			}
 		}
 	}
 

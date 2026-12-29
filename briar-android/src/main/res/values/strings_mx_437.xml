@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_room_invite_action">Invite</string>
+	<string name="matrix_room_invite_title">Invite by Matrix ID</string>
+	<string name="matrix_room_invite_hint">Matrix ID (@user:server)</string>
+	<string name="matrix_room_invite_continue">Continue</string>
+	<string name="matrix_room_invite_invalid_id">Enter a valid Matrix ID (@user:server).</string>
+	<string name="matrix_room_invite_already_member">This user is already in this room.</string>
+	<string name="matrix_room_invite_already_invited">This user is already invited to this room.</string>
+	<string name="matrix_room_invite_confirm_title">Confirm invitation</string>
+	<string name="matrix_room_invite_confirm_message">Invite %1$s to \"%2$s\"?</string>
+	<string name="matrix_room_invite_confirm">Send invite</string>
+	<string name="matrix_room_invite_sent">Invited %1$s</string>
+	<string name="matrix_room_invite_forbidden">You do not have permission to invite to this room.</string>
+	<string name="matrix_room_invite_offline">Offline. Check your connection and try again.</string>
+	<string name="matrix_room_invite_session_lost">Matrix session expired. Sign in again.</string>
+	<string name="matrix_room_invite_failed">Could not send invitation. Try again.</string>
+</resources>

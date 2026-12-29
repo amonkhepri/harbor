@@ -137,6 +137,8 @@ import org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorNavigationContext
 import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.connector.ConnectorReconnectAction
+import org.briarproject.briar.api.connector.ConnectorRoomInviter
+import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
@@ -1011,6 +1013,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var loadFailedSnackbar: Snackbar? = null
 
 	@Volatile internal var activeMembersDialog: AlertDialog? = null
+	internal var activeInviteDialog: AlertDialog? = null
 	private var activeReactionSendersDialog: AlertDialog? = null
 	private var membersSessionValid: (() -> Boolean)? = null
 	private var lastLoadFailed = false
@@ -1459,6 +1462,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			dayPicker?.dismiss()
 			dayPicker = null
 			lastMentionId = null
+			activeInviteDialog?.dismiss()
 			activeMembersDialog?.dismiss()
 			activeMembersDialog = null
 			resetMentionSuggest()
@@ -2396,6 +2400,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			visibility = View.GONE
 		}
 		val footer = TextView(context).apply { visibility = View.GONE }
+		val invite = Button(context).apply {
+			setText(R.string.matrix_room_invite_action)
+			visibility = View.GONE
+		}
 		val findMessages = Button(context).apply {
 			setText(R.string.connector_room_member_find_messages)
 			visibility = View.GONE
@@ -2454,6 +2462,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			scroll.addView(scrollContent, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 			val actions = LinearLayout(context).apply {
+				addView(invite)
 				addView(copyLink)
 				addView(findMessages)
 				addView(mention)
@@ -2628,6 +2637,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val room = threadId
 		val owner = connector
 		val prepared = active.prepareRoomMembers(room) ?: return
+		val preparedInvite = (owner as? ConnectorRoomInviter)?.prepareRoomInvite(room)
 		val cancelled = AtomicBoolean(false)
 		val requestId = AtomicLong(0)
 		val builder = AlertDialog.Builder(this)
@@ -2644,7 +2654,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			.setNegativeButton(android.R.string.cancel, null)
 			.create()
 		activeMembersDialog = dialog
-		var loadedMembers = false
+		var loadedPage: ConnectorRoomMembers.MemberPage? = null
+		var invitePending = false
 		var ownUserId: String? = null
 		fun directChatUserId(member: ConnectorRoomMembers.Member?): String? =
 			canonicalMemberUserId(member?.userId)?.takeIf { it != ownUserId }
@@ -2654,6 +2665,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			return link.takeIf { ConnectorMessageLinks.matrixToIdentifier(it) == id }
 		}
 		fun updateMemberActions(selected: ConnectorRoomMembers.Member?) {
+			val loadedMembers = loadedPage?.members?.isNotEmpty() == true
+			val canInvite = loadedPage != null && preparedInvite != null
+			content.invite.visibility = if (canInvite) View.VISIBLE else View.GONE
+			content.invite.isEnabled = canInvite && !invitePending
 			content.findMessages.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			content.findMessages.isEnabled = loadedMembers && selected != null
 			val mentionable = loadedMembers && canMentionMember()
@@ -2675,13 +2690,17 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog.setOnCancelListener { cancelled.set(true) }
 		dialog.setOnDismissListener {
 			cancelled.set(true)
+			activeInviteDialog?.dismiss()
 			if (activeMembersDialog === dialog) activeMembersDialog = null
 		}
-		fun isSessionValid() = connector === owner && threadId == room && prepared.isCurrent()
+		fun isSessionValid() = connector === owner &&
+			threadId == room &&
+			prepared.isCurrent() &&
+			preparedInvite?.isCurrent() != false
 		membersSessionValid = ::isSessionValid
 		fun load() {
 			val req = requestId.incrementAndGet()
-			loadedMembers = false
+			loadedPage = null
 			val retryButton = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
 			retryButton?.visibility = View.GONE
 			retryButton?.isEnabled = false
@@ -2700,13 +2719,12 @@ class ConnectorConversationActivity : BriarActivity() {
 						dialog.dismiss()
 						return@runOnUiThread
 					}
+					loadedPage = page
 					if (page == null) {
-						loadedMembers = false
 						content.showStatus(getString(R.string.connector_room_members_failed))
 						retryButton?.visibility = View.VISIBLE
 						retryButton?.isEnabled = true
 					} else {
-						loadedMembers = page.members.isNotEmpty()
 						bindMemberFilter(content, page, ownUserId)
 						retryButton?.visibility = View.GONE
 						retryButton?.isEnabled = false
@@ -2797,6 +2815,18 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			consumes
 		}
+		content.invite.setOnClickListener {
+			onAction {
+				val inviter = preparedInvite ?: return@onAction
+				if (invitePending) return@onAction
+				val list = loadedPage?.members.orEmpty()
+				openRoomInvite(inviter, list, ownUserId, ::isSessionValid) { busy, ok ->
+					invitePending = busy
+					if (ok && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
+					if (dialog.isShowing) updateMemberActions(content.selectedMember)
+				}
+			}
+		}
 		content.directChat.setOnClickListener {
 			onAction {
 				val userId = directChatUserId(content.selectedMember)
@@ -2807,6 +2837,107 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 		}
 		load()
+	}
+
+	private fun openRoomInvite(
+		inviter: ConnectorRoomInviter.PreparedInvite,
+		members: List<Member>,
+		ownUserId: String?,
+		isValid: () -> Boolean,
+		onState: (Boolean, Boolean) -> Unit,
+	) {
+		val room = threadId
+		val owner = connector
+		fun active() = !isFinishing && !isDestroyed && connector === owner && threadId == room
+		fun norm(id: String?) = canonicalMemberUserId(id)?.let {
+			"${it.substringBefore(':')}:${it.substringAfter(':').lowercase(Locale.ROOT)}"
+		}
+		fun toast(msg: String, short: Boolean = false) =
+			Toast.makeText(this, msg, if (short) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+		fun show(b: AlertDialog.Builder, pos: Int, onPos: (AlertDialog) -> Unit) {
+			val d = b.setPositiveButton(pos, null).setNegativeButton(android.R.string.cancel, null).create()
+			d.setOnDismissListener { if (activeInviteDialog === d) activeInviteDialog = null }
+			activeInviteDialog?.dismiss()
+			activeInviteDialog = d
+			d.show()
+			d.getButton(DialogInterface.BUTTON_POSITIVE)?.setOnClickListener { onPos(d) }
+		}
+		fun onSessionLost() {
+			activeInviteDialog?.dismiss()
+			activeMembersDialog?.dismiss()
+			if (active()) toast(getString(R.string.matrix_room_invite_session_lost))
+		}
+		fun finish(target: String, res: InviteResult) = runOnUiThread {
+			if (!active()) return@runOnUiThread
+			if (res == InviteResult.SESSION_LOST || !inviter.isCurrent()) {
+				onState(false, false)
+				return@runOnUiThread onSessionLost()
+			}
+			val ok = res == InviteResult.INVITED
+			if (ok) mentionRoster = null
+			val msg = when (res) {
+				InviteResult.INVITED -> getString(R.string.matrix_room_invite_sent, target)
+				InviteResult.FORBIDDEN -> getString(R.string.matrix_room_invite_forbidden)
+				InviteResult.OFFLINE -> getString(R.string.matrix_room_invite_offline)
+				else -> getString(R.string.matrix_room_invite_failed)
+			}
+			toast(msg, ok)
+			onState(false, ok)
+		}
+		fun showConfirm(target: String) {
+			if (!active() || !isValid()) return onSessionLost()
+			val name = topicSubtitle(threadTitle) ?: room
+			val b = AlertDialog.Builder(this).setTitle(R.string.matrix_room_invite_confirm_title)
+				.setMessage(getString(R.string.matrix_room_invite_confirm_message, target, name))
+			show(b, R.string.matrix_room_invite_confirm) { d ->
+				d.dismiss()
+				if (!active()) return@show
+				if (!isValid()) return@show onSessionLost()
+				onState(true, false)
+				val run = Runnable {
+					val r = runCatching {
+						if (inviter.isCurrent()) inviter.invite(target) else InviteResult.SESSION_LOST
+					}.getOrDefault(InviteResult.FAILED)
+					finish(target, r)
+				}
+				if (runCatching { ioExecutor.execute(run) }.isFailure) finish(target, InviteResult.FAILED)
+			}
+		}
+		val input = EditText(this).apply {
+			id = android.R.id.edit
+			setHint(R.string.matrix_room_invite_hint)
+			isSingleLine = true
+			imeOptions = EditorInfo.IME_ACTION_DONE
+			isSaveEnabled = false
+		}
+		val box = FrameLayout(this).apply {
+			val pad = (24 * resources.displayMetrics.density).toInt()
+			setPadding(pad, pad / 2, pad, 0)
+			addView(input)
+		}
+		fun submit(d: AlertDialog) {
+			if (!d.isShowing || !active()) return
+			if (!isValid()) return onSessionLost()
+			val id = canonicalMemberUserId(input.text.toString())
+				?.takeIf { '\uFFFD' !in it && canonicalMemberServer(it) != null }
+			val key = norm(id)
+			val existing = key?.let { members.firstOrNull { norm(it.userId) == key } }
+			val err = when {
+				id == null -> R.string.matrix_room_invite_invalid_id
+				existing?.membership == Membership.INVITED -> R.string.matrix_room_invite_already_invited
+				existing != null || key == norm(ownUserId) -> R.string.matrix_room_invite_already_member
+				else -> null
+			}
+			if (err != null) return run { input.error = getString(err) }
+			input.error = null
+			d.dismiss()
+			showConfirm(id!!)
+		}
+		val b = AlertDialog.Builder(this).setTitle(R.string.matrix_room_invite_title).setView(box)
+		show(b, R.string.matrix_room_invite_continue, ::submit)
+		input.setOnEditorActionListener { _, actionId, _ ->
+			actionId == EditorInfo.IME_ACTION_DONE && activeInviteDialog?.let(::submit) != null
+		}
 	}
 
 	private fun showRoomNotifications() {
@@ -3047,6 +3178,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		findDatePickerDialog?.dismiss()
 		findDatePickerDialog = null
 		dismissFindResultsDialog()
+		activeInviteDialog?.dismiss()
 		activeMembersDialog?.dismiss()
 		activeMembersDialog = null
 		resetMentionSuggest()

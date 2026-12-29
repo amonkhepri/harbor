@@ -39,6 +39,7 @@ sealed class ClientBuildException(message: String) : Exception(message) {
 sealed class ErrorKind {
 	data class LimitExceeded(val retryAfterMs: ULong?) : ErrorKind()
 	object Forbidden : ErrorKind()
+	object ConnectionFailed : ErrorKind()
 }
 
 sealed class ClientException(message: String) : Exception(message) {
@@ -239,6 +240,14 @@ class Room(
 		FakeMatrixSdkState.leaveCalls++
 		if (FakeMatrixSdkState.leaveFails) throw ClientException.Generic("failed", "failed")
 		FakeMatrixSdkState.roomsToReturn = FakeMatrixSdkState.roomsToReturn.filter { it.roomId != roomId }
+	}
+
+	suspend fun inviteUserById(userId: String) {
+		FakeMatrixSdkState.invitedUsers.add(roomId to userId)
+		FakeMatrixSdkState.inviteUserFailureToThrow?.let { throw it }
+		val next = FakeMatrixSdkState.roomMembersByRoom[roomId].orEmpty() +
+			RoomMember(userId, null, MembershipState.Invite)
+		FakeMatrixSdkState.roomMembersByRoom += roomId to next
 	}
 
 	suspend fun members(): RoomMembersIterator {
@@ -1322,6 +1331,7 @@ class MalformedRoom(
 
 class SessionVerificationController(private val client: Client? = null) : AutoCloseable {
 	private var controllerDelegate: SessionVerificationControllerDelegate? = null
+
 	@Volatile var isClosed = false
 		private set
 
@@ -1667,6 +1677,8 @@ object FakeMatrixSdkState {
 	var roomMembersIteratorCloseCount = 0
 	val roomMembersChunkSizes = mutableListOf<Int>()
 	var roomMembersFailureToThrow: Exception? = null
+	val invitedUsers = mutableListOf<Pair<String, String>>()
+	var inviteUserFailureToThrow: Exception? = null
 	var onRoomMembersContinuation:
 		((kotlin.coroutines.Continuation<RoomMembersIterator>, RoomMembersIterator) -> Unit)? = null
 	var getMediaFileCallCount = 0
@@ -1750,6 +1762,8 @@ object FakeMatrixSdkState {
 		roomMembersIteratorCloseCount = 0
 		roomMembersChunkSizes.clear()
 		roomMembersFailureToThrow = null
+		invitedUsers.clear()
+		inviteUserFailureToThrow = null
 		onRoomMembersContinuation = null
 		onSessionConstruct = null
 		onSessionRead = null

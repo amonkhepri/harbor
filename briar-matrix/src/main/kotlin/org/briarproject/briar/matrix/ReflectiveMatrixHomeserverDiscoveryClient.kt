@@ -1,6 +1,8 @@
 package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.connector.ConnectorReplyReference
+import org.briarproject.briar.api.connector.ConnectorRoomInviter
+import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -106,7 +108,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	MatrixMessageSnapshotClient,
 	MatrixMessageSendClient,
 	MatrixFileDownloadClient,
-	MatrixDeviceVerificationClient {
+	MatrixDeviceVerificationClient,
+	ConnectorRoomInviter {
 
 	private var loginClient: Any? = null
 	private val lifecycleLock = Any()
@@ -175,6 +178,61 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 		for (hook in hooks) {
 			runCatching { hook() }
+		}
+	}
+
+	override fun prepareRoomInvite(threadId: String): ConnectorRoomInviter.PreparedInvite? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : ConnectorRoomInviter.PreparedInvite {
+			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
+			override fun invite(userId: String): InviteResult {
+				val value = userId.trim()
+				if (!isCurrent()) return InviteResult.SESSION_LOST
+				if (!value.matches(INVITE_ID_REGEX)) return InviteResult.FAILED
+				var room: Any? = null
+				return try {
+					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+						if (!isCurrent()) return@synchronized null
+						loginClient?.let {
+							it.javaClass.getMethod("getRoom", String::class.java).invoke(it, threadId)
+						}
+					} ?: return if (isCurrent()) InviteResult.FAILED else InviteResult.SESSION_LOST
+					val joined = (room.javaClass.getMethod("membership").invoke(room) as? Enum<*>)?.name ==
+						"JOINED"
+					if (!joined) return InviteResult.FAILED
+					if (!isCurrent()) return InviteResult.SESSION_LOST
+					invokeUnit(room, "inviteUserById", arrayOf(String::class.java), arrayOf(value))
+					if (isCurrent()) InviteResult.INVITED else InviteResult.SESSION_LOST
+				} catch (e: InterruptedException) {
+					Thread.currentThread().interrupt()
+					if (isCurrent()) InviteResult.FAILED else InviteResult.SESSION_LOST
+				} catch (e: Exception) {
+					mapInviteError(e, ::isCurrent)
+				} catch (_: LinkageError) {
+					InviteResult.FAILED
+				} finally {
+					closeQuietly(room)
+				}
+			}
+		}
+	}
+
+	private fun mapInviteError(e: Exception, isCurrent: () -> Boolean): InviteResult {
+		if (!isCurrent()) return InviteResult.SESSION_LOST
+		val t = (e as? InvocationTargetException)?.targetException ?: e
+		if (isUnauthorized(t)) return InviteResult.SESSION_LOST.also { handleSessionExpired() }
+		fun prop(n: String) = runCatching { t.javaClass.getMethod(n).invoke(t) }.getOrNull()
+		val kind = prop("getKind")?.javaClass?.simpleName
+		val msg = "${t.message.orEmpty()} ${prop("getDetails") ?: ""}".lowercase(java.util.Locale.ROOT)
+		return when {
+			kind == "Forbidden" || prop("getCode") == "M_FORBIDDEN" || "m_forbidden" in msg ->
+				InviteResult.FORBIDDEN
+			t is IOException ||
+				t is DiscoveryAdapterFailure ||
+				kind == "ConnectionFailed" ||
+				kind == "ConnectionTimeout" ||
+				OFFLINE_ERROR_REGEX.containsMatchIn(msg) -> InviteResult.OFFLINE
+			else -> InviteResult.FAILED
 		}
 	}
 
@@ -4212,6 +4270,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		val ATTACHMENT_TYPE_NAMES = setOf("File", "Image", "Video", "Audio")
 		val EXPIRED_TOKEN_NAMES = setOf("UnknownToken", "MissingToken")
 		val EXPIRED_TOKEN_CODES = setOf("M_UNKNOWN_TOKEN", "M_MISSING_TOKEN")
+		val INVITE_ID_REGEX = Regex("@[^\\s:\\p{Cntrl}\\p{Cf}\\uFFFD]+:[^\\s\\p{Cntrl}\\p{Cf}\\uFFFD]+")
+		val OFFLINE_ERROR_REGEX =
+			Regex("offline|network|connection|timed? ?out|dns|unreachable|error sending request")
 		val openedStores = HashSet<String>()
 		const val CLIENT_BUILDER_CLASS_NAME = "org.matrix.rustcomponents.sdk.ClientBuilder"
 		const val SQLITE_STORE_BUILDER_CLASS_NAME = "org.matrix.rustcomponents.sdk.SqliteStoreBuilder"
