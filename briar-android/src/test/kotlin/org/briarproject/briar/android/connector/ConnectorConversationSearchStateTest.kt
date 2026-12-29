@@ -117,6 +117,7 @@ class ConnectorConversationSearchStateTest {
 		val sentEcho = item("5", "https://sent.example.org").copy(
 			localEchoStatus = ConnectorLocalEchoStatus.SENT,
 		)
+		val standaloneWww = item("7", "www.example.org/docs")
 		val messages = listOf(
 			wrappedHttps,
 			trailingPeriod,
@@ -124,7 +125,7 @@ class ConnectorConversationSearchStateTest {
 			uppercaseHttp,
 			sentEcho,
 			item("6", "plain example.org without scheme"),
-			item("7", "www.example.org/docs"),
+			standaloneWww,
 			item("8", "https://"),
 			item("9", "https://."),
 			item("10", "javascript:alert(1)"),
@@ -171,6 +172,7 @@ class ConnectorConversationSearchStateTest {
 				wikiParens.stableId,
 				uppercaseHttp.stableId,
 				sentEcho.stableId,
+				standaloneWww.stableId,
 			),
 			linksState.matchIds,
 		)
