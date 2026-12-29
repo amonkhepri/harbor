@@ -56,6 +56,14 @@ class MatrixWwwLinkTest {
 		)
 	}
 
+	@Test fun excludesSentenceQuestionsButKeepsQueries() {
+		val message = "Visit www.example.org? Or (www.example.org:8080?)! Try www.example.org?q=1?"
+		assertEquals(
+			listOf("https://www.example.org", "https://www.example.org:8080", "https://www.example.org?q=1"),
+			links(message).filterIsInstance<URLSpan>().map { it.url },
+		)
+	}
+
 	@Test fun leavesIdentifiersAndLookalikesAlone() {
 		val ids = listOf(
 			"a@www.example.org",

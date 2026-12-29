@@ -67,7 +67,7 @@ internal object ConnectorMessageLinks {
 	private const val WWW_URL =
 		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])www\.""" +
 			"""(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}""" +
-			"""(?::[0-9]{1,5})?(?:[/?#](?:$WEB_URL_BODY)?)?""" +
+			"""(?::[0-9]{1,5})?(?:(?=[/?#])$WEB_URL_BODY)?""" +
 			"""(?=[.,!?;:'"\p{Pe}\p{Pf}*~`|>]*(?:[\s\p{Z}]|$))"""
 
 	private val WEB_URL_PATTERN: Pattern = Pattern.compile(
