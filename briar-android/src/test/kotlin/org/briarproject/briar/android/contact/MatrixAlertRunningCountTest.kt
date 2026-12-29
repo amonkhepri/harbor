@@ -112,6 +112,7 @@ class MatrixAlertRunningCountTest {
 	}
 
 	@Test fun openingRoomResetsCount() {
+		org.briarproject.briar.android.Localizer.initialize(app.getSharedPreferences("test", 0))
 		refresh(5)
 		val intent = createMatrixRoomNotificationIntent(app, "a", "A")
 		val activity = Robolectric.buildActivity(
