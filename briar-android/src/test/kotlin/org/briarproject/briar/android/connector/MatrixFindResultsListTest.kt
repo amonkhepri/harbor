@@ -90,21 +90,20 @@ class MatrixFindResultsListTest {
 
 	private fun pick(d: AlertDialog, i: Int) {
 		d.listView.performItemClick(null, i, i.toLong())
-		shadowOf(Looper.getMainLooper()).idle()
 	}
 
 	private fun selected() =
 		getField<ConnectorConversationSearchState>(activity, "searchState").selectedId
 
-	private fun submit(items: List<ConnectorConversationMessageItem>) {
+	private fun submit(items: List<ConnectorConversationMessageItem>, during: () -> Unit = {}) {
 		activity.javaClass.declaredMethods.first { it.name == "submitMessageState" }
 			.apply { isAccessible = true }
 			.invoke(activity, ConnectorConversationMessageListState(items), false)
+		during()
 		while (getField<Boolean>(activity, "timelineDiffPending")) {
 			Thread.sleep(5)
 			shadowOf(Looper.getMainLooper()).idle()
 		}
-		scrolled.clear()
 	}
 
 	@Test fun listsMatchesAndSelectsRowAcrossAllFilters() {
@@ -118,7 +117,7 @@ class MatrixFindResultsListTest {
 			msg("m2", "alpha\nworld", "Me", t2).copy(isOutgoing = true),
 			msg("m3", "", "Carol", t2).copy(type = ConnectorMessageType.FILE, attachment = pdf),
 		)
-		setField(activity, "messageState", ConnectorConversationMessageListState(items))
+		submit(items)
 		find("alpha")
 		assertTrue(findCount.isClickable)
 		findCount.performClick()
@@ -133,13 +132,18 @@ class MatrixFindResultsListTest {
 		val (h2, e2) = labels[2].split('\n')
 		assertTrue(h2.contains(you) && h2.contains(formatDateAbsolute(activity, t2)))
 		assertEquals("alpha world", e2)
-		pick(dialog, 2)
+		val shifted = items.drop(1)
+		submit(shifted) {
+			pick(dialog, 2)
+			assertTrue(scrolled.isEmpty())
+		}
 		assertNull(activity.activeFindResultsDialog)
-		val row = items.toTimelineRows()
+		val row = shifted.toTimelineRows()
 			.indexOfFirst { it is ConnectorConversationRow.Message && it.rowId == items[2].stableId }
 		assertEquals(items[2].stableId, selected())
-		assertEquals("3/3", findCount.text.toString())
-		assertEquals(row, scrolled.last())
+		assertEquals("2/2", findCount.text.toString())
+		assertEquals(row, scrolled.single())
+		submit(items)
 		fun only(expected: String, q: String = "", cfg: () -> Unit = {}) {
 			find(q, cfg)
 			assertTrue(rows().single().contains(expected))
@@ -221,6 +225,7 @@ class MatrixFindResultsListTest {
 		setField(activity, "threadId", room)
 		val stale = activity.showFindResultsDialog()!!
 		submit(listOf(m0, m1.copy(type = ConnectorMessageType.DELETED)))
+		scrolled.clear()
 		pick(stale, 1)
 		assertStale(activity.getString(R.string.connector_conversation_find_result_missing))
 		assertTrue(activity.showFindResultsDialog()!!.isShowing)

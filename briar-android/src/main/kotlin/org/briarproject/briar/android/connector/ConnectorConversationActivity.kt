@@ -771,10 +771,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			val body = normalizeHeaderText(raw).orEmpty()
 			val total = cp(body)
 			if (total <= 80 || range == null) return boundFindText(body, 80)
-			val s = range.first.coerceIn(0, raw.length)
-			val e = (range.last + 1).coerceIn(s, raw.length)
-			val hitCp = cp(normalizeHeaderText(raw.substring(0, s)).orEmpty())
-			val matchCp = cp(normalizeHeaderText(raw.substring(s, e)).orEmpty()).coerceAtMost(78)
+			val hitCp = cp(normalizeHeaderText(raw.take(range.first)).orEmpty())
+			val matchCp = cp(normalizeHeaderText(raw.substring(range)).orEmpty()).coerceAtMost(78)
 			if (hitCp + matchCp < 79) return boundFindText(body, 80)
 			val to = (hitCp - (78 - matchCp) / 2).coerceIn(1, total - 78) + 78
 			val start = to - if (to == total) 79 else 78
@@ -843,6 +841,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var jumpToLatestCount: TextView
 	private val unseenMessageIds = LinkedHashSet<String>()
 	private var timelineDiffPending = false
+	private var pendingFindId: String? = null
 	private lateinit var layoutManager: LinearLayoutManager
 	private var layoutManagerState: Parcelable? = null
 	private var connector: ReadOnlyConnector? = null
@@ -3758,7 +3757,12 @@ class ConnectorConversationActivity : BriarActivity() {
 			timelineDiffPending = false
 			if (!state.isLoading) list.showData()
 			val savedLayoutManagerState = layoutManagerState
-			if (savedLayoutManagerState != null) {
+			val target = pendingFindId
+			pendingFindId = null
+			if (target != null && target == searchState.selectedId && canUseMatrixFind()) {
+				layoutManagerState = null
+				list.scrollToPosition(searchState.selectedRowIndex(rows))
+			} else if (savedLayoutManagerState != null) {
 				// Restore the scroll position from before a config change instead of
 				// jumping to the end now that the async adapter update has landed.
 				layoutManager.onRestoreInstanceState(savedLayoutManagerState)
@@ -3804,7 +3808,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun showFindResultsDialog(): AlertDialog? {
 		val owner = connector.takeIf { canUseMatrixFind() } ?: return null
 		val room = threadId
-		val shown = currentFindMatches(searchState.matchIds).ifEmpty { return null }
+		val ids = searchState.matchIds.toHashSet()
+		val shown = messageState.messages.filter {
+			it.connectorSource == owner.source && it.connectorThreadId == room && it.stableId in ids
+		}.ifEmpty { return null }
 		dismissFindResultsDialog()
 		val labels = shown.map(::formatFindResultLabel).toTypedArray()
 		val checked = shown.indexOfFirst { it.stableId == searchState.selectedId }
@@ -3826,26 +3833,16 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeFindResultsDialog?.also { activeFindResultsDialog = null }?.dismiss()
 	}
 
-	private fun currentFindMatches(ids: List<String>): List<ConnectorConversationMessageItem> {
-		val source = connector?.source ?: return emptyList()
-		val byId = messageState.messages.associateBy { it.stableId }
-		return ids.mapNotNull(byId::get).filter {
-			it.connectorSource == source &&
-				it.connectorThreadId == threadId &&
-				it.type != ConnectorMessageType.DELETED &&
-				it.localEchoStatus != ConnectorLocalEchoStatus.PENDING &&
-				it.localEchoStatus != ConnectorLocalEchoStatus.FAILED
-		}
-	}
-
 	private fun selectFindResult(stableId: String, room: String, owner: ReadOnlyConnector) {
 		if (!canUseMatrixFind() || connector !== owner || threadId != room) return
-		val latest = searchState.withMessages(messageState.messages)
-		val ok = currentFindMatches(latest.matchIds).any { it.stableId == stableId }
-		searchState = if (ok) latest.copy(selectedId = stableId) else latest
+		if (stableId !in searchState.matchIds) {
+			val missing = R.string.connector_conversation_find_result_missing
+			Toast.makeText(this, missing, Toast.LENGTH_SHORT).show()
+			return
+		}
+		searchState = searchState.copy(selectedId = stableId)
 		updateFindUi()
-		val msg = R.string.connector_conversation_find_result_missing
-		if (ok) scrollToSelectedMatch() else Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+		if (timelineDiffPending) pendingFindId = stableId else scrollToSelectedMatch()
 	}
 
 	private fun formatFindResultLabel(item: ConnectorConversationMessageItem): String {
@@ -3857,12 +3854,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			?.let { bidi.unicodeWrap(formatDateAbsolute(this, it)) }
 		val header = listOfNotNull(sender, time)
 			.reduceOrNull { a, b -> getString(R.string.connector_file_details, a, b) }
-		val rawBody = if (item.type == ConnectorMessageType.FILE) {
-			val fallback = getString(R.string.connector_message_file)
-			ConnectorFileMetadataFormatter.sanitizeFileName(item.attachment?.fileName, fallback)
-		} else {
-			item.text
-		}
+		val rawBody = if (item.type == ConnectorMessageType.FILE) downloadedFileName(item) else item.text
 		val excerpt = bidi.unicodeWrap(boundFindExcerpt(rawBody, searchState.matchRangeIn(rawBody)))
 		return listOfNotNull(header, excerpt).joinToString("\n")
 	}
