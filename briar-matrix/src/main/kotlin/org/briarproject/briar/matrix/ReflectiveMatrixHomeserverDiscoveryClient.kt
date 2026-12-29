@@ -1,6 +1,8 @@
 package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.connector.ConnectorReplyReference
+import org.briarproject.briar.api.connector.ConnectorMessageReporter
+import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResult
 import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
@@ -109,7 +111,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	MatrixMessageSendClient,
 	MatrixFileDownloadClient,
 	MatrixDeviceVerificationClient,
-	ConnectorRoomInviter {
+	ConnectorRoomInviter,
+	ConnectorMessageReporter {
 
 	private var loginClient: Any? = null
 	private val lifecycleLock = Any()
@@ -220,6 +223,52 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				} finally {
 					closeQuietly(room)
 				}
+			}
+		}
+	}
+
+	override fun prepareReport(threadId: String): ConnectorMessageReporter.PreparedReport? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : ConnectorMessageReporter.PreparedReport {
+			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
+			override fun report(messageId: String, reason: String?): ReportResult {
+				var room: Any? = null
+				val result = try {
+					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+						loginClient?.takeIf { isCurrent() }?.let {
+							it.javaClass.getMethod("getRoom", String::class.java).invoke(it, threadId)
+						}
+					}
+					val target = room
+					if (target == null || !isCurrent()) {
+						ReportResult.FAILED
+					} else {
+						// suspend Room.reportContent(eventId: String, reason: String?) (26.08.05)
+						invokeUnit(
+							target,
+							"reportContent",
+							arrayOf(String::class.java, String::class.java),
+							arrayOf(messageId, reason),
+						)
+						ReportResult.SENT
+					}
+				} catch (e: InterruptedException) {
+					Thread.currentThread().interrupt()
+					ReportResult.FAILED
+				} catch (e: Exception) {
+					if (isCurrent() && isUnauthorized(e)) {
+						handleSessionExpired()
+						ReportResult.SESSION_LOST
+					} else {
+						ReportResult.FAILED
+					}
+				} catch (_: LinkageError) {
+					ReportResult.FAILED
+				} finally {
+					closeQuietly(room)
+				}
+				// An expiry just signalled above must keep reporting the lost session.
+				return if (isCurrent()) result else ReportResult.SESSION_LOST
 			}
 		}
 	}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_report_action">Report</string>
+	<string name="matrix_report_title">Report message?</string>
+	<string name="matrix_report_message">This message will be reported to your homeserver, %1$s.</string>
+	<string name="matrix_report_reason_hint">Reason (optional)</string>
+	<string name="matrix_report_sent">Report sent to your homeserver.</string>
+	<string name="matrix_report_failed">Could not send report. Try again.</string>
+	<string name="matrix_report_removed">This message was removed and was not reported.</string>
+	<string name="matrix_report_session_lost">Matrix session expired. Sign in again.</string>
+</resources>

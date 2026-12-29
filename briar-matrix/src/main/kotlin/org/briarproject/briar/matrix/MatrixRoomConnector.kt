@@ -14,6 +14,8 @@ import org.briarproject.briar.api.connector.ConnectorImageSender
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageDeleter
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
+import org.briarproject.briar.api.connector.ConnectorMessageReporter
+import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResult
 import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
@@ -80,6 +82,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 ) : MatrixConnector,
 	ConnectorRoomMembers,
 	ConnectorRoomInviter,
+	ConnectorMessageReporter,
 	org.briarproject.briar.api.connector.ConnectorRoomNotifications,
 	ConnectorTextSender,
 	ConnectorReplySender,
@@ -146,6 +149,19 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override fun invite(userId: String) =
 				prepared.takeIf { isCurrent() }?.invite(userId)?.takeIf { isCurrent() }
 					?: InviteResult.SESSION_LOST
+		}
+	}
+
+	override fun prepareReport(threadId: String): ConnectorMessageReporter.PreparedReport? {
+		if (!isAuthorized()) return null
+		val reporter = (roomSnapshotClient as? ConnectorMessageReporter)
+			?: (messageSendClient as? ConnectorMessageReporter) ?: return null
+		val prepared = reporter.prepareReport(threadId) ?: return null
+		return object : ConnectorMessageReporter.PreparedReport {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun report(messageId: String, reason: String?) =
+				prepared.takeIf { isCurrent() }?.report(messageId, reason)?.takeIf { isCurrent() }
+					?: ReportResult.SESSION_LOST
 		}
 	}
 

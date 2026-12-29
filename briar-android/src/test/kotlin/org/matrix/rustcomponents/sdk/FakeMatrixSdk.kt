@@ -249,6 +249,11 @@ class Room(
 			(roomMembersByRoom[roomId].orEmpty() + RoomMember(userId, null, MembershipState.Invite))
 	}
 
+	suspend fun reportContent(eventId: String, reason: String?) = with(FakeMatrixSdkState) {
+		reportedContent.add(Triple(roomId, eventId, reason))
+		reportContentFailureToThrow?.let { throw it }
+	}
+
 	suspend fun member(userId: String): RoomMember = FakeMatrixSdkState.roomMembersByRoom[roomId]
 		?.firstOrNull { it.userId == userId }
 		?: throw ClientException.Generic("Room member not found", "")
@@ -1682,6 +1687,8 @@ object FakeMatrixSdkState {
 	var roomMembersFailureToThrow: Exception? = null
 	val invitedUsers = mutableListOf<Pair<String, String>>()
 	var inviteUserFailureToThrow: Exception? = null
+	val reportedContent = mutableListOf<Triple<String, String, String?>>()
+	var reportContentFailureToThrow: Exception? = null
 	var onRoomMembersContinuation:
 		((kotlin.coroutines.Continuation<RoomMembersIterator>, RoomMembersIterator) -> Unit)? = null
 	var getMediaFileCallCount = 0
@@ -1767,6 +1774,8 @@ object FakeMatrixSdkState {
 		roomMembersFailureToThrow = null
 		invitedUsers.clear()
 		inviteUserFailureToThrow = null
+		reportedContent.clear()
+		reportContentFailureToThrow = null
 		onRoomMembersContinuation = null
 		onSessionConstruct = null
 		onSessionRead = null

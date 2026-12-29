@@ -98,6 +98,9 @@ internal class ConnectorConversationAdapter(
 	/** Finds an incoming message's sender in the member list; null without a Matrix roster. */
 	var onShowSenderMemberClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 
+	/** Reports an incoming message to the homeserver; null without that capability. */
+	var onReportClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+
 	/** Read at each day separator bind to decide Today and Yesterday; replaced in tests. */
 	var clock: () -> Long = System::currentTimeMillis
 
@@ -206,6 +209,7 @@ internal class ConnectorConversationAdapter(
 				it.onStartDirectChatClicked = onStartDirectChatClicked
 				it.onShowSenderMemberClicked = onShowSenderMemberClicked
 				it.onForwardClicked = onForwardClicked
+				it.onReportClicked = onReportClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.onExpandToggleClicked = ::toggleExpanded
 				val highlightRange = searchHighlight?.takeIf { mark -> mark.rowId == row.rowId }?.range
@@ -290,6 +294,7 @@ internal class ConnectorConversationAdapter(
 		var onStartDirectChatClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onShowSenderMemberClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
+		var onReportClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		var onLinkLongClicked: ((String) -> Unit)? = null
 		internal var onExpandToggleClicked: ((ConnectorConversationMessageItem) -> Boolean)? = null
@@ -811,6 +816,7 @@ internal class ConnectorConversationAdapter(
 				val canShowSenderMember = onShowSenderMemberClicked != null &&
 					canCopySenderId &&
 					isDirectChatUserId(item.senderId.orEmpty())
+				val canReport = onReportClicked != null && !item.isOutgoing && canCopyMessageLink(item)
 				val actionCount =
 					(if (canDelete) 1 else 0) +
 						(if (canReply) 1 else 0) +
@@ -827,10 +833,11 @@ internal class ConnectorConversationAdapter(
 						(if (canCopySenderId) 1 else 0) +
 						(if (canStartDirectChat) 1 else 0) +
 						(if (canShowSenderMember) 1 else 0) +
-						(if (canRemoveFailed) 1 else 0)
+						(if (canRemoveFailed) 1 else 0) +
+						(if (canReport) 1 else 0)
 				when {
 					// Removal always goes through the menu so a long press alone drops nothing.
-					actionCount > 1 || canRemoveFailed ->
+					actionCount > 1 || canRemoveFailed || canReport ->
 						showMessageActions(
 							item,
 							canDelete,
@@ -851,6 +858,7 @@ internal class ConnectorConversationAdapter(
 							canCopySenderId = canCopySenderId,
 							canStartDirectChat = canStartDirectChat,
 							canShowSenderMember = canShowSenderMember,
+							canReport = canReport,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
@@ -1117,6 +1125,7 @@ internal class ConnectorConversationAdapter(
 			canCopySenderId: Boolean = false,
 			canStartDirectChat: Boolean = false,
 			canShowSenderMember: Boolean = false,
+			canReport: Boolean = false,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -1236,6 +1245,9 @@ internal class ConnectorConversationAdapter(
 					R.string.connector_conversation_remove_failed,
 				)
 			}
+			if (canReport) {
+				popup.menu.add(Menu.NONE, ACTION_REPORT, 8, R.string.matrix_report_action)
+			}
 			popup.setOnMenuItemClickListener { menuItem ->
 				when (menuItem.itemId) {
 					ACTION_REACT -> onReactClicked?.invoke(item)
@@ -1255,6 +1267,7 @@ internal class ConnectorConversationAdapter(
 					ACTION_SHARE_FILE -> onShareFileClicked?.invoke(item)
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
 					ACTION_REMOVE_FAILED -> onRemoveFailedClicked?.invoke(item)
+					ACTION_REPORT -> onReportClicked?.invoke(item)
 				}
 				true
 			}
@@ -1280,6 +1293,7 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_COPY_SENDER_ID = 15
 			const val ACTION_START_DIRECT_CHAT = 16
 			const val ACTION_SHOW_SENDER_MEMBER = 17
+			const val ACTION_REPORT = 18
 		}
 	}
 

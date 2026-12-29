@@ -23,6 +23,7 @@ import android.os.PersistableBundle
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.Editable
+import android.text.InputFilter
 import android.text.Selection
 import android.text.Spannable
 import android.text.SpannableStringBuilder
@@ -127,6 +128,8 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
 import org.briarproject.briar.api.connector.ConnectorImageSender
 import org.briarproject.briar.api.connector.ConnectorMessageDeleter
+import org.briarproject.briar.api.connector.ConnectorMessageReporter
+import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResult
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
 import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
@@ -1118,6 +1121,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		adapter.onCopyMessageLinkClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
 		adapter.onRemoveFailedClicked = ::onRemoveFailedClicked
+		bindReportAction()
 		bindDirectChatAction()
 		bindShowSenderMemberAction()
 		adapter.onFindFromSenderClicked =
@@ -1539,6 +1543,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
 			bindDirectChatAction()
 			bindShowSenderMemberAction()
+			bindReportAction()
 			adapter.onFindFromSenderClicked =
 				if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onFindFromSenderClicked else null
 			imageSender = connector as? ConnectorImageSender
@@ -5888,6 +5893,55 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private fun bindReportAction() {
+		adapter.onReportClicked =
+			if (connector is ConnectorMessageReporter) ::onReportMessageClicked else null
+	}
+
+	private fun onReportMessageClicked(item: ConnectorConversationMessageItem) {
+		if (isFinishing || isDestroyed || item.connectorThreadId != threadId) return
+		if (supportFragmentManager.isStateSaved) return
+		val userId = matrixAuthSession.getSnapshot().userId
+			?: return showReportNotice(R.string.matrix_report_session_lost)
+		ConnectorReportMessageDialogFragment.newInstance(threadId, item.connectorMessageId, userId)
+			.show(supportFragmentManager, ConnectorReportMessageDialogFragment.TAG)
+	}
+
+	internal fun confirmReportMessage(
+		targetThreadId: String,
+		messageId: String,
+		userId: String,
+		reason: String,
+	) {
+		if (isFinishing || isDestroyed || threadId != targetThreadId) return
+		val prepared = (connector as? ConnectorMessageReporter)
+			?.takeIf { matrixAuthSession.getSnapshot().userId == userId }
+			?.prepareReport(targetThreadId)
+			?: return showReportNotice(R.string.matrix_report_session_lost)
+		val removed = messageState.messages.any {
+			it.connectorMessageId == messageId && it.type == ConnectorMessageType.DELETED
+		}
+		if (removed) return showReportNotice(R.string.matrix_report_removed)
+		val note = reason.trim().ifEmpty { null }
+		fun finish(result: ReportResult) = showReportNotice(
+			when (result) {
+				ReportResult.SENT -> R.string.matrix_report_sent
+				ReportResult.FAILED -> R.string.matrix_report_failed
+				ReportResult.SESSION_LOST -> R.string.matrix_report_session_lost
+			},
+		)
+		val run = Runnable {
+			val result = runCatching { prepared.report(messageId, note) }
+				.getOrDefault(ReportResult.FAILED)
+			runOnUiThread { finish(result) }
+		}
+		if (runCatching { ioExecutor.execute(run) }.isFailure) finish(ReportResult.FAILED)
+	}
+
+	private fun showReportNotice(res: Int) {
+		Toast.makeText(applicationContext, res, Toast.LENGTH_LONG).show()
+	}
+
 	internal fun canDeleteMessages() = connector is ConnectorMessageDeleter
 
 	internal fun showDeleteConfirmation(targetThreadId: String, connectorMessageId: String) {
@@ -7444,6 +7498,52 @@ class ConnectorDeleteMessageDialogFragment : DialogFragment() {
 		val question = getString(R.string.dialog_message_delete)
 		if (preview.isNullOrBlank()) return question
 		return getString(R.string.connector_delete_preview_message, question, preview)
+	}
+}
+
+class ConnectorReportMessageDialogFragment : DialogFragment() {
+	companion object {
+		const val TAG = "ConnectorReportMessageDialogFragment"
+		internal const val MAX_REASON_CHARS = 500
+		private const val ARG_THREAD_ID = "threadId"
+		private const val ARG_MESSAGE_ID = "messageId"
+		private const val ARG_USER_ID = "userId"
+
+		fun newInstance(threadId: String, messageId: String, userId: String) =
+			ConnectorReportMessageDialogFragment().apply {
+				arguments = Bundle().apply {
+					putString(ARG_THREAD_ID, threadId)
+					putString(ARG_MESSAGE_ID, messageId)
+					putString(ARG_USER_ID, userId)
+				}
+			}
+	}
+
+	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+		val activity = requireActivity() as ConnectorConversationActivity
+		val args = requireArguments()
+		val userId = args.getString(ARG_USER_ID)!!
+		val builder = AlertDialog.Builder(activity, R.style.BriarDialogTheme)
+		// The id lets the dialog keep the typed reason across rotation.
+		val input = EditText(builder.context).apply {
+			id = android.R.id.edit
+			setHint(R.string.matrix_report_reason_hint)
+			filters = arrayOf(InputFilter.LengthFilter(MAX_REASON_CHARS))
+		}
+		return builder
+			.setTitle(R.string.matrix_report_title)
+			.setMessage(getString(R.string.matrix_report_message, userId.substringAfter(':')))
+			.setView(input)
+			.setPositiveButton(R.string.matrix_report_action) { _, _ ->
+				activity.confirmReportMessage(
+					args.getString(ARG_THREAD_ID)!!,
+					args.getString(ARG_MESSAGE_ID)!!,
+					userId,
+					input.text.toString(),
+				)
+			}
+			.setNegativeButton(R.string.cancel, null)
+			.create()
 	}
 }
 
