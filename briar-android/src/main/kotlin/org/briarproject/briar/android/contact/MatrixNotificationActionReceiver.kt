@@ -28,6 +28,10 @@ class MatrixNotificationActionReceiver : BroadcastReceiver() {
 			MatrixPostedNotifications.mute(room, done)
 			return
 		}
+		if (intent.action?.startsWith(MATRIX_DECLINE_INVITE_ACTION_PREFIX) == true) {
+			MatrixPostedNotifications.declineInvite(room, intent.action, done)
+			return
+		}
 		val text = RemoteInput.getResultsFromIntent(intent)
 			?.getCharSequence(MatrixNotificationReply.INPUT)?.toString()
 		if (text.isNullOrBlank()) return done()

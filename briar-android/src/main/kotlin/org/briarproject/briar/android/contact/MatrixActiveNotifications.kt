@@ -15,6 +15,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.TaskStackBuilder
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
+import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState.RUNNING
+import org.briarproject.bramble.util.AndroidUtils.getImmutableFlags
 import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
@@ -24,6 +26,8 @@ import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.Success
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReadMarker
+import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner
+import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner.PreparedDecline
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.connector.ConnectorSources
@@ -131,9 +135,15 @@ internal class MatrixActiveNotifications(
 			rooms.forEach { MatrixPostedNotifications.cancelInvite(it.threadId) }
 		}
 		if (inviteUpdate.newInvitations.isNotEmpty()) {
+			val decliner = connector as? ConnectorRoomInvitationDecliner
+			val pending = inviteUpdate.newInvitations.map { it to decliner?.prepareDeclineInvitation(it) }
 			onUiThread {
 				if (!closed && isCurrent()) {
-					inviteUpdate.newInvitations.forEach(::postInvite)
+					pending.forEach { (roomId, prepared) ->
+						if (prepared == null || prepared.isCurrent()) {
+							postInvite(roomId, prepared?.let(::declineWrite))
+						}
+					}
 				}
 			}
 		}
@@ -188,20 +198,33 @@ internal class MatrixActiveNotifications(
 	}
 
 	// Repeated taps write once; a failed write can be retried.
-	private fun muteWrite(preferences: PreparedNotifications): MatrixAlertWrite {
+	private fun singleFlightWrite(write: () -> Boolean): MatrixAlertWrite {
 		val claimed = AtomicBoolean()
 		return MatrixAlertWrite(actionExecutor) {
 			if (!claimed.compareAndSet(false, true)) return@MatrixAlertWrite false
-			var muted = false
+			var written = false
 			try {
-				muted = preferences.isCurrent() &&
-					preferences.setMuted(true) == true &&
-					preferences.isCurrent()
-				muted
+				written = write()
+				written
 			} finally {
-				if (!muted) claimed.set(false)
+				if (!written) claimed.set(false)
 			}
 		}
+	}
+
+	private fun declineWrite(prepared: PreparedDecline): MatrixAlertWrite {
+		val application = app
+		return singleFlightWrite {
+			isMatrixAlertSignedIn(application, requireUnlocked = true) &&
+				prepared.isCurrent() &&
+				prepared.decline() &&
+				isMatrixAlertSignedIn(application) &&
+				prepared.isCurrent()
+		}
+	}
+
+	private fun muteWrite(preferences: PreparedNotifications): MatrixAlertWrite = singleFlightWrite {
+		preferences.isCurrent() && preferences.setMuted(true) == true && preferences.isCurrent()
 	}
 
 	// One room-scoped notification per burst; it replaces any earlier alert for the room.
@@ -246,17 +269,21 @@ internal class MatrixActiveNotifications(
 		MatrixPostedNotifications.postBurst(app, room, count, builder, markRead, reply, mute)
 	}
 
-	private fun postInvite(roomId: String) {
+	private fun postInvite(roomId: String, decline: MatrixAlertWrite? = null) {
 		if (resumed == null) return
 		val manager = NotificationManagerCompat.from(app)
 		if (!manager.areNotificationsEnabled()) return
-		val notification = BriarNotificationBuilder(app, CONTACT_CHANNEL_ID)
+		val builder = BriarNotificationBuilder(app, CONTACT_CHANNEL_ID)
 			.setSmallIcon(R.drawable.notification_private_message)
 			.setContentTitle(app.getString(R.string.app_name))
 			.setContentText(app.getString(R.string.matrix_room_invitation_notification_text))
 			.setContentIntent(createMatrixInvitationPendingIntent(app))
-			.build()
-		MatrixPostedNotifications.postInvite(app, roomId, notification)
+		val declineAction = decline?.let {
+			val prefix = "$MATRIX_DECLINE_INVITE_ACTION_PREFIX${java.util.UUID.randomUUID()}:"
+			builder.addAction(createMatrixDeclineInviteAction(app, prefix, roomId))
+			"$prefix$roomId"
+		}
+		MatrixPostedNotifications.postInvite(app, roomId, builder.build(), declineAction, decline)
 	}
 
 	fun close() {
@@ -297,7 +324,10 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	private val replies = HashMap<String, MutableList<MatrixNotificationReply>>()
 	private val markReadActions = HashMap<String, MatrixAlertWrite>()
 	private val muteActions = HashMap<String, MatrixAlertWrite>()
+	private val declineInviteActions = HashMap<String, DeclineInviteAction>()
 	private var logouts = 0
+
+	private class DeclineInviteAction(val action: String, val write: MatrixAlertWrite)
 
 	private class Alert {
 		var total = 0L // Includes messages covered by earlier reads until this alert is removed.
@@ -439,9 +469,29 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		}
 	}
 
+	/** Dismisses the invite alert only on success. [done] always runs once the attempt is over. */
+	fun declineInvite(room: String, action: String?, done: () -> Unit) {
+		val tag = "$INVITE_TAG_PREFIX$room"
+		val (entry, logout) = synchronized(this) {
+			declineInviteActions[tag]?.takeIf { it.action == action }?.let { it to logouts }
+		} ?: return done()
+		run(entry.write, done) {
+			if (logout == logouts && declineInviteActions[tag] === entry) cancelTag(tag)
+		}
+	}
+
 	@Synchronized
-	fun postInvite(application: Application, room: String, notification: Notification) {
-		postTag(application, "$INVITE_TAG_PREFIX$room", notification)
+	fun postInvite(
+		application: Application,
+		room: String,
+		notification: Notification,
+		declineAction: String? = null,
+		decline: MatrixAlertWrite? = null,
+	) {
+		val tag = "$INVITE_TAG_PREFIX$room"
+		if (!postTag(application, tag, notification)) return
+		val entry = declineAction?.let { a -> decline?.let { DeclineInviteAction(a, it) } }
+		if (entry == null) declineInviteActions.remove(tag) else declineInviteActions[tag] = entry
 	}
 
 	private fun postTag(application: Application, tag: String, notification: Notification): Boolean {
@@ -453,6 +503,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 			alerts.clear()
 			markReadActions.clear()
 			muteActions.clear()
+			declineInviteActions.clear()
 			replies.clear()
 		}
 		try {
@@ -469,6 +520,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	fun cancelAll() {
 		logouts++
 		replies.clear()
+		declineInviteActions.clear()
 		tags.toList().forEach(::cancelTag)
 	}
 
@@ -496,6 +548,7 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 		alerts.remove(tag)
 		markReadActions.remove(tag)
 		muteActions.remove(tag)
+		declineInviteActions.remove(tag)
 		return tags.remove(tag)
 	}
 
@@ -528,6 +581,14 @@ internal const val MATRIX_INVITATION_ACTION = "matrix-invite"
 internal const val MATRIX_MARK_READ_ACTION_PREFIX = "matrix-mark-read:"
 internal const val MATRIX_DISMISS_ACTION_PREFIX = "matrix-dismiss:"
 internal const val MATRIX_MUTE_ACTION_PREFIX = "matrix-mute:"
+internal const val MATRIX_DECLINE_INVITE_ACTION_PREFIX = "matrix-decline-invite:"
+
+private fun isMatrixAlertSignedIn(app: Application, requireUnlocked: Boolean = false): Boolean {
+	val component = (app as? BriarApplication)?.applicationComponent ?: return true
+	return component.lifecycleManager().lifecycleState == RUNNING &&
+		component.accountManager().hasDatabaseKey() &&
+		(!requireUnlocked || !component.lockManager().isLocked)
+}
 
 internal fun createMatrixInvitationNotificationIntent(context: Context): Intent =
 	Intent(context, NavDrawerActivity::class.java).apply {
@@ -543,7 +604,7 @@ internal fun createMatrixInvitationPendingIntent(context: Context): PendingInten
 			context,
 			MATRIX_INVITATION_ACTION.hashCode(),
 			intent,
-			PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+			getImmutableFlags(PendingIntent.FLAG_UPDATE_CURRENT),
 		),
 	)
 }
@@ -583,6 +644,16 @@ internal fun createMatrixMarkReadPendingIntent(context: Context, threadId: Strin
 internal fun createMatrixMutePendingIntent(context: Context, threadId: String): PendingIntent =
 	createMatrixActionPendingIntent(context, MATRIX_MUTE_ACTION_PREFIX, threadId)
 
+internal fun createMatrixDeclineInviteAction(
+	context: Context,
+	prefix: String,
+	threadId: String,
+): NotificationCompat.Action = NotificationCompat.Action.Builder(
+	R.drawable.notification_private_message,
+	context.getString(R.string.matrix_alert_decline),
+	createMatrixActionPendingIntent(context, prefix, threadId),
+).setAuthenticationRequired(true).build()
+
 private fun createMatrixActionPendingIntent(
 	context: Context,
 	prefix: String,
@@ -597,7 +668,7 @@ private fun createMatrixActionPendingIntent(
 			context,
 			threadId.hashCode(),
 			intent,
-			PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+			getImmutableFlags(PendingIntent.FLAG_UPDATE_CURRENT),
 		),
 	)
 }
