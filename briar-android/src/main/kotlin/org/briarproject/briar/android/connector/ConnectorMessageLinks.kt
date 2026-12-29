@@ -34,7 +34,9 @@ import org.briarproject.briar.android.matrix.matrixUriIdentifier
 import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
+import java.math.BigDecimal
 import java.net.URI
+import java.util.Locale
 import java.util.regex.Pattern
 import kotlin.math.abs
 
@@ -81,6 +83,13 @@ internal object ConnectorMessageLinks {
 	private val MATRIX_URI_IN_TEXT = Regex(
 		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])(?i:matrix):[^\s\p{Z}<>"]+""",
 	)
+	private val GEO_URI_IN_TEXT = Regex(
+		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])(?i:geo):[^\s\p{Z}<>"]+""",
+	)
+	private val GEO_NUMBER = Regex("-?[0-9]+(?:\\.[0-9]+)?")
+	private val GEO_UNCERTAINTY = Regex("[0-9]+(?:\\.[0-9]+)?")
+	private val GEO_PARAM_NAME = Regex("[A-Za-z0-9\\-]+")
+	private val GEO_PARAM_VALUE = Regex("(?:[A-Za-z0-9\\-_.!~*'()\\[\\]:&+$]|%[0-9A-Fa-f]{2})+")
 	private val TRAILING_PUNCTUATION = Regex("""[\p{P}~`|]""")
 	private val DOTTED_NUMBER = Regex("[0-9.]+")
 
@@ -120,6 +129,7 @@ internal object ConnectorMessageLinks {
 		}
 		if (addEmailSpans(spannable)) found = true
 		if (addMatrixUriSpans(spannable)) found = true
+		if (addGeoUriSpans(spannable)) found = true
 		if (!found) return
 		textView.text = spannable
 		textView.movementMethod = LinkTouchMovementMethod.getInstance()
@@ -151,6 +161,62 @@ internal object ConnectorMessageLinks {
 		}
 		return found
 	}
+
+	private fun addGeoUriSpans(text: Spannable): Boolean {
+		var found = false
+		for (match in GEO_URI_IN_TEXT.findAll(text)) {
+			val start = match.range.first
+			var tokenStart = start
+			while (tokenStart > 0 && !text[tokenStart - 1].isWhitespace()) tokenStart--
+			if (text.substring(tokenStart, start).any { it.isLetterOrDigit() || it == '/' }) continue
+			val candidate = match.value
+			var extraParens = candidate.count { it == ')' } - candidate.count { it == '(' }
+			var extraBrackets = candidate.count { it == ']' } - candidate.count { it == '[' }
+			val uri = candidate.trimEnd {
+				when (it) {
+					')' -> extraParens-- > 0
+					']' -> extraBrackets-- > 0
+					else -> it !in "/#%[@(_-\\" && TRAILING_PUNCTUATION.matches(it.toString())
+				}
+			}
+			val end = start + uri.length
+			if (text.getSpans(start, end, ClickableSpan::class.java).isNotEmpty()) continue
+			val normalized = normalizeGeoUri(uri) ?: continue
+			text.setSpan(WebUrlSpan(normalized), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+			found = true
+		}
+		return found
+	}
+
+	private fun normalizeGeoUri(uri: String): String? {
+		if (!uri.startsWith("geo:", ignoreCase = true)) return null
+		val body = uri.substring(4)
+		val parts = body.split(';')
+		val coords = parts[0].split(',')
+		if (coords.size !in 2..3 || coords.any { !GEO_NUMBER.matches(it) }) return null
+		if (BigDecimal(coords[0]).abs() > BigDecimal(90)) return null
+		if (BigDecimal(coords[1]).abs() > BigDecimal(180)) return null
+		val seen = HashSet<String>()
+		for (index in 1 until parts.size) {
+			val param = parts[index]
+			val rawName = param.substringBefore('=')
+			if (!GEO_PARAM_NAME.matches(rawName)) return null
+			val name = rawName.lowercase(Locale.ROOT)
+			if (!seen.add(name)) return null
+			val value = if ('=' in param) param.substringAfter('=') else null
+			val expectedU = if ("crs" in seen) 2 else 1
+			val ok = when (name) {
+				"crs" -> index == 1 && value.equals("wgs84", ignoreCase = true)
+				"u" -> index == expectedU && value != null && GEO_UNCERTAINTY.matches(value)
+				else -> value == null || isValidGeoParamValue(value)
+			}
+			if (!ok) return null
+		}
+		return "geo:$body"
+	}
+
+	private fun isValidGeoParamValue(value: String): Boolean = GEO_PARAM_VALUE.matches(value) &&
+		Uri.decode(value).none { Character.isISOControl(it) || it == '\uFFFD' }
 
 	private fun messageUriIdentifier(uri: String): String? {
 		val id = matrixUriIdentifier(uri) ?: return null
