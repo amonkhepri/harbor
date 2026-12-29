@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_share_too_many_files">Share at most %1$d files at once</string>
+	<plurals name="matrix_share_files_confirm_message">
+		<item quantity="one">Send %1$d shared file to %2$s?</item>
+		<item quantity="other">Send %1$d shared files to %2$s?</item>
+	</plurals>
+	<plurals name="matrix_share_files_sending">
+		<item quantity="one">Sending %1$d file…</item>
+		<item quantity="other">Sending %1$d files…</item>
+	</plurals>
+	<plurals name="matrix_share_files_failed">
+		<item quantity="one">Could not send %1$d of %2$d file</item>
+		<item quantity="other">Could not send %1$d of %2$d files</item>
+	</plurals>
+	<string name="matrix_share_unnamed_file">File %1$d</string>
+</resources>

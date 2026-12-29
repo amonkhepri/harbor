@@ -62,7 +62,7 @@ import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
 
 /**
- * Share target for text, single images and single files. For text (MX-089, MX-205, MX-214, MX-232) the user
+ * Share target for text, images and files. For text (MX-089, MX-205, MX-214, MX-232) the user
  * picks a Matrix room, may edit a copy while confirming, and that copy becomes the room's draft;
  * text is never sent from here. A shared single link is preceded by the subject, if usable, which
  * is how browsers pass the page title (MX-336).
@@ -75,6 +75,7 @@ import org.briarproject.briar.api.connector.ConnectorThread
  * Up to [MAX_IMAGES] images shared at once (MX-335) are confirmed once and sent in order without
  * Retry; failures are counted and reported. The confirmation shows a row of their thumbnails
  * (MX-362), leaving out any that cannot be decoded.
+ * Document batches (MX-428) list names together and retry only failed items.
  * The share intent is never modified.
  */
 class MatrixShareTargetActivity : BriarActivity() {
@@ -206,12 +207,13 @@ class MatrixShareTargetActivity : BriarActivity() {
 	private fun sharedContent(): SharedContent? =
 		sharedText(intent)?.let(SharedContent::Text) ?: sharedStream()
 
-	/** `content:` images or one file from another app; Harbor's own private files are refused. */
+	/** `content:` images or files from another app; Harbor's own private files are refused. */
 	private fun sharedStream(): SharedContent.Stream? {
 		val type = intent?.type ?: return null
 		val batch = intent.action == Intent.ACTION_SEND_MULTIPLE
 		if (!batch && intent.action != Intent.ACTION_SEND) return null
-		val isFile = !batch && FILE_TYPE_PREFIXES.any(type::startsWith)
+		val isFile = FILE_TYPE_PREFIXES.any(type::startsWith)
+		if (batch && isFile && intent.hasExtra(Intent.EXTRA_TEXT)) return null
 		if (!isFile && !type.startsWith("image/")) return null
 		// Another app fills the list, so its elements are not assumed to be Parcelable.
 		@Suppress("DEPRECATION")
@@ -221,7 +223,12 @@ class MatrixShareTargetActivity : BriarActivity() {
 			listOf(intent.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM))
 		}
 		if (extras.size > MAX_IMAGES) {
-			val message = getString(R.string.matrix_share_too_many_images, MAX_IMAGES)
+			val limit = if (isFile) {
+				R.string.matrix_share_too_many_files
+			} else {
+				R.string.matrix_share_too_many_images
+			}
+			val message = getString(limit, MAX_IMAGES)
 			Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 			return null
 		}
@@ -583,7 +590,11 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val batch = (content as? SharedContent.Stream)?.takeIf { it.batch }
 		val question = if (batch != null) {
 			resources.getQuantityString(
-				R.plurals.matrix_share_images_confirm_message,
+				if (batch.isFile) {
+					R.plurals.matrix_share_files_confirm_message
+				} else {
+					R.plurals.matrix_share_images_confirm_message
+				},
 				batch.uris.size,
 				batch.uris.size,
 				confirmDestination(thread),
@@ -607,7 +618,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		}
 		val image = (content as? SharedContent.Stream)?.takeUnless { it.isFile || it.batch }
 		val preview = image?.let { imagePreview() }
-		val thumbnails = batch?.let { imageThumbnails(it.uris.size) }.orEmpty()
+		val thumbnails = batch?.takeUnless { it.isFile }?.let { imageThumbnails(it.uris.size) }.orEmpty()
 		val dismissed = AtomicBoolean()
 		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 			.setTitle(R.string.matrix_share_confirm_title)
@@ -649,9 +660,45 @@ class MatrixShareTargetActivity : BriarActivity() {
 		if (image != null && preview != null) {
 			loadPreviews(image.uris, listOf(preview), dialog, dismissed)
 		}
-		if (batch != null) loadPreviews(batch.uris, thumbnails, dialog, dismissed)
+		if (batch != null && !batch.isFile) loadPreviews(batch.uris, thumbnails, dialog, dismissed)
 		val file = (content as? SharedContent.Stream)?.takeIf { it.isFile }
-		if (file != null) loadFileDetails(file.uris[0], thread, dialog, dismissed)
+		if (file != null && file.batch) {
+			loadFileNames(file.uris, question, thread, dialog, dismissed)
+		} else if (file != null) {
+			loadFileDetails(file.uris[0], thread, dialog, dismissed)
+		}
+	}
+
+	private fun loadFileNames(
+		uris: List<Uri>,
+		message: String,
+		thread: ConnectorThread,
+		dialog: AlertDialog,
+		dismissed: AtomicBoolean,
+	) {
+		val resolver = applicationContext.contentResolver
+		val send = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+		send.isEnabled = false
+		val placeholders = uris.indices.map { getString(R.string.matrix_share_unnamed_file, it + 1) }
+		fun display(names: List<String>) {
+			if (!isFinishing && !isDestroyed && activeConfirmDialog === dialog) {
+				val question = message + "\n\n" + names.joinToString("\n")
+				dialog.setMessage(withEncryption(question, thread))
+				send.isEnabled = true
+			}
+		}
+		try {
+			ioExecutor.execute {
+				val names = uris.mapIndexed { index, uri ->
+					if (dismissed.get()) return@execute
+					runCatching { queryFileDetails(resolver, uri)?.first }.getOrNull()
+						?: placeholders[index]
+				}
+				runOnUiThread { display(names) }
+			}
+		} catch (e: RuntimeException) {
+			display(placeholders)
+		}
 	}
 
 	/** Names the file off the UI thread; without an answer the generic question stays. */
@@ -766,7 +813,11 @@ class MatrixShareTargetActivity : BriarActivity() {
 		}
 	}
 
-	private fun sendStream(thread: ConnectorThread, stream: SharedContent.Stream) {
+	private fun sendStream(
+		thread: ConnectorThread,
+		stream: SharedContent.Stream,
+		total: Int = stream.uris.size,
+	) {
 		val state = imageState
 		if (state.send.value != null) return
 		val pending = ImageSend(thread, null, stream.isFile, stream.uris.size, stream.batch)
@@ -776,11 +827,11 @@ class MatrixShareTargetActivity : BriarActivity() {
 		try {
 			ioExecutor.execute {
 				// One after another, so the room receives them in the shared order.
-				val failed = stream.uris.count { !sendOne(registry, resolver, thread, stream, it) }
-				state.send.postValue(pending.copy(sent = failed == 0, failed = failed))
+				val failed = stream.uris.filterNot { sendOne(registry, resolver, thread, stream, it) }
+				state.send.postValue(pending.copy(total = total, sent = failed.isEmpty(), failedUris = failed))
 			}
 		} catch (e: RuntimeException) {
-			state.send.value = pending.copy(sent = false, failed = stream.uris.size)
+			state.send.value = pending.copy(total = total, sent = false, failedUris = stream.uris)
 		}
 	}
 
@@ -823,7 +874,11 @@ class MatrixShareTargetActivity : BriarActivity() {
 			null -> builder.setMessage(
 				when {
 					send.batch -> resources.getQuantityString(
-						R.plurals.matrix_share_images_sending,
+						if (send.isFile) {
+							R.plurals.matrix_share_files_sending
+						} else {
+							R.plurals.matrix_share_images_sending
+						},
 						send.total,
 						send.total,
 					)
@@ -835,9 +890,13 @@ class MatrixShareTargetActivity : BriarActivity() {
 				builder.setMessage(
 					when {
 						send.batch -> resources.getQuantityString(
-							R.plurals.matrix_share_images_failed,
+							if (send.isFile) {
+								R.plurals.matrix_share_files_failed
+							} else {
+								R.plurals.matrix_share_images_failed
+							},
 							send.total,
-							send.failed,
+							send.failedUris.size,
 							send.total,
 						)
 						send.isFile -> getString(R.string.matrix_share_file_failed)
@@ -850,10 +909,10 @@ class MatrixShareTargetActivity : BriarActivity() {
 						if (imageDialog !== it) return@setOnDismissListener
 						imageState.send.value = null
 						// Some arrived: leave the picker so they are not shared again by mistake.
-						if (send.failed < send.total) openRoom(send.thread)
+						if (send.failedUris.size < send.total) openRoom(send.thread)
 					}
 				// Retrying a batch would send the images that already arrived a second time.
-				if (!send.batch) {
+				if (!send.batch || send.isFile) {
 					builder.setPositiveButton(R.string.matrix_share_image_retry) { _, _ ->
 						retryImage(send)
 					}
@@ -868,7 +927,7 @@ class MatrixShareTargetActivity : BriarActivity() {
 		val stream = sharedStream() ?: return
 		if (isFinishing || isDestroyed || imageState.send.value !== failed) return
 		imageState.send.value = null
-		sendStream(failed.thread, stream)
+		sendStream(failed.thread, stream.copy(uris = failed.failedUris), failed.total)
 	}
 
 	internal fun getImageDialog(): AlertDialog? = imageDialog
@@ -1088,7 +1147,7 @@ internal data class ImageSend(
 	val isFile: Boolean,
 	val total: Int,
 	val batch: Boolean,
-	val failed: Int = 0,
+	val failedUris: List<Uri> = emptyList(),
 )
 
 /** Keeps the one in-flight or unacknowledged stream send across recreation. */
