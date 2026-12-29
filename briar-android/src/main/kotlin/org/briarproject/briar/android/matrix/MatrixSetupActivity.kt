@@ -32,11 +32,11 @@ import org.briarproject.bramble.PoliteExecutor
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
-import org.briarproject.briar.android.connector.ConnectorRoomShortcut
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
+import org.briarproject.briar.android.connector.ConnectorRoomShortcut
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
