@@ -637,6 +637,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_MEMBERS_STATUS = "membersStatus"
 		private const val STATE_MEMBERS_SERVER = "membersServer"
 		private const val STATE_DOWNLOADS_ROOM = "downloadsRoom"
+		private const val STATE_ALIAS_ROOM = "aliasRoom"
+		private const val STATE_ROOM_ALIAS = "roomAlias"
 		private const val STATE_DOWNLOADS_FILTER = "downloadsFilter"
 		private const val STATE_DOWNLOADS_KIND = "downloadsKind"
 		private const val STATE_DOWNLOADS_LARGEST = "downloadsLargestFirst"
@@ -1398,6 +1400,9 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 		}
 		takeRetainedDownloads()
+		// A restored link dialog needs the alias before the room has loaded again.
+		roomAlias = state?.takeIf { it.getString(STATE_ALIAS_ROOM) == threadId }
+			?.getString(STATE_ROOM_ALIAS)
 		observeIgnores()
 		// A restored link dialog may hold an ignored sender's URL, and does not say whose it is.
 		val ignorer = connector as? ConnectorUserIgnorer
@@ -1769,6 +1774,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			layoutManagerStateToSave(layoutManagerState, layoutManager.onSaveInstanceState())
 		outState.putParcelable(STATE_LAYOUT_MANAGER, stateToSave)
 		imageUpload.saveInstanceState(outState)
+		outState.putString(STATE_ALIAS_ROOM, threadId)
+		outState.putString(STATE_ROOM_ALIAS, roomAlias)
 		outState.putStringArrayList(STATE_UNSEEN_MESSAGES, ArrayList(unseenMessageIds))
 		val findVisible = findBar.visibility == View.VISIBLE
 		outState.putBoolean(STATE_FIND_VISIBLE, findVisible)

@@ -61,8 +61,9 @@ internal object ConnectorMessageLinks {
 			"(?:[a-zA-Z0-9+&@#/%=~_|$]|[^\\x00-\\x7F\\p{Z}\\p{P}]))?"
 
 	// Event IDs may end in '-', which the pattern above would cut off, naming another event.
+	// The ID is matched atomically: backtracking over a run of dashes would take quadratic time.
 	private const val MATRIX_TO_DASH_EVENT_URL =
-		"https://matrix\\.to/#/[^\\s\\p{Z}<>\"/?]+/(?:\\$|%24)[A-Za-z0-9_\\-]*-" +
+		"https://matrix\\.to/#/[^\\s\\p{Z}<>\"/?]+/(?:\\$|%24)(?>[A-Za-z0-9_\\-]*)(?<=-)" +
 			"(?=\\p{P}*(?:[\\s\\p{Z}<>]|$))"
 
 	private const val WEB_URL_BODY =
