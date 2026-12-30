@@ -84,7 +84,8 @@ internal object ConnectorRoomShortcut {
 
 	// Android reports successful pins but does not notify publishers when a pin is removed.
 	@JvmStatic
-	fun refreshShareTargets(context: Context) {
+	fun refreshShareTargets(context: Context): Unit = synchronized(this) {
+		// Hold the same lock as sign-out from the pin snapshot through publication.
 		if (SDK_INT < 29 || !BuildConfig.MATRIX_CONNECTOR_ENABLED) return
 		try {
 			val manager = manager(context) ?: return
@@ -123,21 +124,22 @@ internal object ConnectorRoomShortcut {
 	}
 
 	/** Disables every pinned room shortcut, so none outlives the Matrix session. */
-	fun disableAll(context: Context, message: Int = R.string.connector_shortcut_signed_out) {
-		if (SDK_INT < 26) return
-		try {
-			val manager = manager(context) ?: return
-			val ids = pinnedRooms(manager)
-			if (ids.isNotEmpty()) manager.disableShortcuts(ids, context.getString(message))
-			if (SDK_INT >= 29) {
-				val published = manager.dynamicShortcuts.map { it.id }
-					.filter { it.startsWith(MATRIX_ROOM_ACTION_PREFIX) }
-				if (published.isNotEmpty()) manager.removeDynamicShortcuts(published)
+	fun disableAll(context: Context, message: Int = R.string.connector_shortcut_signed_out): Unit =
+		synchronized(this) {
+			if (SDK_INT < 26) return
+			try {
+				val manager = manager(context) ?: return
+				val ids = pinnedRooms(manager)
+				if (ids.isNotEmpty()) manager.disableShortcuts(ids, context.getString(message))
+				if (SDK_INT >= 29) {
+					val published = manager.dynamicShortcuts.map { it.id }
+						.filter { it.startsWith(MATRIX_ROOM_ACTION_PREFIX) }
+					if (published.isNotEmpty()) manager.removeDynamicShortcuts(published)
+				}
+			} catch (e: RuntimeException) {
+				// Must not fail the sign-out; the room itself still requires a signed-in session.
 			}
-		} catch (e: RuntimeException) {
-			// Must not fail the sign-out; the room itself still requires a signed-in session.
 		}
-	}
 
 	/** For account deletion: the launcher must not keep a room's name, so replace it first. */
 	@JvmStatic

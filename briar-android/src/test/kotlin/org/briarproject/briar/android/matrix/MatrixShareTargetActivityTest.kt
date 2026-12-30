@@ -41,6 +41,7 @@ import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.connector.ConnectorRoomShortcut
 import org.mockito.ArgumentMatchers.argThat
+import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.never
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.api.connector.ConnectorFileSender
@@ -71,6 +72,9 @@ import org.robolectric.shadows.ShadowToast
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.Executor
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.RejectedExecutionException
 import java.util.function.Supplier
 
@@ -2536,15 +2540,46 @@ class MatrixShareTargetActivityTest {
 		assertTrue(shortcuts.requestPinShortcut(pin, null))
 	}
 
+	private fun shortcutContext(manager: ShortcutManager) = object : ContextWrapper(application) {
+		override fun getSystemService(name: String): Any? =
+			if (name == SHORTCUT_SERVICE) manager else super.getSystemService(name)
+	}
+
+	@Test
+	@Config(sdk = [30])
+	fun signOutDuringRefreshRemovesTheNewlyPublishedRoom() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		pinRoom()
+		val pin = shortcuts.pinnedShortcuts.single()
+		val manager = mock(ShortcutManager::class.java)
+		val context = shortcutContext(manager)
+		val cleanup = FutureTask { ConnectorRoomShortcut.disableAll(context) }
+		`when`(manager.maxShortcutCountPerActivity).thenReturn(4)
+		`when`(manager.dynamicShortcuts).thenReturn(emptyList(), listOf(pin))
+		`when`(manager.pinnedShortcuts).thenAnswer {
+			// Start sign-out while refresh has an enabled pin and has yet to publish it.
+			Thread(cleanup).start()
+			try {
+				cleanup.get(500, TimeUnit.MILLISECONDS)
+			} catch (_: TimeoutException) {
+				// Cleanup waits for refresh to release the lock.
+			}
+			listOf(pin)
+		}.thenReturn(listOf(pin))
+
+		ConnectorRoomShortcut.refreshShareTargets(context)
+		cleanup.get(5, TimeUnit.SECONDS)
+		val order = inOrder(manager)
+		order.verify(manager).addDynamicShortcuts(argThat { it.single().id == pin.id })
+		order.verify(manager).removeDynamicShortcuts(listOf(pin.id))
+	}
+
 	@Test
 	@Config(sdk = [30])
 	fun onlyPinnedRoomsArePublishedUntilSignOut() {
 		// Robolectric 4.8 stores a pinned dynamic shortcut only in its pinned collection.
 		val manager = mock(ShortcutManager::class.java)
-		val context = object : ContextWrapper(application) {
-			override fun getSystemService(name: String): Any? =
-				if (name == SHORTCUT_SERVICE) manager else super.getSystemService(name)
-		}
+		val context = shortcutContext(manager)
 		`when`(manager.maxShortcutCountPerActivity).thenReturn(4)
 		ConnectorRoomShortcut.refreshShareTargets(context)
 		verify(manager, never()).addDynamicShortcuts(argThat { true })
