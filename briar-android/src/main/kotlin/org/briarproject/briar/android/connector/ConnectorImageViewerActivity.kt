@@ -392,12 +392,18 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	// WallpaperManager checks FileProvider's extension-based MIME type before launching.
 	internal fun wallpaperSource(source: File, type: String): File? {
-		if (ConnectorCachedFileCopy.mimeType(null, source.name).startsWith("image/")) return source
+		val types = MimeTypeMap.getSingleton()
+		// Match FileProvider's lookup, including the original extension case.
+		if (types.getMimeTypeFromExtension(source.extension)?.startsWith("image/") == true) {
+			return source
+		}
 		if (!type.startsWith("image/")) return null
-		val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: return null
+		val extension = types.getExtensionFromMimeType(type) ?: return null
 		// Keep the copy under the same conversation cleanup as the original.
 		val copy = File(source.parentFile, "${UUID.randomUUID()}.$extension")
-		return runCatching { source.copyTo(copy) }.getOrNull()
+		return runCatching { source.copyTo(copy) }
+			.onFailure { copy.delete() }
+			.getOrNull()
 	}
 
 	private fun cropWallpaper(source: File) {

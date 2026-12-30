@@ -94,7 +94,15 @@ class MatrixSetAViewedPhotoAsWallpaperTest {
 
 	@Test
 	fun extensionlessPhotoGetsAnImageProviderType() {
-		val source = stagedPng("photo")
+		assertProviderImage(stagedPng("photo"))
+	}
+
+	@Test
+	fun uppercaseExtensionGetsAnImageProviderType() {
+		assertProviderImage(stagedPng("photo.PNG"))
+	}
+
+	private fun assertProviderImage(source: File) {
 		val copy = openViewer(source).wallpaperSource(source, "image/png")!!
 		val uri = FileProvider.getUriForFile(app, "${app.packageName}.connector.fileprovider", copy)
 		assertEquals("image/png", app.contentResolver.getType(uri))
