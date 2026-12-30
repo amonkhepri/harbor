@@ -494,6 +494,8 @@ internal class ConnectorConversationAdapter(
 					text.resources.getString(R.string.connector_message_undecryptable)
 				ConnectorMessageType.DELETED ->
 					text.resources.getString(R.string.connector_message_deleted)
+				ConnectorMessageType.STICKER ->
+					text.resources.getString(R.string.connector_message_sticker)
 				else -> if (item.isEmote) {
 					val actor = item.senderLabel?.takeIf { it.isNotBlank() }
 					if (actor != null) "* $actor ${item.text}" else "* ${item.text}"

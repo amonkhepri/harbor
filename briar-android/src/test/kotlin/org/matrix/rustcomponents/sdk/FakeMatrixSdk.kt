@@ -521,6 +521,7 @@ data class FakeTimelineEventSpec(
 	val readReceipts: Map<String, Receipt> = emptyMap(),
 	val senderProfile: ProfileDetails? = null,
 	val mentions: Mentions? = null,
+	val sticker: Boolean = false,
 ) {
 	fun toEventTimelineItem(): EventTimelineItem {
 		val content = if (redacted) {
@@ -531,6 +532,14 @@ data class FakeTimelineEventSpec(
 					MsgLikeKind.UnableToDecrypt(
 						EncryptedMessage.MegolmV1AesSha2(decryptionSessionId),
 					),
+				),
+			)
+		} else if (sticker) {
+			TimelineItemContent.MsgLike(
+				MsgLikeContent(
+					MsgLikeKind.Sticker(body.orEmpty()),
+					inReplyTo = if (isReply) InReplyToDetails() else null,
+					reactions = reactions,
 				),
 			)
 		} else if (body == null) {
@@ -665,6 +674,10 @@ sealed class MsgLikeKind {
 	abstract fun destroy()
 
 	object Redacted : MsgLikeKind() {
+		override fun destroy() = Unit
+	}
+
+	class Sticker(val body: String) : MsgLikeKind() {
 		override fun destroy() = Unit
 	}
 

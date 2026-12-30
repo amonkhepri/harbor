@@ -3789,6 +3789,24 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					isEmote = false,
 				)
 			}
+			// Only the kind is read: a sticker's body, info and media source are left untouched.
+			if (kind.javaClass.simpleName == "Sticker") {
+				val timestamp = eventClass.getMethod(TIMESTAMP_GETTER_NAME).invoke(event) as Long
+				val inReplyTo = msgLike.javaClass.getMethod("getInReplyTo").invoke(msgLike)
+				return MatrixMessageSnapshot(
+					eventId = identifier.javaClass.getMethod("getEventId").invoke(identifier) as String,
+					senderId = eventClass.getMethod("getSender").invoke(event) as String,
+					bodyText = "",
+					originServerTimestampSeconds = (timestamp.toULong() / 1_000uL).toLong(),
+					isOutgoing = eventClass.getMethod("isOwn").invoke(event) as Boolean,
+					type = ConnectorMessageType.STICKER,
+					isReply = inReplyTo != null,
+					replyReference = readReplyReference(inReplyTo),
+					reactions = readReactionSummaries(msgLike, currentUserId),
+					hasPeerReceipt = hasPeerReceipt,
+					senderDisplayName = senderDisplayName,
+				)
+			}
 			if (kind.javaClass.simpleName != "Message") return null
 			val message = kind.javaClass.getMethod("getContent").invoke(kind)
 			val messageType = message.javaClass.getMethod("getMsgType").invoke(message)

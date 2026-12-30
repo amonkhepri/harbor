@@ -30,6 +30,7 @@ internal data class ConnectorReplyTarget(val messageId: String, val preview: Str
 				}
 				ConnectorMessageType.UNDECRYPTABLE ->
 					res.getString(R.string.connector_message_undecryptable)
+				ConnectorMessageType.STICKER -> res.getString(R.string.connector_message_sticker)
 				ConnectorMessageType.FILE -> ConnectorFileMetadataFormatter.sanitizeFileName(
 					item.attachment?.fileName,
 					res.getString(fileLabel(item.attachment)),
