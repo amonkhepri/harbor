@@ -434,12 +434,12 @@ class ConnectorRoomMembersTest {
 		)
 		val activity = newActivity(FakeMembersConnector(pages = ArrayDeque(List(3) { page })))
 		activity.matrixAuthSession = mock(MatrixAuthSession::class.java)
-		val mine = "Sam (@me:example.org) (Invited) (You)"
-		val other = "Sam (@other:example.org)"
+		val mine = "Sam (@me:example.org) (Invited) (You) · Duplicate name"
+		val other = "Sam (@other:example.org) · Duplicate name"
 		for ((own, expected) in listOf(
 			"@me:example.org" to "$other\n$mine",
-			"@other:example.org" to "$other (You)\n${mine.removeSuffix(" (You)")}",
-			null to "$other\n${mine.removeSuffix(" (You)")}",
+			"@other:example.org" to "${other.replace(" ·", " (You) ·")}\n${mine.replace(" (You)", "")}",
+			null to "$other\n${mine.replace(" (You)", "")}",
 		)) {
 			`when`(activity.matrixAuthSession.getSnapshot()).thenReturn(
 				Snapshot(MatrixAuthState.READY, RecoverableErrorDetail.NONE, userId = own),
@@ -450,7 +450,7 @@ class ConnectorRoomMembersTest {
 			assertEquals(expected, memberText(dialog))
 			val content = ConnectorConversationActivity.MemberListView.findIn(dialog)!!
 			content.filter.setText("@me:")
-			assertEquals(own == "@me:example.org", content.renderedText().endsWith("(You)"))
+			assertEquals(own == "@me:example.org", content.renderedText().endsWith("(You) · Duplicate name"))
 			assertFalse(content.renderedText().contains("@other:"))
 			dialog.dismiss()
 			shadowOf(activity.mainLooper).idle()

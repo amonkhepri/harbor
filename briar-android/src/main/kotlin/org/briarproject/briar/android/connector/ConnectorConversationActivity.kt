@@ -26,10 +26,12 @@ import android.text.Editable
 import android.text.InputFilter
 import android.text.Selection
 import android.text.Spannable
+import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextWatcher
 import android.text.format.Formatter
+import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -2077,7 +2079,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		INVITED(Membership.INVITED, R.string.matrix_room_members_filter_invited),
 	}
 
-	internal data class RoomMemberRow(val member: ConnectorRoomMembers.Member, val label: String)
+	internal data class RoomMemberRow(val member: ConnectorRoomMembers.Member, val label: CharSequence)
 
 	internal fun bindMemberFilter(
 		content: MemberListView,
@@ -2137,7 +2139,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			content.showStatus(getString(R.string.connector_room_members_no_matches))
 			return
 		}
-		val labels = page.members.groupingBy { it.label.lowercase(Locale.ROOT) }.eachCount()
+		val labels = page.members.groupingBy { it.label.trim().lowercase(Locale.ROOT) }.eachCount()
 		val ownNormalized = canonicalMemberUserId(ownUserId)?.let(::normalizeMatrixUserId)
 		val rows = matches.sortedWith(
 			compareBy<ConnectorRoomMembers.Member>(
@@ -2146,7 +2148,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				{ it.userId },
 			),
 		).map { member ->
-			val duplicate = labels.getValue(member.label.lowercase(Locale.ROOT)) > 1
+			val duplicate = labels.getValue(member.label.trim().lowercase(Locale.ROOT)) > 1
 			val baseLabel = if (member.label != member.userId && (duplicate || query.isNotEmpty())) {
 				getString(R.string.connector_room_member_with_id, member.label, member.userId)
 			} else {
@@ -2166,7 +2168,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			} else {
 				withIgnored
 			}
-			RoomMemberRow(member, marked)
+			val flag = duplicate && member.label.isNotBlank() && member.label != member.userId
+			RoomMemberRow(member, if (flag) flagDuplicateName(marked, member.userId) else marked)
 		}
 		val filtered =
 			query.isNotEmpty() || statusFilter != MemberStatusFilter.ALL || serverFilter != null
@@ -2177,6 +2180,17 @@ class ConnectorConversationActivity : BriarActivity() {
 			.takeIf { !filtered && page.hasMore }
 			?.let { getString(R.string.connector_room_members_truncated, it) }
 		content.showMembers(rows, header, footer)
+	}
+
+	/** Marks a row whose display name is shared, bolding the ID that tells the members apart. */
+	private fun flagDuplicateName(row: String, userId: String): CharSequence {
+		val flagged = SpannableString(getString(R.string.matrix_member_duplicate_name, row))
+		val start = flagged.lastIndexOf(userId)
+		if (start >= 0) {
+			val end = start + userId.length
+			flagged.setSpan(StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+		}
+		return flagged
 	}
 
 	internal fun canonicalMemberUserId(userId: String?): String? {
