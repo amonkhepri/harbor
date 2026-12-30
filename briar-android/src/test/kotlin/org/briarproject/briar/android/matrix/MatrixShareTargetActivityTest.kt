@@ -11,6 +11,9 @@ import android.content.ComponentName
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
@@ -36,6 +39,9 @@ import org.mockito.Mockito.`when`
 import org.mockito.Mockito.verify
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
+import org.briarproject.briar.android.connector.ConnectorRoomShortcut
+import org.mockito.ArgumentMatchers.argThat
+import org.mockito.Mockito.never
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.api.connector.ConnectorFileSender
 import org.briarproject.briar.api.connector.ConnectorImageSender
@@ -2517,5 +2523,79 @@ class MatrixShareTargetActivityTest {
 		assertNull(stale[1].drawable)
 		assertNull(stale[2].drawable)
 		assertTrue(connector.sentImages.isEmpty())
+	}
+
+	private val shortcuts get() = application.getSystemService(ShortcutManager::class.java)!!
+
+	private fun pinRoom() {
+		val pin = ShortcutInfo.Builder(application, "matrix-room:!garden:example.org")
+			.setShortLabel("Garden")
+			.setIntent(Intent(Intent.ACTION_VIEW))
+			.build()
+		shadowOf(shortcuts).setIsRequestPinShortcutSupported(true)
+		assertTrue(shortcuts.requestPinShortcut(pin, null))
+	}
+
+	@Test
+	@Config(sdk = [30])
+	fun onlyPinnedRoomsArePublishedUntilSignOut() {
+		// Robolectric 4.8 stores a pinned dynamic shortcut only in its pinned collection.
+		val manager = mock(ShortcutManager::class.java)
+		val context = object : ContextWrapper(application) {
+			override fun getSystemService(name: String): Any? =
+				if (name == SHORTCUT_SERVICE) manager else super.getSystemService(name)
+		}
+		`when`(manager.maxShortcutCountPerActivity).thenReturn(4)
+		ConnectorRoomShortcut.refreshShareTargets(context)
+		verify(manager, never()).addDynamicShortcuts(argThat { true })
+		pinRoom()
+		val pin = shortcuts.pinnedShortcuts.single()
+		`when`(manager.pinnedShortcuts).thenReturn(listOf(pin))
+		ConnectorRoomShortcut.refreshShareTargets(context)
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			verify(manager, never()).addDynamicShortcuts(argThat { true })
+			return
+		}
+		verify(manager).addDynamicShortcuts(
+			argThat {
+				it.single().id == pin.id &&
+					it.single().categories == setOf("org.briarproject.briar.MATRIX_ROOM")
+			},
+		)
+		`when`(manager.dynamicShortcuts).thenReturn(listOf(pin))
+		ConnectorRoomShortcut.disableAll(context)
+		verify(manager).removeDynamicShortcuts(listOf(pin.id))
+	}
+
+	@Test
+	@Config(sdk = [30])
+	fun directShareRequiresAPinAndCurrentRoomAndStillAsksForConfirmation() {
+		val garden = room("!garden:example.org", "Garden")
+		val other = room("!other:example.org", "Other")
+		connector.threads = listOf(other, garden)
+		val direct = share().putExtra(Intent.EXTRA_SHORTCUT_ID, "matrix-room:" + garden.threadId)
+		assertNull(show(direct).getActiveConfirmDialog())
+		pinRoom()
+		val activity = show(direct)
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			assertNull(activity.getActiveConfirmDialog())
+			return
+		}
+		assertTrue(confirmMessage(activity).contains("Garden"))
+		assertEquals(1, rooms(activity).checkedItemPosition)
+		assertNull(show(direct, savedInstanceState = Bundle()).getActiveConfirmDialog())
+		connector.threads = listOf(other)
+		val left = show(direct)
+		assertNull(left.getActiveConfirmDialog())
+		assertEquals(left.getString(R.string.matrix_share_selected_room_unavailable), status(left))
+	}
+
+	@Test fun beforeAndroidTenPinsStayOnTheLauncherOnly() {
+		pinRoom()
+		ConnectorRoomShortcut.refreshShareTargets(application)
+		assertTrue(shortcuts.dynamicShortcuts.isEmpty())
+		connector.threads = listOf(room("!garden:example.org", "Garden"))
+		val direct = share().putExtra(Intent.EXTRA_SHORTCUT_ID, "matrix-room:!garden:example.org")
+		assertNull(show(direct).getActiveConfirmDialog())
 	}
 }

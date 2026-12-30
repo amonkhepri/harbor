@@ -31,6 +31,7 @@ import org.briarproject.briar.android.StartupFailureActivity;
 import org.briarproject.briar.android.activity.ActivityComponent;
 import org.briarproject.briar.android.activity.BriarActivity;
 import org.briarproject.briar.android.blog.FeedFragment;
+import org.briarproject.briar.android.connector.ConnectorRoomShortcut;
 import org.briarproject.briar.android.contact.ContactListFragment;
 import org.briarproject.briar.android.forum.ForumListFragment;
 import org.briarproject.briar.android.fragment.BaseFragment;
@@ -214,6 +215,7 @@ public class NavDrawerActivity extends BriarActivity implements
 	@Override
 	public void onStart() {
 		super.onStart();
+		ConnectorRoomShortcut.refreshShareTargets(this);
 		lockManager.checkIfLockable();
 		if (IS_DEBUG_BUILD) {
 			navDrawerViewModel.checkExpiryWarning();
