@@ -164,11 +164,8 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			if (exif == null) return R.string.matrix_gps_unreadable
 			// Even a partial GPS record matters. Never convert tag values to coordinates.
 			if (gpsTags.any(exif::hasAttribute)) return R.string.matrix_gps_present
-			// AndroidX swallows malformed EXIF errors. A JPEG parse that stopped before
-			// the frame header leaves the compatibility width at zero.
 			val readable = when (mimeType) {
-				"image/jpeg" -> exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0) > 0
-				"image/png", "image/webp" -> confirmsNoGps(file, mimeType == "image/png")
+				"image/jpeg", "image/png", "image/webp" -> confirmsNoGps(file, mimeType)
 				else -> false
 			}
 			return if (readable) R.string.matrix_gps_absent else R.string.matrix_gps_unreadable
@@ -176,8 +173,10 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 		// AndroidX can silently skip a broken EXIF chunk. Walk chunk boundaries without
 		// reading pixels, and only trust an EXIF directory with no GPS pointer.
-		private fun confirmsNoGps(file: File, png: Boolean): Boolean = try {
+		private fun confirmsNoGps(file: File, mime: String): Boolean = try {
 			RandomAccessFile(file, "r").use { input ->
+				if (mime == "image/jpeg") return jpegExcludesGps(input)
+				val png = mime == "image/png"
 				val end = input.length()
 				if (png) {
 					if (input.readLong() != 0x89504E470D0A1A0AuL.toLong()) return false
@@ -214,6 +213,26 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			}
 		} catch (e: IOException) {
 			false
+		}
+
+		private fun jpegExcludesGps(input: RandomAccessFile): Boolean {
+			if (input.readUnsignedShort() != 0xffd8) return false
+			repeat(16384) {
+				val marker = input.readUnsignedShort()
+				if (marker == 0xffda) return true // Start of compressed scan
+				if (marker !in 0xffc0..0xfffe || marker in 0xffd0..0xffd9) return false
+				val size = input.readUnsignedShort() - 2
+				if (size < 0) return false
+				val next = input.filePointer + size
+				if (marker == 0xffe1 && size >= 4 && input.readInt() == 0x45786966) { // Exif
+					if (size < 20 || input.readUnsignedShort() != 0) return false
+					val data = ByteArray(size - 6)
+					input.readFully(data)
+					if (!directoryExcludesGps(ByteBuffer.wrap(data))) return false
+				}
+				input.seek(next)
+			}
+			return false
 		}
 
 		private fun directoryExcludesGps(tiff: ByteBuffer): Boolean {

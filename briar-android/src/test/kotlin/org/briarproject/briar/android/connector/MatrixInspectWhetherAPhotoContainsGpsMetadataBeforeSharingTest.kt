@@ -64,10 +64,16 @@ class MatrixInspectWhetherAPhotoContainsGpsMetadataBeforeSharingTest {
 	@Test
 	fun corruptExifWithDecodablePixelsIsUnreadable() {
 		ShadowBitmapFactory.setAllowInvalidImageData(false)
+		assertUnreadableJpeg("bad-data".toByteArray())
+		// IFD0 GPSInfo points beyond the APP1 payload.
+		assertUnreadableJpeg(Base64.decode("SUkqAAgAAAABACWIBAABAAAAAAQAAAAAAAA=", Base64.DEFAULT))
+	}
+
+	private fun assertUnreadableJpeg(tiff: ByteArray) {
 		val file = jpeg()
 		val bytes = file.readBytes()
-		// APP1 with an EXIF signature but an invalid TIFF header.
-		val app1 = byteArrayOf(-1, -31, 0, 16) + "Exif\u0000\u0000bad-data".toByteArray()
+		val app1 = byteArrayOf(-1, -31, 0, (8 + tiff.size).toByte()) +
+			"Exif\u0000\u0000".toByteArray() + tiff
 		file.writeBytes(bytes.copyOfRange(0, 2) + app1 + bytes.copyOfRange(2, bytes.size))
 		val image = requireNotNull(ConnectorImageViewerActivity.decodeImage(file))
 		assertEquals(R.string.matrix_gps_unreadable, image.gpsStatus)
@@ -81,81 +87,54 @@ class MatrixInspectWhetherAPhotoContainsGpsMetadataBeforeSharingTest {
 	}
 
 	@Test
-	fun pngStripped() {
-		val result = status(
-			"image/png",
-			"iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAADklEQVR4nGNgGAWDAQAA" +
-				"AYgAAfJhrFEAAAAASUVORK5CYII=",
+	fun pngExifStatus() {
+		fun checkFixture(expected: Int, payload: String) {
+			val encoded = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAA" + payload
+			assertEquals(expected, status("image/png", encoded))
+		}
+		// Stripped
+		checkFixture(R.string.matrix_gps_absent, "DklEQVR4nGNgGAWDAQAAAYgAAfJhrFEAAAAASUVORK5CYII=")
+		// Invalid TIFF
+		checkFixture(
+			R.string.matrix_gps_unreadable,
+			"CGVYSWZiYWQtZGF0Yd0DX0MAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
 		)
-		assertEquals(R.string.matrix_gps_absent, result)
+		// Empty directory
+		checkFixture(
+			R.string.matrix_gps_absent,
+			"DmVYSWZJSSoACAAAAAAAAAAAAG/KXEcAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
+		)
+		// Bad CRC
+		checkFixture(
+			R.string.matrix_gps_unreadable,
+			"DmVYSWZJSSoACAAAAAAAAAAAAG7KXEcAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
+		)
 	}
 
 	@Test
-	fun pngInvalidTiff() {
-		val result = status(
-			"image/png",
-			"iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAACGVYSWZiYWQtZGF0Yd0D" +
-				"X0MAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
+	fun webpExifStatus() {
+		fun checkFixture(expected: Int, encoded: String) {
+			assertEquals(expected, status("image/webp", encoded))
+		}
+		// Stripped
+		checkFixture(R.string.matrix_gps_absent, "UklGRhoAAABXRUJQVlA4TA4AAAAvD8ABAAcQEf0PRET/Aw==")
+		// Invalid TIFF
+		checkFixture(
+			R.string.matrix_gps_unreadable,
+			"UklGRjwAAABXRUJQVlA4WAoAAAAIAAAADwAABwAAVlA4TA4AAAAvD8ABAAcQEf0PRET/A0" +
+				"VYSUYIAAAAYmFkLWRhdGE=",
 		)
-		assertEquals(R.string.matrix_gps_unreadable, result)
-	}
-
-	@Test
-	fun pngEmptyDirectory() {
-		val result = status(
-			"image/png",
-			"iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAADmVYSWZJSSoACAAAAAAA" +
-				"AAAAAG/KXEcAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
+		// Empty directory
+		checkFixture(
+			R.string.matrix_gps_absent,
+			"UklGRkIAAABXRUJQVlA4WAoAAAAIAAAADwAABwAAVlA4TA4AAAAvD8ABAAcQEf0PRET/A0" +
+				"VYSUYOAAAASUkqAAgAAAAAAAAAAAA=",
 		)
-		assertEquals(R.string.matrix_gps_absent, result)
-	}
-
-	@Test
-	fun pngBadCrc() {
-		val result = status(
-			"image/png",
-			"iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAADmVYSWZJSSoACAAAAAAA" +
-				"AAAAAG7KXEcAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
+		// GPS pointer outside EXIF
+		checkFixture(
+			R.string.matrix_gps_unreadable,
+			"UklGRk4AAABXRUJQVlA4WAoAAAAIAAAADwAABwAAVlA4TA4AAAAvD8ABAAcQEf0PRET/A0" +
+				"VYSUYaAAAASUkqAAgAAAABACWIBAABAAAAAAQAAAAAAAA=",
 		)
-		assertEquals(R.string.matrix_gps_unreadable, result)
-	}
-
-	@Test
-	fun webpStripped() {
-		val result = status(
-			"image/webp",
-			"UklGRhoAAABXRUJQVlA4TA4AAAAvD8ABAAcQEf0PRET/Aw==",
-		)
-		assertEquals(R.string.matrix_gps_absent, result)
-	}
-
-	@Test
-	fun webpInvalidTiff() {
-		val result = status(
-			"image/webp",
-			"UklGRjwAAABXRUJQVlA4WAoAAAAIAAAADwAABwAAVlA4TA4AAAAvD8ABAAcQEf0PRET/" +
-				"A0VYSUYIAAAAYmFkLWRhdGE=",
-		)
-		assertEquals(R.string.matrix_gps_unreadable, result)
-	}
-
-	@Test
-	fun webpEmptyDirectory() {
-		val result = status(
-			"image/webp",
-			"UklGRkIAAABXRUJQVlA4WAoAAAAIAAAADwAABwAAVlA4TA4AAAAvD8ABAAcQEf0PRET/" +
-				"A0VYSUYOAAAASUkqAAgAAAAAAAAAAAA=",
-		)
-		assertEquals(R.string.matrix_gps_absent, result)
-	}
-
-	@Test
-	fun webpGpsPointerOutsideExif() {
-		val result = status(
-			"image/webp",
-			"UklGRk4AAABXRUJQVlA4WAoAAAAIAAAADwAABwAAVlA4TA4AAAAvD8ABAAcQEf0PRET/" +
-				"A0VYSUYaAAAASUkqAAgAAAABACWIBAABAAAAAAQAAAAAAAA=",
-		)
-		assertEquals(R.string.matrix_gps_unreadable, result)
 	}
 }
