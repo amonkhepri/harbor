@@ -1397,6 +1397,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		takeRetainedDownloads()
 		observeIgnores()
+		// A restored link dialog may hold an ignored sender's URL, and does not say whose it is.
+		val ignorer = connector as? ConnectorUserIgnorer
+		if (ignorer != null && ignorer.confirmedIgnored()?.isEmpty() != true) dismissLinkDialogs()
 		pendingDownloads = state?.takeIf { it.getString(STATE_DOWNLOADS_ROOM) == threadId }?.let {
 			val filter = it.getString(STATE_DOWNLOADS_FILTER) ?: return@let null
 			val kindName = it.getString(STATE_DOWNLOADS_KIND)
@@ -2955,8 +2958,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeReactionSendersDialog?.dismiss()
 		activeDownloadNoticeDialog?.dismiss()
 		adapter.dismissMessageViews()
-		supportFragmentManager.fragments.filterIsInstance<LinkDialogFragment>()
-			.forEach { it.dismissAllowingStateLoss() }
+		dismissLinkDialogs()
 		val delete = supportFragmentManager.findFragmentByTag(ConnectorDeleteMessageDialogFragment.TAG)
 		(delete as? DialogFragment)?.dismissAllowingStateLoss()
 		setReplyTarget(replyTarget)
@@ -2964,6 +2966,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		// An unignore needs the hidden rows back; a first load reads the list itself.
 		if (!messageState.isLoading) loadMessages(showLoading = false)
 	}
+
+	private fun dismissLinkDialogs() =
+		supportFragmentManager.fragments.filterIsInstance<LinkDialogFragment>()
+			.forEach { it.dismissAllowingStateLoss() }
 
 	private fun openMemberIgnoreConfirm(
 		ignorer: ConnectorUserIgnorer.PreparedUserIgnore,

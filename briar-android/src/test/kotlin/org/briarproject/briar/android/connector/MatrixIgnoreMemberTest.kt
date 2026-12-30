@@ -678,6 +678,34 @@ class MatrixIgnoreMemberTest {
 		assertTrue(delivered.all { it.isEmpty() })
 	}
 
+	@Test
+	fun doesNotRestoreALinkDialogSavedBeforeAnIgnore() {
+		val conn = signIn(FakeRoomSpec("!room:ex", isDirect = false))
+		val app = appWith(conn, auth) { it.run() }
+		val src = org.briarproject.briar.api.connector.ConnectorSources.MATRIX_ID
+		val intent = ConnectorConversationActivity.intent(app, src, "!room:ex", "Room")
+		fun open(saved: android.os.Bundle?) =
+			Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent).also {
+				it.get().setTheme(R.style.BriarTheme)
+				it.create(saved).start().resume()
+				org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+			}
+		fun ConnectorConversationActivity.links() = supportFragmentManager.fragments
+			.filterIsInstance<org.briarproject.briar.android.widget.LinkDialogFragment>().size
+		val first = open(null)
+		ConnectorMessageLinks.showLinkDialog(
+			first.get().findViewById(R.id.connectorConversationList),
+			"https://spam.example.org",
+		)
+		org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+		assertEquals(1, first.get().links())
+		val saved = android.os.Bundle()
+		first.saveInstanceState(saved).pause().stop()
+		conn.prepareUserIgnore()!!.ignoreUser("@bob:ex")
+		first.destroy()
+		assertEquals(0, open(saved).get().links())
+	}
+
 	private fun appWith(
 		conn: org.briarproject.briar.matrix.MatrixRoomConnector,
 		session: MatrixAuthSession,
