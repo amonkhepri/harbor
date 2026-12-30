@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_conversation_shortcuts">Conversation</string>
+	<string name="matrix_conversation_close_find">Close search</string>
+</resources>

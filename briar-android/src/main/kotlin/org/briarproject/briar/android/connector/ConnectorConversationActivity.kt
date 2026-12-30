@@ -35,6 +35,8 @@ import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.KeyboardShortcutGroup
+import android.view.KeyboardShortcutInfo
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -67,6 +69,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.addCallback
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.ActionBar
 import androidx.core.content.ContextCompat
@@ -4561,6 +4564,56 @@ class ConnectorConversationActivity : BriarActivity() {
 		return true
 	}
 
+	/** Mirrors [handleShortcut] and [bindSendShortcut], so only keys that would act are listed. */
+	@RequiresApi(Build.VERSION_CODES.N)
+	override fun onProvideKeyboardShortcuts(
+		data: MutableList<KeyboardShortcutGroup>,
+		menu: Menu?,
+		deviceId: Int,
+	) {
+		super.onProvideKeyboardShortcuts(data, menu, deviceId)
+		if (!::composeText.isInitialized) return
+		val items = mutableListOf<KeyboardShortcutInfo>()
+		fun add(label: Int, key: Int, modifiers: Int = 0) =
+			items.add(KeyboardShortcutInfo(getString(label), key, modifiers))
+		val ctrl = KeyEvent.META_CTRL_ON
+		val findVisible = findBar.visibility == View.VISIBLE
+		if (shouldShowFindAction(connector?.source?.id)) {
+			add(R.string.connector_conversation_find, KeyEvent.KEYCODE_F, ctrl)
+		}
+		if (findVisible) {
+			add(R.string.connector_conversation_find_next, KeyEvent.KEYCODE_F3)
+			add(
+				R.string.connector_conversation_find_previous,
+				KeyEvent.KEYCODE_F3,
+				KeyEvent.META_SHIFT_ON,
+			)
+			add(R.string.matrix_conversation_close_find, KeyEvent.KEYCODE_ESCAPE)
+		}
+		if (jumpToLatestButton.visibility == View.VISIBLE) {
+			add(R.string.connector_conversation_jump_to_latest, KeyEvent.KEYCODE_DPAD_DOWN, ctrl)
+		}
+		if (composeBar.visibility == View.VISIBLE) {
+			add(R.string.connector_conversation_send, KeyEvent.KEYCODE_ENTER, ctrl)
+			if (lastReplyableMessage() != null) {
+				add(R.string.connector_conversation_reply, KeyEvent.KEYCODE_DPAD_UP, ctrl)
+			}
+			if (composeText.length() == 0 &&
+				connector is ConnectorMessageEditor &&
+				lastEditableMessage() != null
+			) {
+				add(R.string.connector_conversation_edit, KeyEvent.KEYCODE_DPAD_UP)
+			}
+			// While find is open, Escape closes it before the composer sees the key.
+			if (!findVisible && replyTarget != null && !sendInFlight) {
+				add(R.string.connector_conversation_cancel_reply, KeyEvent.KEYCODE_ESCAPE)
+			}
+		}
+		if (items.isNotEmpty()) {
+			data.add(KeyboardShortcutGroup(getString(R.string.matrix_conversation_shortcuts), items))
+		}
+	}
+
 	private fun olderAnchor(): ConnectorConversationMessageItem? =
 		(unfilteredRows + messageState.messages).firstOrNull {
 			it.localEchoStatus == null &&
@@ -4761,19 +4814,12 @@ class ConnectorConversationActivity : BriarActivity() {
 				connector is ConnectorMessageEditor &&
 				!supportFragmentManager.isStateSaved
 			) {
-				val target = messageState.messages.lastOrNull {
-					it.connectorThreadId == threadId &&
-						it.isOutgoing &&
-						it.localEchoStatus == null &&
-						it.type == ConnectorMessageType.TEXT
-				} ?: return@setOnKeyListener false
+				val target = lastEditableMessage() ?: return@setOnKeyListener false
 				showEditDialog(target)
 				return@setOnKeyListener true
 			}
 			if (keyCode == KeyEvent.KEYCODE_DPAD_UP && event.hasModifiers(KeyEvent.META_CTRL_ON)) {
-				val target = messageState.messages.lastOrNull {
-					!it.isOutgoing && canSelectReply(it)
-				} ?: return@setOnKeyListener false
+				val target = lastReplyableMessage() ?: return@setOnKeyListener false
 				if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
 					selectReplyTarget(target)
 				}
@@ -4796,6 +4842,16 @@ class ConnectorConversationActivity : BriarActivity() {
 			isShortcut
 		}
 	}
+
+	private fun lastEditableMessage() = messageState.messages.lastOrNull {
+		it.connectorThreadId == threadId &&
+			it.isOutgoing &&
+			it.localEchoStatus == null &&
+			it.type == ConnectorMessageType.TEXT
+	}
+
+	private fun lastReplyableMessage() =
+		messageState.messages.lastOrNull { !it.isOutgoing && canSelectReply(it) }
 
 	private fun onSendClicked() {
 		val sender = textSender ?: return
