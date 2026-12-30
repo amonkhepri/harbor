@@ -73,6 +73,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	companion object {
 		internal const val EXTRA_IMAGE_PATH = "connector.IMAGE_PATH"
 		internal const val MAX_IMAGE_DIMENSION = 2048
+		internal const val ROTATED_DIR_NAME = "rotated"
 		private const val STATE_QUARTER_TURNS = "connector.QUARTER_TURNS"
 		private const val PREF_FOLLOW_SYSTEM = "connector.FOLLOW_SYSTEM_BACKDROP"
 		private const val PREF_LIGHT_BACKDROP = "connector.LIGHT_BACKDROP"
@@ -383,7 +384,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		var partial: File? = null
 		return try {
 			// Not mkdirs(): a download removed in the meantime must stay removed.
-			val dir = File(source.parentFile, "rotated").apply { mkdir() }
+			val dir = File(source.parentFile, ROTATED_DIR_NAME).apply { mkdir() }
 			val temp = File.createTempFile("export", null, dir).also { partial = it }
 			val written = temp.outputStream().use {
 				bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)

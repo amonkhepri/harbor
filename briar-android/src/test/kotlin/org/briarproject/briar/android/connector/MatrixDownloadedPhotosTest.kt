@@ -1,12 +1,15 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.view.View
 import android.os.Looper
 import android.view.ViewGroup
 import android.widget.RadioButton
 import android.widget.TextView
+import androidx.appcompat.view.menu.MenuBuilder
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import androidx.lifecycle.ViewModelProvider
 import org.briarproject.briar.R
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorMessageType
@@ -111,12 +114,41 @@ class MatrixDownloadedPhotosTest {
 		assertTotal(1, 9L)
 	}
 
+	@Test fun removePhotoAlsoDeletesItsRotatedCopy() {
+		org.junit.Assume.assumeTrue(org.briarproject.briar.BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val photo = items.last().downloadedFile!!
+		shareRotatedCopy(photo)
+		val copy = File(dir, "rotated/lake-rotated.png")
+		assertTrue(copy.isFile)
+
+		row(0).getChildAt(3).performClick()
+		runWork()
+
+		assertTrue(!copy.parentFile!!.exists())
+		assertTrue(items.first().downloadedFile!!.exists())
+	}
+
 	@Test fun removeAllDeletesBothCachedFiles() {
 		dialog().getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick()
 		idle()
 		dialog().getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
 		runWork()
 		assertTrue(items.none { it.downloadedFile!!.exists() })
+	}
+
+	private fun shareRotatedCopy(photo: File) {
+		val viewer = Robolectric.buildActivity(
+			ConnectorImageViewerActivity::class.java,
+			ConnectorImageViewerActivity.intent(activity, photo),
+		).get()
+		viewer.setTheme(R.style.BriarTheme_ActionBarOverlay)
+		viewer.ioExecutor = Executor { it.run() }
+		val bitmap = Bitmap.createBitmap(1, 2, Bitmap.Config.ARGB_8888)
+		ViewModelProvider(viewer)[ConnectorImageViewerState::class.java].image.value =
+			ImageState.Loaded(bitmap, 2, 1, "image/jpeg", quarterTurns = 1)
+		val menu = MenuBuilder(viewer).also { viewer.onCreateOptionsMenu(it) }
+		assertTrue(menu.performIdentifierAction(R.string.matrix_image_share_rotated, 0))
+		idle()
 	}
 
 	private fun assertTotal(count: Int, bytes: Long) {

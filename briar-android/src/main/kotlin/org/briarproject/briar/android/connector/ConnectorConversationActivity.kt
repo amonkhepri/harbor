@@ -7142,6 +7142,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				notify(msg)
 				return missing
 			}
+			// Rotated copies go with the download, and would keep dir.delete() from working.
+			File(file.parentFile, ConnectorImageViewerActivity.ROTATED_DIR_NAME).deleteRecursively()
 			downloadDirs.remove(id)?.let { dir ->
 				ownedDownloadDirs.remove(dir)
 				activeProcessDownloadDirs.remove(dir)
