@@ -62,6 +62,7 @@ class ConnectorInboxRowAccessibilityTest {
 		val expected = listOf(
 			R.string.matrix_inbox_copy_room_id,
 			R.string.matrix_inbox_copy_room_link,
+			R.string.matrix_inbox_share_room_link,
 			R.string.matrix_inbox_mark_read,
 			R.string.matrix_inbox_mute,
 			R.string.connector_discard_draft,

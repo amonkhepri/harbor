@@ -30,10 +30,13 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.android.matrix.isDirectChatUserId
 import org.briarproject.briar.android.matrix.isRoomJoinDestination
+import org.briarproject.briar.android.matrix.matrixUriIdentifier
 import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
+import java.math.BigDecimal
 import java.net.URI
+import java.util.Locale
 import java.util.regex.Pattern
 import kotlin.math.abs
 
@@ -44,6 +47,8 @@ internal object ConnectorMessageLinks {
 			"http://" + url.substring(7)
 		} else if (url.startsWith("https://", ignoreCase = true)) {
 			"https://" + url.substring(8)
+		} else if (url.startsWith("www.", ignoreCase = true)) {
+			"https://$url"
 		} else {
 			url
 		}
@@ -55,10 +60,18 @@ internal object ConnectorMessageLinks {
 		"https://matrix\\.to/#/(?:[^\\s\\p{Z}<>\"]*" +
 			"(?:[a-zA-Z0-9+&@#/%=~_|$]|[^\\x00-\\x7F\\p{Z}\\p{P}]))?"
 
+	private const val WEB_URL_BODY =
+		"(?:[a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))*" +
+			"(?:[a-zA-Z0-9+&@#/%=~_|]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))"
+
+	private const val WWW_URL =
+		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])www\.""" +
+			"""(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}""" +
+			"""(?::[0-9]{1,5})?(?:(?=[/?#])$WEB_URL_BODY)?""" +
+			"""(?=[.,!?;:'"\p{Pe}\p{Pf}*~`|>]*(?:[\s\p{Z}]|$))"""
+
 	private val WEB_URL_PATTERN: Pattern = Pattern.compile(
-		"$MATRIX_TO_URL|" +
-			"https?://(?:[a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))*" +
-			"(?:[a-zA-Z0-9+&@#/%=~_|]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))",
+		"$MATRIX_TO_URL|https?://$WEB_URL_BODY|$WWW_URL",
 		Pattern.CASE_INSENSITIVE,
 	)
 
@@ -77,6 +90,17 @@ internal object ConnectorMessageLinks {
 			"""(\[[0-9A-Fa-f:.]+]|[A-Za-z0-9.\-]*[A-Za-z0-9])(?::([0-9]{1,5}))?""" +
 			"""(?=[\p{P}<>~`|]*(?:[\s\p{Z}]|$))""",
 	)
+	private val MATRIX_URI_IN_TEXT = Regex(
+		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])(?i:matrix):[^\s\p{Z}<>"]+""",
+	)
+	private val GEO_URI_IN_TEXT = Regex(
+		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])(?i:geo):[^\s\p{Z}<>"]+""",
+	)
+	private val GEO_NUMBER = Regex("-?[0-9]+(?:\\.[0-9]+)?")
+	private val GEO_UNCERTAINTY = Regex("[0-9]+(?:\\.[0-9]+)?")
+	private val GEO_PARAM_NAME = Regex("[A-Za-z0-9\\-]+")
+	private val GEO_PARAM_VALUE = Regex("(?:[A-Za-z0-9\\-_.!~*'()\\[\\]:&+$]|%[0-9A-Fa-f]{2})+")
+	private val TRAILING_PUNCTUATION = Regex("""[\p{P}~`|]""")
 	private val DOTTED_NUMBER = Regex("[0-9.]+")
 
 	private const val MAX_EMAIL_LENGTH = 254
@@ -114,12 +138,101 @@ internal object ConnectorMessageLinks {
 			found = true
 		}
 		if (addEmailSpans(spannable)) found = true
+		if (addMatrixUriSpans(spannable)) found = true
+		if (addGeoUriSpans(spannable)) found = true
 		if (!found) return
 		textView.text = spannable
 		textView.movementMethod = LinkTouchMovementMethod.getInstance()
 		textView.isFocusable = false
 		textView.isClickable = false
 		textView.isLongClickable = false
+	}
+
+	private fun addMatrixUriSpans(text: Spannable): Boolean {
+		var found = false
+		for (match in MATRIX_URI_IN_TEXT.findAll(text)) {
+			val candidate = match.value
+			// Only unmatched closing brackets are prose. Keep IPv6 literals intact.
+			var extraClosers = candidate.count { it == ']' } - candidate.count { it == '[' }
+			val uri = candidate.trimEnd {
+				if (it == ']') {
+					extraClosers-- > 0
+				} else {
+					// Leave URI delimiters, escapes and possible server characters for validation.
+					it !in "/#%[@_-\\" && TRAILING_PUNCTUATION.matches(it.toString())
+				}
+			}
+			val start = match.range.first
+			val end = start + uri.length
+			if (text.getSpans(start, end, ClickableSpan::class.java).isNotEmpty()) continue
+			if (messageUriIdentifier(uri) == null) continue
+			text.setSpan(WebUrlSpan(uri), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+			found = true
+		}
+		return found
+	}
+
+	private fun addGeoUriSpans(text: Spannable): Boolean {
+		var found = false
+		for (match in GEO_URI_IN_TEXT.findAll(text)) {
+			val start = match.range.first
+			var tokenStart = start
+			while (tokenStart > 0 && !text[tokenStart - 1].isWhitespace()) tokenStart--
+			if (text.substring(tokenStart, start).any { it.isLetterOrDigit() || it == '/' }) continue
+			val candidate = match.value
+			var extraParens = candidate.count { it == ')' } - candidate.count { it == '(' }
+			var extraBrackets = candidate.count { it == ']' } - candidate.count { it == '[' }
+			val uri = candidate.trimEnd {
+				when (it) {
+					')' -> extraParens-- > 0
+					']' -> extraBrackets-- > 0
+					else -> it !in "/#%[@(_-\\" && TRAILING_PUNCTUATION.matches(it.toString())
+				}
+			}
+			val end = start + uri.length
+			if (text.getSpans(start, end, ClickableSpan::class.java).isNotEmpty()) continue
+			val normalized = normalizeGeoUri(uri) ?: continue
+			text.setSpan(WebUrlSpan(normalized), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+			found = true
+		}
+		return found
+	}
+
+	private fun normalizeGeoUri(uri: String): String? {
+		if (!uri.startsWith("geo:", ignoreCase = true)) return null
+		val body = uri.substring(4)
+		val parts = body.split(';')
+		val coords = parts[0].split(',')
+		if (coords.size !in 2..3 || coords.any { !GEO_NUMBER.matches(it) }) return null
+		if (BigDecimal(coords[0]).abs() > BigDecimal(90)) return null
+		if (BigDecimal(coords[1]).abs() > BigDecimal(180)) return null
+		val seen = HashSet<String>()
+		for (index in 1 until parts.size) {
+			val param = parts[index]
+			val rawName = param.substringBefore('=')
+			if (!GEO_PARAM_NAME.matches(rawName)) return null
+			val name = rawName.lowercase(Locale.ROOT)
+			if (!seen.add(name)) return null
+			val value = if ('=' in param) param.substringAfter('=') else null
+			val expectedU = if ("crs" in seen) 2 else 1
+			val ok = when (name) {
+				"crs" -> index == 1 && value.equals("wgs84", ignoreCase = true)
+				"u" -> index == expectedU && value != null && GEO_UNCERTAINTY.matches(value)
+				else -> value == null || isValidGeoParamValue(value)
+			}
+			if (!ok) return null
+		}
+		return "geo:$body"
+	}
+
+	private fun isValidGeoParamValue(value: String): Boolean = GEO_PARAM_VALUE.matches(value) &&
+		Uri.decode(value).none { Character.isISOControl(it) || it == '\uFFFD' }
+
+	private fun messageUriIdentifier(uri: String): String? {
+		val id = matrixUriIdentifier(uri) ?: return null
+		if (id.toByteArray().size > MAX_MATRIX_ID_LENGTH) return null
+		val server = SERVER_NAME.matchEntire(id.substringAfter(':')) ?: return null
+		return id.takeIf { isValidServer(server.groupValues[1], server.groups[2]?.value?.drop(1)) }
 	}
 
 	private fun addEmailSpans(spannable: Spannable): Boolean {
@@ -213,7 +326,7 @@ internal object ConnectorMessageLinks {
 	@JvmStatic
 	fun bindOpenInHarbor(dialog: DialogFragment, button: Button, url: String) {
 		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
-		val identifier = matrixToIdentifier(url) ?: return
+		val identifier = matrixToIdentifier(url) ?: messageUriIdentifier(url) ?: return
 		button.visibility = View.VISIBLE
 		button.setOnClickListener {
 			dialog.startActivity(

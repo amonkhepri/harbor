@@ -38,6 +38,7 @@ import androidx.recyclerview.widget.DiffUtil.ItemCallback
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import org.briarproject.briar.R
+import org.briarproject.briar.android.matrix.isDirectChatUserId
 import org.briarproject.briar.android.util.UiUtils.formatDate
 import org.briarproject.briar.android.util.UiUtils.formatDateFull
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
@@ -90,6 +91,15 @@ internal class ConnectorConversationAdapter(
 
 	/** Long-press find for the sender of an incoming message; null outside Matrix. */
 	var onFindFromSenderClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+
+	/** Opens a direct chat with an incoming message's sender; null unless Matrix is enabled. */
+	var onStartDirectChatClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+
+	/** Finds an incoming message's sender in the member list; null without a Matrix roster. */
+	var onShowSenderMemberClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+
+	/** Reports an incoming message to the homeserver; null without that capability. */
+	var onReportClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 
 	/** Read at each day separator bind to decide Today and Yesterday; replaced in tests. */
 	var clock: () -> Long = System::currentTimeMillis
@@ -196,7 +206,10 @@ internal class ConnectorConversationAdapter(
 				it.onCopyMessageLinkClicked = onCopyMessageLinkClicked
 				it.onRemoveFailedClicked = onRemoveFailedClicked
 				it.onFindFromSenderClicked = onFindFromSenderClicked
+				it.onStartDirectChatClicked = onStartDirectChatClicked
+				it.onShowSenderMemberClicked = onShowSenderMemberClicked
 				it.onForwardClicked = onForwardClicked
+				it.onReportClicked = onReportClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.onExpandToggleClicked = ::toggleExpanded
 				val highlightRange = searchHighlight?.takeIf { mark -> mark.rowId == row.rowId }?.range
@@ -247,26 +260,7 @@ internal class ConnectorConversationAdapter(
 		}
 
 		fun bind(dayStartMillis: Long, nowMillis: Long) {
-			// Noon keeps the step back one day clear of daylight-saving transitions.
-			val day = Calendar.getInstance().apply {
-				timeInMillis = nowMillis
-				set(Calendar.HOUR_OF_DAY, 12)
-			}
-			val isToday = day.isSameDate(dayStartMillis)
-			day.add(Calendar.DAY_OF_MONTH, -1)
-			label.text = when {
-				isToday -> label.context.getString(R.string.connector_day_today)
-				day.isSameDate(dayStartMillis) ->
-					label.context.getString(R.string.connector_day_yesterday)
-				else -> formatDateFull(label.context, dayStartMillis)
-			}
-		}
-
-		private fun Calendar.isSameDate(millis: Long): Boolean {
-			val other = (clone() as Calendar).apply { timeInMillis = millis }
-			return get(Calendar.ERA) == other.get(Calendar.ERA) &&
-				get(Calendar.YEAR) == other.get(Calendar.YEAR) &&
-				get(Calendar.DAY_OF_YEAR) == other.get(Calendar.DAY_OF_YEAR)
+			label.bindTimelineDate(dayStartMillis, nowMillis)
 		}
 	}
 
@@ -297,7 +291,10 @@ internal class ConnectorConversationAdapter(
 		var onShareFileClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onCopyMessageLinkClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onFindFromSenderClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onStartDirectChatClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onShowSenderMemberClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
+		var onReportClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		var onLinkLongClicked: ((String) -> Unit)? = null
 		internal var onExpandToggleClicked: ((ConnectorConversationMessageItem) -> Boolean)? = null
@@ -812,6 +809,14 @@ internal class ConnectorConversationAdapter(
 				val canCopySenderId = !item.isOutgoing &&
 					item.type != ConnectorMessageType.DELETED &&
 					!item.senderId.isNullOrBlank()
+				val canStartDirectChat = onStartDirectChatClicked != null &&
+					canCopySenderId &&
+					item.localEchoStatus == null &&
+					isDirectChatUserId(item.senderId.orEmpty())
+				val canShowSenderMember = onShowSenderMemberClicked != null &&
+					canCopySenderId &&
+					isDirectChatUserId(item.senderId.orEmpty())
+				val canReport = onReportClicked != null && !item.isOutgoing && canCopyMessageLink(item)
 				val actionCount =
 					(if (canDelete) 1 else 0) +
 						(if (canReply) 1 else 0) +
@@ -826,10 +831,13 @@ internal class ConnectorConversationAdapter(
 						(if (canCopyMessageLink) 1 else 0) +
 						(if (canFindFromSender) 1 else 0) +
 						(if (canCopySenderId) 1 else 0) +
-						(if (canRemoveFailed) 1 else 0)
+						(if (canStartDirectChat) 1 else 0) +
+						(if (canShowSenderMember) 1 else 0) +
+						(if (canRemoveFailed) 1 else 0) +
+						(if (canReport) 1 else 0)
 				when {
 					// Removal always goes through the menu so a long press alone drops nothing.
-					actionCount > 1 || canRemoveFailed ->
+					actionCount > 1 || canRemoveFailed || canReport ->
 						showMessageActions(
 							item,
 							canDelete,
@@ -848,6 +856,9 @@ internal class ConnectorConversationAdapter(
 							canCopyMessageLink = canCopyMessageLink,
 							canFindFromSender = canFindFromSender,
 							canCopySenderId = canCopySenderId,
+							canStartDirectChat = canStartDirectChat,
+							canShowSenderMember = canShowSenderMember,
+							canReport = canReport,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
@@ -1112,6 +1123,9 @@ internal class ConnectorConversationAdapter(
 			canCopyMessageLink: Boolean = false,
 			canFindFromSender: Boolean = false,
 			canCopySenderId: Boolean = false,
+			canStartDirectChat: Boolean = false,
+			canShowSenderMember: Boolean = false,
+			canReport: Boolean = false,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -1180,6 +1194,22 @@ internal class ConnectorConversationAdapter(
 					R.string.connector_message_copy_sender_id,
 				)
 			}
+			if (canStartDirectChat) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_START_DIRECT_CHAT,
+					3,
+					R.string.connector_room_member_direct_chat,
+				)
+			}
+			if (canShowSenderMember) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_SHOW_SENDER_MEMBER,
+					4,
+					R.string.matrix_message_show_sender_member,
+				)
+			}
 			if (canForward) {
 				popup.menu.add(
 					Menu.NONE,
@@ -1215,6 +1245,9 @@ internal class ConnectorConversationAdapter(
 					R.string.connector_conversation_remove_failed,
 				)
 			}
+			if (canReport) {
+				popup.menu.add(Menu.NONE, ACTION_REPORT, 8, R.string.matrix_report_action)
+			}
 			popup.setOnMenuItemClickListener { menuItem ->
 				when (menuItem.itemId) {
 					ACTION_REACT -> onReactClicked?.invoke(item)
@@ -1228,10 +1261,13 @@ internal class ConnectorConversationAdapter(
 					ACTION_FORWARD -> onForwardClicked?.invoke(item)
 					ACTION_FIND_FROM_SENDER -> onFindFromSenderClicked?.invoke(item)
 					ACTION_COPY_SENDER_ID -> item.senderId?.let { copySenderId(it) }
+					ACTION_START_DIRECT_CHAT -> onStartDirectChatClicked?.invoke(item)
+					ACTION_SHOW_SENDER_MEMBER -> onShowSenderMemberClicked?.invoke(item)
 					ACTION_SAVE_COPY -> onSaveCopyClicked?.invoke(item)
 					ACTION_SHARE_FILE -> onShareFileClicked?.invoke(item)
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
 					ACTION_REMOVE_FAILED -> onRemoveFailedClicked?.invoke(item)
+					ACTION_REPORT -> onReportClicked?.invoke(item)
 				}
 				true
 			}
@@ -1255,6 +1291,9 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_COPY_MESSAGE_LINK = 13
 			const val ACTION_FIND_FROM_SENDER = 14
 			const val ACTION_COPY_SENDER_ID = 15
+			const val ACTION_START_DIRECT_CHAT = 16
+			const val ACTION_SHOW_SENDER_MEMBER = 17
+			const val ACTION_REPORT = 18
 		}
 	}
 
@@ -1419,4 +1458,27 @@ internal class ConnectorReactionFlowLayout(context: Context, attrs: AttributeSet
 		}
 		return top + rowHeight
 	}
+}
+
+internal fun TextView.bindTimelineDate(dateMillis: Long, nowMillis: Long) {
+	// Noon keeps the step back one day clear of daylight-saving transitions.
+	val day = Calendar.getInstance().apply {
+		timeInMillis = nowMillis
+		set(Calendar.HOUR_OF_DAY, 12)
+	}
+	val isToday = day.isSameDate(dateMillis)
+	day.add(Calendar.DAY_OF_MONTH, -1)
+	text = when {
+		isToday -> context.getString(R.string.connector_day_today)
+		day.isSameDate(dateMillis) ->
+			context.getString(R.string.connector_day_yesterday)
+		else -> formatDateFull(context, dateMillis)
+	}
+}
+
+private fun Calendar.isSameDate(millis: Long): Boolean {
+	val other = (clone() as Calendar).apply { timeInMillis = millis }
+	return get(Calendar.ERA) == other.get(Calendar.ERA) &&
+		get(Calendar.YEAR) == other.get(Calendar.YEAR) &&
+		get(Calendar.DAY_OF_YEAR) == other.get(Calendar.DAY_OF_YEAR)
 }

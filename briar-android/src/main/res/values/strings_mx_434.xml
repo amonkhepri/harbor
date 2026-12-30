@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_conversation_find_results_title">Matches (%1$d)</string>
+	<string name="connector_conversation_find_list_description">%1$d of %2$d matches. Show all</string>
+	<string name="connector_conversation_find_result_missing">This match is no longer loaded.</string>
+</resources>

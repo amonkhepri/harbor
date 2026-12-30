@@ -1525,6 +1525,17 @@ class ReflectiveMatrixHomeserverDiscoveryClientMessagesTest {
 	}
 
 	@Test
+	fun `getRecentMessages returns null when pagination fails with an empty initial snapshot`() {
+		val client = loggedInClient()
+		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(TimelineDiff.Reset(emptyList()))
+		FakeMatrixSdkState.paginationFailureToThrow = IllegalStateException("failed")
+
+		assertNull(client.getRecentMessages("!room:example.org", 2))
+		assertEquals(1, FakeMatrixSdkState.paginationCallCount)
+	}
+
+	@Test
 	fun `getRecentMessages preserves initial snapshot when pagination refresh fails`() {
 		val expected = listOf(
 			MatrixMessageSnapshot("\$newer:example.org", "@alice:example.org", "newer", 2L, false),

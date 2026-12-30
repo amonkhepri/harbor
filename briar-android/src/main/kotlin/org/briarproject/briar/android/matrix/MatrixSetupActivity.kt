@@ -36,6 +36,7 @@ import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
+import org.briarproject.briar.android.connector.ConnectorRoomShortcut
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -87,6 +88,8 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var signOut: Button
 	private lateinit var roomIdentifier: EditText
 	private lateinit var joinRoom: Button
+	private lateinit var groupName: EditText
+	private lateinit var createGroup: Button
 	private lateinit var deviceTrust: TextView
 	private lateinit var recoveryUnavailable: TextView
 	private lateinit var verifyDevice: Button
@@ -106,6 +109,8 @@ class MatrixSetupActivity : BriarActivity() {
 			finish()
 			return
 		}
+		// Not the activity: the model outlives it across configuration changes.
+		val appContext = applicationContext
 		val setupModel = ViewModelProvider(
 			this,
 			object : ViewModelProvider.Factory {
@@ -114,6 +119,7 @@ class MatrixSetupActivity : BriarActivity() {
 					matrixAuthSession,
 					PoliteExecutor("MatrixAuth", ioExecutor, 1),
 					BuildConfig.MATRIX_CONNECTOR_ENABLED,
+					onSignOut = { ConnectorRoomShortcut.disableAll(appContext) },
 				) as T
 			},
 		)[MatrixSetupViewModel::class.java]
@@ -161,6 +167,16 @@ class MatrixSetupActivity : BriarActivity() {
 			?.let(roomIdentifier::setText)
 		joinRoom = findViewById(R.id.matrixJoinRoom)
 		joinRoom.setOnClickListener { handleJoinRoomClick() }
+		groupName = findViewById(R.id.matrixGroupName)
+		createGroup = findViewById(R.id.matrixCreateGroup)
+		createGroup.setOnClickListener {
+			val name = groupName.text.toString().trim()
+			if (name.isEmpty()) {
+				groupName.error = getString(R.string.matrix_group_name_required)
+			} else {
+				model.createGroup(name)
+			}
+		}
 		deviceTrust = findViewById(R.id.matrixDeviceTrust)
 		recoveryUnavailable = findViewById(R.id.matrixRecoveryUnavailable)
 		verifyDevice = findViewById(R.id.matrixVerifyDevice)
@@ -216,7 +232,7 @@ class MatrixSetupActivity : BriarActivity() {
 		val current = model.state.value ?: return
 		if (current.busy || current.snapshot?.let(::setupStep) != MatrixSetupStep.READY) return
 		val entered = roomIdentifier.text.toString().trim()
-		val trimmed = matrixToIdentifier(entered) ?: entered
+		val trimmed = matrixUriIdentifier(entered) ?: matrixToIdentifier(entered) ?: entered
 		val directChat = isDirectChatUserId(trimmed)
 		if (!directChat && !isRoomJoinDestination(trimmed)) {
 			roomIdentifier.error = getString(R.string.matrix_invalid_room_identifier)
@@ -282,10 +298,15 @@ class MatrixSetupActivity : BriarActivity() {
 		roomIdentifier.isEnabled = !state.busy
 		if (step != MatrixSetupStep.READY) roomIdentifier.error = null
 		joinRoom.isEnabled = !state.busy
+		groupName.visibility = signOut.visibility
+		createGroup.visibility = signOut.visibility
+		groupName.isEnabled = !state.busy
+		createGroup.isEnabled = !state.busy
 		val openRoom = state.openedRoomId
 		if (openRoom != null) {
 			model.clearOpenedRoom()
 			roomIdentifier.text.clear()
+			groupName.text.clear()
 			startActivity(
 				ConnectorConversationActivity.intent(
 					this,
@@ -308,6 +329,7 @@ class MatrixSetupActivity : BriarActivity() {
 		val message = when {
 			state.busy -> R.string.matrix_working
 			state.logoutFailed -> R.string.matrix_sign_out_failed
+			state.groupFailed && step == MatrixSetupStep.READY -> R.string.matrix_group_failed
 			state.directChatFailed && step == MatrixSetupStep.READY ->
 				R.string.matrix_direct_chat_failed
 			state.actionFailed && step == MatrixSetupStep.READY -> R.string.matrix_join_failed
@@ -498,6 +520,24 @@ class MatrixDirectChatDialogFragment : DialogFragment() {
 private val MATRIX_ROOM_DESTINATION_REGEX = Regex("[!#][^\\s:]+:[^\\s]+")
 private val MATRIX_DIRECT_CHAT_USER_ID_REGEX = Regex("@[^\\s:]+:[^\\s]+")
 
+private val MATRIX_URI_REGEX = Regex("(?i:matrix):(r|u|roomid)/([^/?#]+)(?:\\?[^#]*)?")
+
+internal fun matrixUriIdentifier(uri: String): String? {
+	// Split before decoding so escaped localpart slashes cannot introduce an event path.
+	val (type, encoded) = MATRIX_URI_REGEX.matchEntire(uri)?.destructured ?: return null
+	val sigil = when (type) {
+		"r" -> '#'
+		"u" -> '@'
+		"roomid" -> '!'
+		else -> return null
+	}
+	val identifier = decodeMatrixIdentifier("$sigil$encoded") ?: return null
+	return identifier.takeUnless {
+		(type != "r" && it[1] in "#@!") ||
+			it.substringAfter(':').any { c -> c in "/?#" }
+	}
+}
+
 private val MATRIX_TO_LINK_REGEX =
 	Regex("https?://matrix\\.to/#/([^/?]+)(?:[/?].*)?", RegexOption.IGNORE_CASE)
 
@@ -507,6 +547,10 @@ private val MATRIX_TO_LINK_REGEX =
  */
 internal fun matrixToIdentifier(link: String): String? {
 	val encoded = MATRIX_TO_LINK_REGEX.matchEntire(link)?.groupValues?.get(1) ?: return null
+	return decodeMatrixIdentifier(encoded)
+}
+
+private fun decodeMatrixIdentifier(encoded: String): String? {
 	val identifier = try {
 		// URLDecoder is made for forms, where a plus means a space; in a link it is literal.
 		URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8")

@@ -13,11 +13,23 @@ class MatrixNotificationActionReceiver : BroadcastReceiver() {
 
 	override fun onReceive(context: Context, intent: Intent) {
 		val room = intent.getStringExtra(THREAD_ID) ?: return
+		if (intent.action?.startsWith(MATRIX_DISMISS_ACTION_PREFIX) == true) {
+			MatrixPostedNotifications.dismissed(room, intent.action)
+			return
+		}
 		// Null when invoked outside a real broadcast.
 		val pending: PendingResult? = goAsync()
 		val done = finishOnceWithin { pending?.finish() }
 		if (intent.action == "$MATRIX_MARK_READ_ACTION_PREFIX$room") {
 			MatrixPostedNotifications.markRead(room, done)
+			return
+		}
+		if (intent.action == "$MATRIX_MUTE_ACTION_PREFIX$room") {
+			MatrixPostedNotifications.mute(room, done)
+			return
+		}
+		if (intent.action?.startsWith(MATRIX_DECLINE_INVITE_ACTION_PREFIX) == true) {
+			MatrixPostedNotifications.declineInvite(room, intent.action, done)
 			return
 		}
 		val text = RemoteInput.getResultsFromIntent(intent)

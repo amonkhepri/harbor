@@ -1,6 +1,10 @@
 package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.connector.ConnectorReplyReference
+import org.briarproject.briar.api.connector.ConnectorMessageReporter
+import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResult
+import org.briarproject.briar.api.connector.ConnectorRoomInviter
+import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -106,7 +110,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	MatrixMessageSnapshotClient,
 	MatrixMessageSendClient,
 	MatrixFileDownloadClient,
-	MatrixDeviceVerificationClient {
+	MatrixDeviceVerificationClient,
+	ConnectorRoomInviter,
+	ConnectorMessageReporter {
 
 	private var loginClient: Any? = null
 	private val lifecycleLock = Any()
@@ -175,6 +181,114 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 		for (hook in hooks) {
 			runCatching { hook() }
+		}
+	}
+
+	override fun prepareRoomInvite(threadId: String): ConnectorRoomInviter.PreparedInvite? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : ConnectorRoomInviter.PreparedInvite {
+			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
+			override fun invite(userId: String): InviteResult {
+				val trimmed = userId.trim()
+				if (!isCurrent()) return InviteResult.SESSION_LOST
+				if (!trimmed.matches(INVITE_ID_REGEX)) return InviteResult.FAILED
+				val value = "${trimmed.substringBefore(':')}:" +
+					trimmed.substringAfter(':').lowercase(java.util.Locale.ROOT)
+				var room: Any? = null
+				return try {
+					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+						loginClient?.takeIf { isCurrent() }?.let {
+							it.javaClass.getMethod("getRoom", String::class.java).invoke(it, threadId)
+						}
+					} ?: return if (isCurrent()) InviteResult.FAILED else InviteResult.SESSION_LOST
+					val state = room.javaClass.getMethod("membership").invoke(room) as? Enum<*>
+					if (state?.name != "JOINED") return InviteResult.FAILED
+					if (!isCurrent()) return InviteResult.SESSION_LOST
+					val strArg = arrayOf<Class<*>>(String::class.java)
+					val member = try {
+						invokeValue(room, "member", strArg, arrayOf(value))
+					} catch (e: Exception) {
+						if (e is InterruptedException || !isCurrent() || isUnauthorized(e)) throw e else null
+					}
+					if (!isCurrent()) return InviteResult.SESSION_LOST
+					val existing = member?.let(::mapRoomMember)?.membership
+					if (existing == ConnectorRoomMembers.Membership.JOINED) return InviteResult.ALREADY_MEMBER
+					if (existing == ConnectorRoomMembers.Membership.INVITED) return InviteResult.ALREADY_INVITED
+					invokeUnit(room, "inviteUserById", strArg, arrayOf(value))
+					if (isCurrent()) InviteResult.INVITED else InviteResult.SESSION_LOST
+				} catch (e: Exception) {
+					mapInviteError(e, ::isCurrent)
+				} catch (_: LinkageError) {
+					InviteResult.FAILED
+				} finally {
+					closeQuietly(room)
+				}
+			}
+		}
+	}
+
+	override fun prepareReport(threadId: String): ConnectorMessageReporter.PreparedReport? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : ConnectorMessageReporter.PreparedReport {
+			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
+			override fun report(messageId: String, reason: String?): ReportResult {
+				var room: Any? = null
+				val result = try {
+					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+						loginClient?.takeIf { isCurrent() }?.let {
+							it.javaClass.getMethod("getRoom", String::class.java).invoke(it, threadId)
+						}
+					}
+					val target = room
+					if (target == null || !isCurrent()) {
+						ReportResult.FAILED
+					} else {
+						// suspend Room.reportContent(eventId: String, reason: String?) (26.08.05)
+						invokeUnit(
+							target,
+							"reportContent",
+							arrayOf(String::class.java, String::class.java),
+							arrayOf(messageId, reason),
+						)
+						ReportResult.SENT
+					}
+				} catch (e: InterruptedException) {
+					Thread.currentThread().interrupt()
+					ReportResult.FAILED
+				} catch (e: Exception) {
+					if (isCurrent() && isUnauthorized(e)) {
+						handleSessionExpired()
+						ReportResult.SESSION_LOST
+					} else {
+						ReportResult.FAILED
+					}
+				} catch (_: LinkageError) {
+					ReportResult.FAILED
+				} finally {
+					closeQuietly(room)
+				}
+				// An expiry just signalled above must keep reporting the lost session.
+				return if (isCurrent()) result else ReportResult.SESSION_LOST
+			}
+		}
+	}
+
+	private fun mapInviteError(e: Exception, isCurrent: () -> Boolean): InviteResult {
+		if (e is InterruptedException) Thread.currentThread().interrupt()
+		if (!isCurrent()) return InviteResult.SESSION_LOST
+		if (e is InterruptedException) return InviteResult.FAILED
+		val t = (e as? InvocationTargetException)?.targetException ?: e
+		if (isUnauthorized(t)) return InviteResult.SESSION_LOST.also { handleSessionExpired() }
+		fun prop(n: String) = runCatching { t.javaClass.getMethod(n).invoke(t) }.getOrNull()
+		val kind = prop("getKind")?.javaClass?.simpleName
+		val msg = "${t.message.orEmpty()} ${prop("getDetails") ?: ""}".lowercase(java.util.Locale.ROOT)
+		return when {
+			kind == "Forbidden" || prop("getCode") == "M_FORBIDDEN" || "m_forbidden" in msg ->
+				InviteResult.FORBIDDEN
+			t is IOException || t is DiscoveryAdapterFailure -> InviteResult.OFFLINE
+			kind in setOf("ConnectionFailed", "ConnectionTimeout") ||
+				OFFLINE_ERROR_REGEX.containsMatchIn(msg) -> InviteResult.OFFLINE
+			else -> InviteResult.FAILED
 		}
 	}
 
@@ -1308,7 +1422,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			val initialEvents = deduplicateSnapshots(
 				readTimelineSnapshot(loadedTimeline, listenerClass),
 			)
-			initialSnapshot = initialEvents
+			initialSnapshot = initialEvents.takeIf { it.isNotEmpty() }
 			if (initialEvents.size >= limit) return initialEvents.takeLast(limit)
 			val remaining = (limit - initialEvents.size).coerceAtMost(MAX_UNSIGNED_SHORT)
 			invokeUnit(
@@ -1648,6 +1762,43 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	override fun prepareDirectChat(userId: String): PreparedDirectChat? {
 		val value = userId.trim()
 		if (!value.matches(Regex("@[^\\s:]+:[^\\s]+"))) return null
+		return prepareRoomCreation(value) { client, attempt ->
+			createRoomReflective(client, attempt, null, value)
+		}
+	}
+
+	override fun prepareCreateGroup(name: String): PreparedDirectChat? {
+		val value = name.trim()
+		if (value.isEmpty() || value.length > 100) return null
+		val prepared = prepareRoomCreation("\n$value") { client, attempt ->
+			createRoomReflective(client, attempt, value, null)
+		} ?: return null
+		return object : PreparedDirectChat by prepared {
+			override fun start(): String? =
+				prepared.start()?.takeIf { isEncryptionConfirmed(it) && prepared.isCurrent() }
+		}
+	}
+
+	private fun isEncryptionConfirmed(roomId: String): Boolean {
+		val client = synchronized(this) { loginClient } ?: return false
+		var room: Any? = null
+		return try {
+			room = client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
+			val state = room?.let {
+				invokeCloseableValue(it, "latestEncryptionState", emptyArray(), emptyArray(), {})
+			}
+			(state as? Enum<*>)?.name == "ENCRYPTED"
+		} catch (_: Exception) {
+			false
+		} finally {
+			closeQuietly(room)
+		}
+	}
+
+	private fun prepareRoomCreation(
+		value: String,
+		create: (Any, DirectChatAttempt) -> Unit,
+	): PreparedDirectChat? {
 		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
 		var createdRoomId: String? = null
 		return object : PreparedDirectChat {
@@ -1689,7 +1840,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 							if (!isCurrent()) return null
 							loginClient
 						} ?: return null
-						createDirectRoomReflective(client, value, attempt)
+						create(client, attempt)
 					} catch (e: Exception) {
 						val cause = (e as? InvocationTargetException)?.targetException ?: e
 						attempt.outcome.set(Result.failure(cause))
@@ -1735,7 +1886,12 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
-	private fun createDirectRoomReflective(client: Any, userId: String, attempt: DirectChatAttempt) {
+	private fun createRoomReflective(
+		client: Any,
+		attempt: DirectChatAttempt,
+		name: String?,
+		userId: String?,
+	) {
 		val createRoomParamsClass = Class.forName(CREATE_ROOM_PARAMETERS_CLASS_NAME)
 		val privateVisibility = try {
 			val privateClass = Class.forName(ROOM_VISIBILITY_PRIVATE_CLASS_NAME)
@@ -1749,16 +1905,16 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 		val presetClass = Class.forName(ROOM_PRESET_CLASS_NAME)
 		val preset = presetClass.getMethod("valueOf", String::class.java)
-			.invoke(null, "TRUSTED_PRIVATE_CHAT")
+			.invoke(null, if (userId != null) "TRUSTED_PRIVATE_CHAT" else "PRIVATE_CHAT")
 		val constructor = createRoomParamsClass.constructors.first { it.parameterTypes.size == 13 }
 		val params = constructor.newInstance(
-			null, // name
+			name,
 			null, // topic
 			true, // isEncrypted
-			true, // isDirect
+			userId != null, // isDirect
 			privateVisibility,
 			preset,
-			listOf(userId), // invite
+			userId?.let(::listOf), // invite
 			null, // avatar
 			null, // powerLevelContentOverride
 			null, // joinRuleOverride
@@ -4212,6 +4368,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		val ATTACHMENT_TYPE_NAMES = setOf("File", "Image", "Video", "Audio")
 		val EXPIRED_TOKEN_NAMES = setOf("UnknownToken", "MissingToken")
 		val EXPIRED_TOKEN_CODES = setOf("M_UNKNOWN_TOKEN", "M_MISSING_TOKEN")
+		val INVITE_ID_REGEX = Regex("@[^\\s:\\p{Cntrl}\\p{Cf}\\uFFFD]+:[^\\s\\p{Cntrl}\\p{Cf}\\uFFFD]+")
+		val OFFLINE_ERROR_REGEX =
+			Regex("offline|network|connection|timed? ?out|dns|unreachable|error sending request")
 		val openedStores = HashSet<String>()
 		const val CLIENT_BUILDER_CLASS_NAME = "org.matrix.rustcomponents.sdk.ClientBuilder"
 		const val SQLITE_STORE_BUILDER_CLASS_NAME = "org.matrix.rustcomponents.sdk.SqliteStoreBuilder"

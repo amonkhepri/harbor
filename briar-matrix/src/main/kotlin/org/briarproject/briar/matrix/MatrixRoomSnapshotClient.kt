@@ -21,6 +21,10 @@ interface MatrixRoomSnapshotClient {
 		userId: String,
 	): org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat? = null
 
+	fun prepareCreateGroup(
+		name: String,
+	): org.briarproject.briar.api.connector.ConnectorDirectChatStarter.PreparedDirectChat? = null
+
 	fun prepareAcceptInvitation(
 		roomId: String,
 	): org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter.PreparedAccept? = null

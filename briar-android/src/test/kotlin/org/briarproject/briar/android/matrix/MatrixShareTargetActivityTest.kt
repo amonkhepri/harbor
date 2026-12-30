@@ -100,7 +100,7 @@ class MatrixShareTargetActivityTest {
 		override fun prepareFileSend(threadId: String) =
 			ConnectorFileSender.PreparedFileSend { bytes, fileName, mimeType ->
 				sentFiles.add(SentImage(threadId, bytes.asList(), fileName, mimeType))
-				sendResult
+				sendResult && bytes.asList() != rejectedBytes
 			}
 		var threadLoads = 0
 		var sendResult = true
@@ -1997,7 +1997,7 @@ class MatrixShareTargetActivityTest {
 	}
 
 	/** Answers metadata queries for the shared file; [row] may throw like a broken provider. */
-	private fun namedFile(row: () -> Array<Any?>): Uri {
+	private fun namedFile(row: (Uri) -> Array<Any?>): Uri {
 		val provider = object : ContentProvider() {
 			override fun onCreate() = true
 			override fun query(
@@ -2007,7 +2007,7 @@ class MatrixShareTargetActivityTest {
 				selectionArgs: Array<out String>?,
 				sortOrder: String?,
 			) = MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE))
-				.apply { addRow(row()) }
+				.apply { addRow(row(uri)) }
 			override fun getType(uri: Uri): String? = null
 			override fun insert(uri: Uri, values: ContentValues?): Uri? = null
 			override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
@@ -2253,8 +2253,78 @@ class MatrixShareTargetActivityTest {
 		listOf("file:///synthetic/image.png", own).forEach {
 			assertTrue(show(batchShare(batchUris(1) + Uri.parse(it))).isFinishing)
 		}
-		assertTrue(show(batchShare(batchUris(2)).setType("application/pdf")).isFinishing)
 		assertTrue(connector.sentImages.isEmpty())
+	}
+
+	private fun documents(uris: List<Uri>) = batchShare(uris).setType("application/pdf")
+
+	@Test fun documentBatchesRequireOneToFiveForeignStreamsWithoutText() {
+		assertFalse(show(documents(batchUris(5))).isFinishing)
+		assertTrue(show(documents(emptyList())).isFinishing)
+		assertTrue(show(documents(batchUris(6))).isFinishing)
+		val own = "content://${application.packageName}.connector.fileprovider/a.pdf"
+		for (uri in listOf("file:///synthetic/a.pdf", own)) {
+			assertTrue(show(documents(batchUris(1) + Uri.parse(uri))).isFinishing)
+		}
+		assertTrue(show(documents(batchUris(2)).putExtra(Intent.EXTRA_TEXT, "text")).isFinishing)
+	}
+
+	@Test fun documentBatchFiltersFollowConnectorGate() {
+		for (type in listOf("application/pdf", "text/csv", "audio/mpeg", "video/mp4")) {
+			val intent = Intent(Intent.ACTION_SEND_MULTIPLE).setType(type)
+				.setPackage(application.packageName)
+			val handlers = application.packageManager.queryIntentActivities(intent, 0)
+			assertEquals(
+				type,
+				BuildConfig.MATRIX_CONNECTOR_ENABLED,
+				handlers.any { it.activityInfo.name == MatrixShareTargetActivity::class.java.name },
+			)
+		}
+	}
+
+	@Test
+	@Config(application = LifecycleApplication::class)
+	fun documentsConfirmNamesTogetherAndRetryOnlyUnreadableAndRejectedFiles() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val first = namedFile { arrayOf("../private/${it.lastPathSegment}.pdf", null) }
+		val uris = listOf(first, first.buildUpon().path("2").build(), first.buildUpon().path("3").build())
+		var readable = false
+		uris.forEachIndexed { index, uri ->
+			shadowOf(application.contentResolver).registerInputStreamSupplier(uri) {
+				if (index == 1 && !readable) throw SecurityException("synthetic")
+				byteArrayOf(index.toByte()).inputStream()
+			}
+		}
+		connector.rejectedBytes = listOf<Byte>(2)
+		val controller = launchImage(Uri.EMPTY, intent = documents(uris))
+		val activity = controller.get()
+		shadowOf(rooms(activity)).performItemClick(0)
+		shadowOf(activity.mainLooper).idle()
+		val message = confirmMessage(activity)
+		assertTrue(message.contains("1.pdf\n2.pdf\n3.pdf"))
+		assertFalse(message.contains("private"))
+		assertTrue(connector.sentFiles.isEmpty())
+		confirmSelectedRoom(activity)
+		fun attempts() = connector.sentFiles.map { it.bytes.single().toInt() }
+		assertEquals(listOf(0, 2), attempts())
+		controller.recreate()
+		val restored = controller.get()
+		shadowOf(restored.mainLooper).idle()
+		assertEquals(
+			restored.resources.getQuantityString(R.plurals.matrix_share_files_failed, 3, 2, 3),
+			imageDialogText(restored),
+		)
+		readable = true
+		connector.rejectedBytes = null
+		restored.getImageDialog()!!.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+		shadowOf(restored.mainLooper).idle()
+		assertEquals(listOf(0, 2, 1, 2), attempts())
+		assertTrue(
+			connector.sentFiles.all {
+				it.fileName == "document" && it.mimeType == "application/pdf"
+			},
+		)
+		assertTrue(restored.isFinishing)
 	}
 
 	@Test fun multipleShareRefusesElementsThatAreNotUris() {

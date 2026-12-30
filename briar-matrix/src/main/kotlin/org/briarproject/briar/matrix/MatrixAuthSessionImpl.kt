@@ -149,6 +149,14 @@ class MatrixAuthSessionImpl(
 	}
 
 	@Synchronized
+	override fun prepareCreateGroup(name: String): (() -> String?)? {
+		if (getSnapshot().authState != MatrixAuthState.READY) return null
+		val creator = (loginClient as? MatrixRoomSnapshotClient)?.prepareCreateGroup(name) ?: return null
+		val generation = sessionGeneration
+		return { if (isCurrentSession(generation) && creator.isCurrent()) creator.start() else null }
+	}
+
+	@Synchronized
 	private fun isCurrentSession(generation: Long): Boolean =
 		getSnapshot().authState == MatrixAuthState.READY && sessionGeneration == generation
 

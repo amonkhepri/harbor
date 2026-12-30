@@ -957,6 +957,38 @@ class MatrixSetupViewModelTest {
 		assertEquals(comparing, model.state.value!!.verificationState)
 	}
 
+	@Test fun expiryDuringJoinClearsVerificationAcrossPasswordLogin() {
+		val session = Session().apply { restored = true }
+		val queue = QueueExecutor()
+		val main = QueueExecutor()
+		val model = MatrixSetupViewModel(session, queue, true, main)
+		model.start()
+		queue.runNext()
+		model.startVerification()
+		queue.runNext()
+		main.runNext()
+		session.deviceTrust = MatrixDeviceTrustState.VERIFIED
+		session.lastVerificationListener!!.invoke(MatrixVerificationState.Verified)
+		main.runNext()
+		assertEquals(MatrixDeviceTrustState.VERIFIED, model.state.value!!.deviceTrustState)
+
+		model.joinRoom("#room:example.org")
+		session.current = session.current.copy(authState = MatrixAuthState.CREDENTIAL_ENTRY)
+		queue.runNext()
+		val expired = model.state.value!!
+		assertEquals(MatrixSetupStep.CREDENTIALS, setupStep(expired.snapshot!!))
+		assertEquals(MatrixDeviceTrustState.UNVERIFIED, expired.deviceTrustState)
+		assertEquals(MatrixVerificationState.Idle, expired.verificationState)
+
+		session.deviceTrust = MatrixDeviceTrustState.UNVERIFIED
+		model.submitCredentials("user", "password")
+		queue.runNext()
+		val signedIn = model.state.value!!
+		assertEquals(MatrixSetupStep.READY, setupStep(signedIn.snapshot!!))
+		assertEquals(MatrixDeviceTrustState.UNVERIFIED, signedIn.deviceTrustState)
+		assertEquals(MatrixVerificationState.Idle, signedIn.verificationState)
+	}
+
 	@Test fun joinRoomSuccessWhileVerificationTransitionsToVerifiedPreservesVerifiedStateAndTrust() {
 		val session = Session().apply { restored = true }
 		val bgQueue = QueueExecutor()

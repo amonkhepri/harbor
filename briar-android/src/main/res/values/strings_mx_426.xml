@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_record_video">Record video</string>
+	<string name="connector_video_permission">Camera permission is needed to record video.</string>
+	<string name="connector_video_failed">Could not record video.</string>
+	<string name="connector_video_large">Video is too large to send. Try a shorter recording.</string>
+</resources>

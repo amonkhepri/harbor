@@ -3650,6 +3650,7 @@ class ConnectorConversationActivityTest {
 		assertTrue(menuItem.isVisible)
 
 		val expectedPdfUri = registerViewerForFile(activity, reportFile, "application/pdf")
+		val expectedNotesUri = registerViewerForFile(activity, notesFile, "text/plain")
 		registerViewerForFile(activity, elfFile, "text/plain")
 
 		assertTrue(menuItem.invoke())
@@ -3657,12 +3658,13 @@ class ConnectorConversationActivityTest {
 		val dialog = activity.activeDownloadedFilesDialog!!
 		assertTrue(dialog.isShowing)
 		val listView = dialog.listView!!
-		assertEquals(3, listView.count)
+		assertEquals(4, listView.count)
 		val labels = (0 until listView.count).map { listView.adapter.getItem(it).toString() }
 		assertTrue(labels[0].startsWith("report.pdf"))
 		assertFalse(labels[0].contains(".."))
 		assertTrue(labels[1].startsWith("disguised.txt"))
-		assertTrue(labels[2].startsWith("notes.txt"))
+		assertTrue(labels[2].startsWith("pic.jpg"))
+		assertTrue(labels[3].startsWith("notes.txt"))
 
 		// Selecting the safe PDF routes through FileProvider chooser without fetching.
 		shadowOf(activity).clearNextStartedActivities()
@@ -3689,6 +3691,18 @@ class ConnectorConversationActivityTest {
 		elfList.performItemClick(elfList.getChildAt(1), 1, elfList.adapter.getItemId(1))
 		ShadowLooper.idleMainLooper()
 		assertNull(shadowOf(activity).nextStartedActivity)
+		assertTrue(fetched.isEmpty())
+
+		// The photo shifts notes.txt to the fourth row. It must still open its own file.
+		assertTrue(menuItem.invoke())
+		ShadowLooper.idleMainLooper()
+		val notesList = activity.activeDownloadedFilesDialog!!.listView!!
+		notesList.performItemClick(notesList.getChildAt(3), 3, notesList.adapter.getItemId(3))
+		ShadowLooper.idleMainLooper()
+		val chooser = shadowOf(activity).nextStartedActivity
+		assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+		val notesIntent = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+		assertEquals(expectedNotesUri, notesIntent.data)
 		assertTrue(fetched.isEmpty())
 
 		activity.clearOwnedDownloads()

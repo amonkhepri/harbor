@@ -1,5 +1,7 @@
 package org.briarproject.briar.matrix
 
+import org.briarproject.briar.api.connector.ConnectorRoomInviter
+import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.bramble.api.system.Clock
@@ -12,6 +14,8 @@ import org.briarproject.briar.api.connector.ConnectorImageSender
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageDeleter
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
+import org.briarproject.briar.api.connector.ConnectorMessageReporter
+import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResult
 import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
@@ -77,6 +81,8 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	private val maxInvitations: Int = DEFAULT_INVITATION_LIMIT,
 ) : MatrixConnector,
 	ConnectorRoomMembers,
+	ConnectorRoomInviter,
+	ConnectorMessageReporter,
 	org.briarproject.briar.api.connector.ConnectorRoomNotifications,
 	ConnectorTextSender,
 	ConnectorReplySender,
@@ -130,6 +136,32 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
 			override fun loadMembers(limit: Int) =
 				if (isCurrent()) prepared.loadMembers(limit)?.takeIf { isCurrent() } else null
+		}
+	}
+
+	override fun prepareRoomInvite(threadId: String): ConnectorRoomInviter.PreparedInvite? {
+		if (!isAuthorized()) return null
+		val inviter = (roomSnapshotClient as? ConnectorRoomInviter)
+			?: (messageSendClient as? ConnectorRoomInviter) ?: return null
+		val prepared = inviter.prepareRoomInvite(threadId) ?: return null
+		return object : ConnectorRoomInviter.PreparedInvite {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun invite(userId: String) =
+				prepared.takeIf { isCurrent() }?.invite(userId)?.takeIf { isCurrent() }
+					?: InviteResult.SESSION_LOST
+		}
+	}
+
+	override fun prepareReport(threadId: String): ConnectorMessageReporter.PreparedReport? {
+		if (!isAuthorized()) return null
+		val reporter = (roomSnapshotClient as? ConnectorMessageReporter)
+			?: (messageSendClient as? ConnectorMessageReporter) ?: return null
+		val prepared = reporter.prepareReport(threadId) ?: return null
+		return object : ConnectorMessageReporter.PreparedReport {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun report(messageId: String, reason: String?) =
+				prepared.takeIf { isCurrent() }?.report(messageId, reason)?.takeIf { isCurrent() }
+					?: ReportResult.SESSION_LOST
 		}
 	}
 

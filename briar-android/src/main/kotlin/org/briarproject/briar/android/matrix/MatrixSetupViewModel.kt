@@ -45,6 +45,7 @@ internal data class MatrixSetupState(
 	val busy: Boolean = false,
 	val actionFailed: Boolean = false,
 	val directChatFailed: Boolean = false,
+	val groupFailed: Boolean = false,
 	val logoutFailed: Boolean = false,
 	val started: Boolean = false,
 	val roomJoined: Boolean = false,
@@ -60,6 +61,7 @@ internal class MatrixSetupViewModel(
 	private val mainExecutor: Executor = Executor { command ->
 		androidx.arch.core.executor.ArchTaskExecutor.getInstance().postToMainThread(command)
 	},
+	private val onSignOut: () -> Unit = {},
 ) : ViewModel() {
 	private val mutableState = MutableLiveData(MatrixSetupState())
 	val state: LiveData<MatrixSetupState> = mutableState
@@ -120,6 +122,15 @@ internal class MatrixSetupViewModel(
 			return
 		}
 		runAction(joiningRoom = true) { check(join?.invoke() == true) }
+	}
+
+	fun createGroup(name: String) {
+		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
+		val create = runCatching { session.prepareCreateGroup(name) }.getOrNull()
+		var createdRoomId: String? = null
+		runAction(creatingGroup = true, openingRoomId = { createdRoomId }) {
+			createdRoomId = checkNotNull(create?.invoke())
+		}
 	}
 
 	fun clearOpenedRoom() {
@@ -296,6 +307,7 @@ internal class MatrixSetupViewModel(
 				// On the main thread, so it cannot interleave with a pending alert post.
 				mainExecutor.execute { MatrixPostedNotifications.cancelAll() }
 			} finally {
+				onSignOut()
 				ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID)
 			}
 		}
@@ -315,6 +327,7 @@ internal class MatrixSetupViewModel(
 		startingSession: Boolean = false,
 		joiningRoom: Boolean = false,
 		openingRoomId: (() -> String?)? = null,
+		creatingGroup: Boolean = false,
 		action: () -> Unit,
 	) {
 		if (!enabled || state.value?.busy == true) return
@@ -329,6 +342,7 @@ internal class MatrixSetupViewModel(
 				directChatFailed = false,
 				logoutFailed = false,
 				roomJoined = false,
+				groupFailed = false,
 				openedRoomId = null,
 			)
 		try {
@@ -345,22 +359,24 @@ internal class MatrixSetupViewModel(
 					if (snapshot.errorDetail != RecoverableErrorDetail.NONE) {
 						LOG.warning("Matrix setup failed: step=$step detail=${snapshot.errorDetail}")
 					}
+					val ready = !reconcileLogoutFailure && setupStep(snapshot) == MatrixSetupStep.READY
+					val keepVerification = ready && previous.snapshot?.authState == MatrixAuthState.READY
 					MatrixSetupState(
 						snapshot,
 						started = true,
 						roomJoined = joiningRoom,
 						openedRoomId = openingRoomId?.invoke(),
-						deviceTrustState = if (reconcileLogoutFailure) {
-							MatrixDeviceTrustState.UNVERIFIED
-						} else if (current.deviceTrustState == MatrixDeviceTrustState.VERIFIED) {
-							MatrixDeviceTrustState.VERIFIED
-						} else {
-							trust ?: current.deviceTrustState
+						deviceTrustState = when {
+							!ready -> MatrixDeviceTrustState.UNVERIFIED
+							!keepVerification -> trust ?: MatrixDeviceTrustState.UNVERIFIED
+							current.deviceTrustState == MatrixDeviceTrustState.VERIFIED ->
+								MatrixDeviceTrustState.VERIFIED
+							else -> trust ?: current.deviceTrustState
 						},
-						verificationState = if (reconcileLogoutFailure) {
-							MatrixVerificationState.Idle
-						} else {
+						verificationState = if (keepVerification) {
 							current.verificationState
+						} else {
+							MatrixVerificationState.Idle
 						},
 					)
 				} catch (e: Exception) {
@@ -389,7 +405,7 @@ internal class MatrixSetupViewModel(
 						failureState(
 							current.copy(started = stillStarted),
 							directChatFailed = openingRoomId != null,
-						)
+						).copy(groupFailed = creatingGroup)
 					}
 				}
 				mutableState.postValue(result)
@@ -411,7 +427,7 @@ internal class MatrixSetupViewModel(
 			mutableState.value = failureState(
 				stateToFail,
 				directChatFailed = openingRoomId != null,
-			).copy(logoutFailed = reconcileLogoutFailure)
+			).copy(logoutFailed = reconcileLogoutFailure, groupFailed = creatingGroup)
 		}
 	}
 

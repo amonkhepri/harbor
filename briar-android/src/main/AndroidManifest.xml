@@ -196,6 +196,10 @@
 				<action android:name="android.intent.action.SEND_MULTIPLE" />
 				<category android:name="android.intent.category.DEFAULT" />
 				<data android:mimeType="image/*" />
+				<data android:mimeType="application/*" />
+				<data android:mimeType="audio/*" />
+				<data android:mimeType="video/*" />
+				<data android:mimeType="text/*" />
 			</intent-filter>
 		</activity>
 		<activity
@@ -605,6 +609,10 @@
 			<action android:name="android.intent.action.VIEW" />
 			<data android:scheme="http" />
 		</intent>
+		<intent>
+			<action android:name="android.intent.action.VIEW" />
+			<data android:scheme="geo" />
+		</intent>
 		<!-- white-listing the intents below does not seem necessary,
 		but they are still included in case modified Android versions require it -->
 		<intent>
@@ -619,6 +627,9 @@
 		</intent>
 		<intent>
 			<action android:name="android.media.action.IMAGE_CAPTURE" />
+		</intent>
+		<intent>
+			<action android:name="android.provider.MediaStore.RECORD_SOUND" />
 		</intent>
 	</queries>
 

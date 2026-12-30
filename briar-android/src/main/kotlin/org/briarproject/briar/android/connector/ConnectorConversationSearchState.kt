@@ -188,12 +188,16 @@ internal data class ConnectorConversationSearchState(
 		return rows.indexOfFirst { it is ConnectorConversationRow.Message && it.rowId == id }
 	}
 
+	/** First match range in [rawBody] under this search's active query options, or null. */
+	fun matchRangeIn(rawBody: String): IntRange? =
+		if (query.isEmpty()) null else rawBody.matchRange(query, wholeWord, matchCase, acrossLines)
+
 	/** Phrase matching only: the selected text body's match, or null when there is none to mark. */
 	fun highlight(messages: List<ConnectorConversationMessageItem>): ConnectorSearchHighlight? {
 		if (!acrossLines || query.isEmpty()) return null
 		val item = messages.firstOrNull { it.stableId == selectedId } ?: return null
 		if (item.type != ConnectorMessageType.TEXT) return null
-		val range = item.text.matchRange(query, wholeWord, matchCase, acrossLines) ?: return null
+		val range = matchRangeIn(item.text) ?: return null
 		return ConnectorSearchHighlight(item.stableId, range)
 	}
 

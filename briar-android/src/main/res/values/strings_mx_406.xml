@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_downloaded_kind_all">All</string>
+	<string name="matrix_downloaded_kind_images">Images</string>
+	<string name="matrix_downloaded_kind_other">Other</string>
+</resources>

@@ -108,6 +108,20 @@
 			android:layout_height="wrap_content"
 			android:text="@string/matrix_join_room"
 			android:visibility="gone" />
+		<EditText
+			android:id="@+id/matrixGroupName"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:hint="@string/matrix_group_name"
+			android:inputType="textCapSentences"
+			android:maxLength="100"
+			android:visibility="gone" />
+		<Button
+			android:id="@+id/matrixCreateGroup"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_create_group"
+			android:visibility="gone" />
 		<TextView
 			android:id="@+id/matrixDeviceTrust"
 			android:layout_width="match_parent"

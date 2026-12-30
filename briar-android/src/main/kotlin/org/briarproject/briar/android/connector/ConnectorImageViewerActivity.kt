@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -203,13 +204,35 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
 		if (BuildConfig.MATRIX_CONNECTOR_ENABLED &&
+			event.hasModifiers(KeyEvent.META_CTRL_ON) &&
+			event.repeatCount == 0
+		) {
+			val state = viewer.image.value
+			if (keyCode == KeyEvent.KEYCODE_C && state is ImageState.Loaded) {
+				copyImage(state.mimeType)
+				return true
+			}
+			if (keyCode == KeyEvent.KEYCODE_S && offersImageSave(state, stagedSource())) {
+				saveCopy((state as? ImageState.Loaded)?.mimeType)
+				return true
+			}
+		}
+		if (BuildConfig.MATRIX_CONNECTOR_ENABLED &&
 			loaded != null &&
 			event.hasNoModifiers() &&
 			event.repeatCount == 0
 		) {
+			val photo: PhotoView = findViewById(R.id.connectorImageView)
 			when (keyCode) {
 				KeyEvent.KEYCODE_R -> viewer.rotateQuarterTurn()
-				KeyEvent.KEYCODE_0 -> findViewById<PhotoView>(R.id.connectorImageView).fitImage()
+				KeyEvent.KEYCODE_0 -> photo.fitImage()
+				KeyEvent.KEYCODE_PLUS,
+				KeyEvent.KEYCODE_EQUALS,
+				KeyEvent.KEYCODE_NUMPAD_ADD,
+				-> photo.zoomStep(zoomIn = true)
+				KeyEvent.KEYCODE_MINUS,
+				KeyEvent.KEYCODE_NUMPAD_SUBTRACT,
+				-> photo.zoomStep(zoomIn = false)
 				else -> return super.onKeyDown(keyCode, event)
 			}
 			return true
@@ -228,6 +251,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			addBackdropOptions(menu, loaded)
 			menu.addImageDetails(this, loaded)
 			menu.addImageShare(viewer.image.value as? ImageState.Loaded, ::shareImage)
+			menu.addImageOpenWith(viewer.image.value as? ImageState.Loaded, ::openImageWith)
 			menu.addImageCopy(viewer.image.value as? ImageState.Loaded, ::copyImage)
 			menu.addImageSave(viewer.image.value, stagedSource(), ::saveCopy)
 		}
@@ -316,6 +340,9 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	private fun attachmentName(staged: File) = staged.name.replaceFirst(STAGING_PREFIX, "")
 
+	/** Opens the staged file in another app for viewing, without the viewer's rotation. */
+	internal fun openImageWith(mimeType: String?) = withSharableImage(mimeType, action = ::viewImage)
+
 	/** Shares the staged file as downloaded, without the viewer's rotation. */
 	internal fun shareImage(mimeType: String?) = withSharableImage(mimeType, action = ::sendImage)
 
@@ -350,15 +377,27 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		}.onFailure { showShareError(R.string.error_start_activity) }
 	}
 
-	private fun sendImage(source: File, type: String) {
+	private fun viewImage(source: File, type: String) =
+		launchChooser(source, getString(R.string.matrix_image_open_with)) { uri ->
+			val viewType = if (type.startsWith("image/")) type else "image/*"
+			val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, viewType)
+			val handled = view.resolveActivity(packageManager) != null ||
+				packageManager.queryIntentActivities(view, 0).isNotEmpty()
+			if (handled) view else null
+		}
+
+	private fun sendImage(source: File, type: String) = launchChooser(source, null) { uri ->
+		Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri)
+	}
+
+	private fun launchChooser(source: File, title: CharSequence?, build: (Uri) -> Intent?) {
 		if (!source.isFile) return showShareError(R.string.connector_downloaded_file_unavailable)
 		try {
 			val uri = providerUri(source)
-			val send = Intent(Intent.ACTION_SEND).setType(type)
-				.putExtra(Intent.EXTRA_STREAM, uri)
-				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-			send.clipData = ClipData.newRawUri(null, uri)
-			val chooser = Intent.createChooser(send, null)
+			val target = build(uri) ?: return showShareError(R.string.error_start_activity)
+			target.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			target.clipData = ClipData.newRawUri(null, uri)
+			val chooser = Intent.createChooser(target, title)
 				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 			startActivity(chooser)
 		} catch (e: ActivityNotFoundException) {
@@ -473,6 +512,21 @@ internal fun PhotoView.showImage(bitmap: Bitmap?) {
 /** Undoes pinch zoom and pan so every edge of the image is on screen again. */
 internal fun PhotoView.fitImage() = setScale(minimumScale, false)
 
+/** Moves one configured zoom level in or out, stopping at either end. */
+internal fun PhotoView.zoomStep(zoomIn: Boolean) {
+	// A pinch can leave the scale anywhere between the configured levels.
+	val current = scale
+	// Animated zoom can finish slightly above or below the requested level.
+	val tolerance = 0.001f
+	val target = when {
+		zoomIn && current < mediumScale - tolerance -> mediumScale
+		zoomIn -> maximumScale
+		current > mediumScale + tolerance -> mediumScale
+		else -> minimumScale
+	}
+	if (target != current) setScale(target, false)
+}
+
 internal fun Menu.addImageFit(image: ImageState.Loaded?, onFit: () -> Unit) {
 	if (image == null) return
 	add(R.string.matrix_image_fit).apply {
@@ -490,17 +544,7 @@ internal fun Menu.addImageZoom(photo: PhotoView) {
 	fun addStep(label: Int, zoomIn: Boolean) {
 		add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
 			if (photo.drawable == null) return@setOnMenuItemClickListener false
-			// A pinch can leave the scale anywhere between the configured levels.
-			val current = photo.scale
-			// Animated zoom can finish slightly above or below the requested level.
-			val tolerance = 0.001f
-			val target = when {
-				zoomIn && current < photo.mediumScale - tolerance -> photo.mediumScale
-				zoomIn -> photo.maximumScale
-				current > photo.mediumScale + tolerance -> photo.mediumScale
-				else -> photo.minimumScale
-			}
-			if (target != current) photo.setScale(target, false)
+			photo.zoomStep(zoomIn)
 			true
 		}
 	}
@@ -539,6 +583,15 @@ internal fun Menu.addImageBackdrop(
 	}
 }
 
+internal fun Menu.addImageOpenWith(image: ImageState.Loaded?, onOpenWith: (String?) -> Unit) {
+	if (image == null) return
+	val label = R.string.matrix_image_open_with
+	add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
+		onOpenWith(image.mimeType)
+		true
+	}
+}
+
 internal fun Menu.addImageShare(image: ImageState.Loaded?, onShare: (String?) -> Unit) {
 	if (image == null) return
 	add(R.string.share_button).setOnMenuItemClickListener {
@@ -556,9 +609,12 @@ internal fun Menu.addImageCopy(image: ImageState.Loaded?, onCopy: (String?) -> U
 }
 
 /** An image that failed to decode can still be saved, as long as its staged file exists. */
+private fun offersImageSave(state: ImageState?, source: File?) =
+	state is ImageState.Loaded || (state is ImageState.Failed && source?.isFile == true)
+
 internal fun Menu.addImageSave(state: ImageState?, source: File?, onSave: (String?) -> Unit) {
+	if (!offersImageSave(state, source)) return
 	val image = state as? ImageState.Loaded
-	if (image == null && (state !is ImageState.Failed || source?.isFile != true)) return
 	add(R.string.connector_file_save_copy).setOnMenuItemClickListener {
 		onSave(image?.mimeType)
 		true
