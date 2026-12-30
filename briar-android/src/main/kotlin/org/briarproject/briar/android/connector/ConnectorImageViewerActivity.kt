@@ -18,6 +18,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.KeyboardShortcutGroup
+import android.view.KeyboardShortcutInfo
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -28,6 +30,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
@@ -393,6 +396,36 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			return true
 		}
 		return super.onKeyDown(keyCode, event)
+	}
+
+	/** Mirrors the conditions in [onKeyDown], so only keys that would act are listed. */
+	@RequiresApi(Build.VERSION_CODES.N)
+	override fun onProvideKeyboardShortcuts(
+		data: MutableList<KeyboardShortcutGroup>,
+		menu: Menu?,
+		deviceId: Int,
+	) {
+		super.onProvideKeyboardShortcuts(data, menu, deviceId)
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
+		val state = viewer.image.value
+		val items = mutableListOf<KeyboardShortcutInfo>()
+		fun add(label: Int, key: Int, modifiers: Int = 0) =
+			items.add(KeyboardShortcutInfo(getString(label), key, modifiers))
+		if (loaded != null) {
+			add(R.string.matrix_image_rotate, KeyEvent.KEYCODE_R)
+			add(R.string.matrix_image_fit, KeyEvent.KEYCODE_0)
+			add(R.string.matrix_image_zoom_in, KeyEvent.KEYCODE_PLUS)
+			add(R.string.matrix_image_zoom_out, KeyEvent.KEYCODE_MINUS)
+		}
+		if (state is ImageState.Loaded) {
+			add(R.string.matrix_image_copy, KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON)
+		}
+		if (offersImageSave(state, stagedSource())) {
+			add(R.string.connector_file_save_copy, KeyEvent.KEYCODE_S, KeyEvent.META_CTRL_ON)
+		}
+		if (items.isNotEmpty()) {
+			data.add(KeyboardShortcutGroup(getString(R.string.matrix_image_shortcuts), items))
+		}
 	}
 
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
