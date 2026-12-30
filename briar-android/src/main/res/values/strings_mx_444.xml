@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<item name="connectorForwardSortByName" type="id" />
+	<string name="connector_forward_sort_by_name">Sort by name</string>
+</resources>

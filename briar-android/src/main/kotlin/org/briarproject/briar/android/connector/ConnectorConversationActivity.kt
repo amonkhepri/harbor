@@ -642,6 +642,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_FORWARD_SERVER = "forwardServer"
 		private const val STATE_FORWARD_DIRECT = "forwardDirect"
 		private const val STATE_FORWARD_ENCRYPTED_ONLY = "forwardEncryptedOnly"
+		private const val STATE_FORWARD_SORT_BY_NAME = "forwardSortByName"
 
 		private fun emptyTextForState(state: ConnectorConversationAvailabilityState): Int = when (state) {
 			LOADING ->
@@ -1379,6 +1380,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					null
 				},
 				state.getBoolean(STATE_FORWARD_ENCRYPTED_ONLY, false),
+				state.getBoolean(STATE_FORWARD_SORT_BY_NAME, false),
 			)
 		}
 		takeRetainedDownloads()
@@ -1786,6 +1788,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			outState.putString(STATE_FORWARD_SERVER, filters.server)
 			filters.direct?.let { outState.putBoolean(STATE_FORWARD_DIRECT, it) }
 			outState.putBoolean(STATE_FORWARD_ENCRYPTED_ONLY, filters.encryptedOnly)
+			outState.putBoolean(STATE_FORWARD_SORT_BY_NAME, filters.sortByName)
 		}
 		replyTarget?.let {
 			outState.putString(STATE_REPLY_TO_ID, it.messageId)
