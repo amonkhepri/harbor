@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
@@ -33,6 +34,7 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.preference.PreferenceManager
+import androidx.print.PrintHelper
 import com.github.chrisbanes.photoview.PhotoView
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.BuildConfig
@@ -250,6 +252,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
 			addBackdropOptions(menu, loaded)
 			menu.addImageDetails(this, loaded)
+			menu.addImagePrint(this) { loaded }
 			menu.addImageShare(viewer.image.value as? ImageState.Loaded, ::shareImage)
 			menu.addImageOpenWith(viewer.image.value as? ImageState.Loaded, ::openImageWith)
 			menu.addImageCopy(viewer.image.value as? ImageState.Loaded, ::copyImage)
@@ -588,6 +591,25 @@ internal fun Menu.addImageOpenWith(image: ImageState.Loaded?, onOpenWith: (Strin
 	val label = R.string.matrix_image_open_with
 	add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
 		onOpenWith(image.mimeType)
+		true
+	}
+}
+
+internal fun Menu.addImagePrint(context: Context, current: () -> ImageState.Loaded?) {
+	if (current() == null ||
+		!context.packageManager.hasSystemFeature(PackageManager.FEATURE_PRINTING)
+	) {
+		return
+	}
+	add(R.string.matrix_image_print).setOnMenuItemClickListener {
+		val bitmap = current()?.bitmap ?: return@setOnMenuItemClickListener false
+		try {
+			PrintHelper(context).apply {
+				scaleMode = PrintHelper.SCALE_MODE_FIT
+			}.printBitmap(context.getString(R.string.connector_message_photo), bitmap)
+		} catch (e: RuntimeException) {
+			Toast.makeText(context, R.string.matrix_image_print_failed, Toast.LENGTH_SHORT).show()
+		}
 		true
 	}
 }
