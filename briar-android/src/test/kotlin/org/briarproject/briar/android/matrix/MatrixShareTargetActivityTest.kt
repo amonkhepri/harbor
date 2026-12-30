@@ -40,6 +40,8 @@ import org.mockito.Mockito.verify
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.connector.ConnectorRoomShortcut
+import org.briarproject.briar.android.connector.RoomPinnedReceiver
+import org.mockito.ArgumentMatchers.any
 import org.mockito.ArgumentMatchers.argThat
 import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.never
@@ -2623,6 +2625,38 @@ class MatrixShareTargetActivityTest {
 		val left = show(direct)
 		assertNull(left.getActiveConfirmDialog())
 		assertEquals(left.getString(R.string.matrix_share_selected_room_unavailable), status(left))
+	}
+
+	@Test
+	@Config(sdk = [30])
+	fun pinConfirmedAfterSignOutIsNeverPublished() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val manager = mock(ShortcutManager::class.java)
+		val context = shortcutContext(manager)
+		`when`(manager.isRequestPinShortcutSupported).thenReturn(true)
+		`when`(manager.maxShortcutCountPerActivity).thenReturn(4)
+		val requested = mutableListOf<ShortcutInfo>()
+		`when`(manager.requestPinShortcut(any(), any())).thenAnswer {
+			requested.add(it.getArgument(0))
+		}
+		val threadId = "!garden:example.org"
+		ConnectorRoomShortcut.request(context, threadId, "Garden")
+		ConnectorRoomShortcut.disableAll(context)
+		// The launcher accepts the pin only now.
+		val late = requested.single()
+		`when`(manager.pinnedShortcuts).thenReturn(listOf(late))
+		RoomPinnedReceiver().onReceive(context, Intent())
+		verify(manager, never()).addDynamicShortcuts(argThat { true })
+		verify(manager).disableShortcuts(listOf(late.id), "Signed out of Matrix")
+		val direct = Intent().putExtra(Intent.EXTRA_SHORTCUT_ID, late.id)
+		assertNull(ConnectorRoomShortcut.sharedRoom(context, direct))
+
+		// Pinning again in a later session publishes the room.
+		ConnectorRoomShortcut.request(context, threadId, "Garden")
+		`when`(manager.pinnedShortcuts).thenReturn(listOf(requested.last()))
+		RoomPinnedReceiver().onReceive(context, Intent())
+		verify(manager).addDynamicShortcuts(argThat { it.single().id == late.id })
+		assertEquals(threadId, ConnectorRoomShortcut.sharedRoom(context, direct))
 	}
 
 	@Test fun beforeAndroidTenPinsStayOnTheLauncherOnly() {
