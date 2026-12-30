@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_forward_warning_not_encrypted">Warning: this room is not encrypted.</string>
+	<string name="connector_forward_warning_encryption_unknown">Warning: encryption is not confirmed for this room.</string>
+</resources>

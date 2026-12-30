@@ -412,9 +412,16 @@ internal object ConnectorForwardTargetPicker {
 	): AlertDialog {
 		var handled = false
 		val question = context.getString(R.string.connector_forward_confirm_message, confirmName(target))
+		// The warning precedes the preview so long messages cannot push it out of view.
+		val warning = when (target.isEncrypted) {
+			true -> null
+			false -> context.getString(R.string.connector_forward_warning_not_encrypted)
+			null -> context.getString(R.string.connector_forward_warning_encryption_unknown)
+		}
+		val message = listOfNotNull(question, warning, messageText?.let(::preview)).joinToString("\n\n")
 		return AlertDialog.Builder(context, R.style.BriarDialogTheme)
 			.setTitle(R.string.connector_conversation_forward)
-			.setMessage(if (messageText == null) question else "$question\n\n${preview(messageText)}")
+			.setMessage(message)
 			.setPositiveButton(R.string.connector_conversation_forward) { _, _ ->
 				if (!handled) {
 					handled = true
