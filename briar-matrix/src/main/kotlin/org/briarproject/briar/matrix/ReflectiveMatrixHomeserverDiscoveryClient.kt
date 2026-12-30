@@ -1631,7 +1631,18 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	override fun sendReplyMessage(roomId: String, inReplyToEventId: String, text: String): Boolean =
 		inReplyToEventId.isNotBlank() && sendText(roomId, text, inReplyToEventId)
 
-	private fun sendText(roomId: String, text: String, inReplyToEventId: String?): Boolean {
+	/** MX-466: like [sendTextMessage] or [sendReplyMessage], with `MessageType.Emote` content. */
+	@Synchronized
+	override fun sendEmoteMessage(roomId: String, inReplyToEventId: String?, text: String): Boolean =
+		inReplyToEventId?.isBlank() != true &&
+			sendText(roomId, text, inReplyToEventId, emote = true)
+
+	private fun sendText(
+		roomId: String,
+		text: String,
+		inReplyToEventId: String?,
+		emote: Boolean = false,
+	): Boolean {
 		val client = loginClient ?: return false
 		var room: Any? = null
 		var timeline: Any? = null
@@ -1647,7 +1658,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			val loadedTimeline =
 				invokeCloseableValue(room, "timeline", emptyArray(), emptyArray(), ::closeQuietly)
 			timeline = loadedTimeline
-			val createdContent = createTextContent(loadedTimeline, text)
+			val createdContent = createTextContent(loadedTimeline, text, emote)
 			content = createdContent
 			val contentClass = Class.forName(ROOM_MESSAGE_EVENT_CONTENT_CLASS_NAME)
 			if (inReplyToEventId == null) {
@@ -1683,12 +1694,15 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
-	private fun createTextContent(timeline: Any, text: String): Any {
+	private fun createTextContent(timeline: Any, text: String, emote: Boolean = false): Any {
 		val formattedBodyClass = Class.forName(FORMATTED_BODY_CLASS_NAME)
-		val textContent = Class.forName(TEXT_MESSAGE_CONTENT_CLASS_NAME)
+		val contentName =
+			if (emote) EMOTE_MESSAGE_CONTENT_CLASS_NAME else TEXT_MESSAGE_CONTENT_CLASS_NAME
+		val typeName = if (emote) MESSAGE_TYPE_EMOTE_CLASS_NAME else MESSAGE_TYPE_TEXT_CLASS_NAME
+		val textContent = Class.forName(contentName)
 			.getConstructor(String::class.java, formattedBodyClass)
 			.newInstance(text, null)
-		val messageType = Class.forName(MESSAGE_TYPE_TEXT_CLASS_NAME)
+		val messageType = Class.forName(typeName)
 			.getConstructor(textContent.javaClass)
 			.newInstance(textContent)
 		return timeline.javaClass
@@ -4525,6 +4539,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		const val TEXT_MESSAGE_CONTENT_CLASS_NAME = "org.matrix.rustcomponents.sdk.TextMessageContent"
 		const val MESSAGE_TYPE_CLASS_NAME = "org.matrix.rustcomponents.sdk.MessageType"
 		const val MESSAGE_TYPE_TEXT_CLASS_NAME = "org.matrix.rustcomponents.sdk.MessageType\$Text"
+		const val EMOTE_MESSAGE_CONTENT_CLASS_NAME =
+			"org.matrix.rustcomponents.sdk.EmoteMessageContent"
+		const val MESSAGE_TYPE_EMOTE_CLASS_NAME = "org.matrix.rustcomponents.sdk.MessageType\$Emote"
 		const val ROOM_MESSAGE_EVENT_CONTENT_CLASS_NAME =
 			"org.matrix.rustcomponents.sdk.RoomMessageEventContentWithoutRelation"
 		const val UPLOAD_SOURCE_CLASS_NAME = "org.matrix.rustcomponents.sdk.UploadSource"

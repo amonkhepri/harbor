@@ -22,8 +22,16 @@ internal data class ConnectorConversationMessageListState(
 		text: String,
 		now: Long = System.currentTimeMillis(),
 		replyToMessageId: String? = null,
-	): ConnectorConversationMessageListState =
-		beginSend(source, threadId, ConnectorMessageType.TEXT, text, now, replyToMessageId)
+		isEmote: Boolean = false,
+	): ConnectorConversationMessageListState = beginSend(
+		source,
+		threadId,
+		ConnectorMessageType.TEXT,
+		text,
+		now,
+		replyToMessageId,
+		isEmote,
+	)
 
 	/** Image/file sends have no caption to show up front, so the row carries the type alone. */
 	fun beginMediaSend(
@@ -40,6 +48,7 @@ internal data class ConnectorConversationMessageListState(
 		text: String,
 		now: Long,
 		replyToMessageId: String? = null,
+		isEmote: Boolean = false,
 	): ConnectorConversationMessageListState {
 		val item = ConnectorConversationMessageItem(
 			source,
@@ -51,6 +60,7 @@ internal data class ConnectorConversationMessageListState(
 			type,
 			isReply = replyToMessageId != null,
 			localEchoStatus = ConnectorLocalEchoStatus.PENDING,
+			isEmote = isEmote,
 		)
 		val confirmed = messages.filter { it.localEchoStatus == null }
 		return copy(
@@ -146,6 +156,7 @@ internal data class ConnectorConversationMessageListState(
 					it.connectorThreadId == echo.item.connectorThreadId &&
 					it.isOutgoing &&
 					it.type == echo.item.type &&
+					it.isEmote == echo.item.isEmote &&
 					(echo.item.type != ConnectorMessageType.TEXT || it.text == echo.item.text) &&
 					(
 						it.dateMillis / 1000 >= echo.item.dateMillis / 1000 ||

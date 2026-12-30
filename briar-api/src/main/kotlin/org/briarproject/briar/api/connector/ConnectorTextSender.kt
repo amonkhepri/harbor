@@ -13,3 +13,12 @@ interface ConnectorTextSender {
 	 */
 	fun sendText(threadId: String, text: String): Boolean
 }
+
+/** Opt-in (MX-466): a [ConnectorTextSender] that can also send an action ("emote") message. */
+interface ConnectorEmoteSender : ConnectorTextSender {
+	/**
+	 * Sends [text] into [threadId] as an action, as a reply when [replyToMessageId] is set.
+	 * Returns false on failure -- never throws.
+	 */
+	fun sendEmote(threadId: String, replyToMessageId: String?, text: String): Boolean
+}

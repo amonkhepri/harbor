@@ -164,6 +164,7 @@ import org.briarproject.briar.api.connector.ConnectorTypingObserver
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker
 import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorSources
+import org.briarproject.briar.api.connector.ConnectorEmoteSender
 import org.briarproject.briar.api.connector.ConnectorReplySender
 import org.briarproject.briar.api.connector.ConnectorTextSender
 import org.briarproject.briar.api.connector.ConnectorThread
@@ -4857,7 +4858,15 @@ class ConnectorConversationActivity : BriarActivity() {
 		val sender = textSender ?: return
 		if (sendInFlight) return
 		val composed = composeText.text?.toString().orEmpty()
-		val text = composed.trim()
+		// Only the composer reads "/me "; forwarded and other relayed text stays literal (MX-466).
+		val emotes = sender is ConnectorEmoteSender
+		val isEmote = emotes && composed.startsWith("/me ") && composed.drop(4).isNotBlank()
+		val text = when {
+			isEmote -> composed.drop(4)
+			emotes && (composed.startsWith("//me ") || composed.trimEnd() == "//me") ->
+				composed.drop(1)
+			else -> composed
+		}.trim()
 		if (text.isEmpty()) return
 		sendInFlight = true
 		setComposeEnabled(false)
@@ -4873,6 +4882,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				threadId,
 				text,
 				replyToMessageId = replyToId,
+				isEmote = isEmote,
 			),
 		)
 		val echoId = messageState.localEchoes.last().item.stableId
@@ -4893,7 +4903,8 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		try {
 			ioExecutor.execute {
-				val sent = sendTextOrReply(sender, reply, activeThreadId, replyToId, text)
+				val sent =
+					sendTextOrReply(sender, reply, activeThreadId, replyToId, text, isEmote)
 				runOnUiThread {
 					if (isFinishing || isDestroyed || switchedRoom()) {
 						if (!sent) keepUnsentText()
@@ -4924,8 +4935,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		threadId: String,
 		replyToId: String?,
 		text: String,
+		isEmote: Boolean,
 	): Boolean = try {
 		when {
+			isEmote -> (sender as? ConnectorEmoteSender)
+				?.sendEmote(threadId, replyToId, text) == true
 			replyToId == null -> sender.sendText(threadId, text)
 			reply == null -> false
 			else -> reply.sendReply(threadId, replyToId, text)
@@ -6621,7 +6635,14 @@ class ConnectorConversationActivity : BriarActivity() {
 					false
 				}
 				val sent = authorized &&
-					sendTextOrReply(sender, reply, activeThreadId, replyToId, item.text)
+					sendTextOrReply(
+						sender,
+						reply,
+						activeThreadId,
+						replyToId,
+						item.text,
+						item.isEmote,
+					)
 				runOnUiThread { finishRetry(sent) }
 			}
 		} catch (_: RuntimeException) {
