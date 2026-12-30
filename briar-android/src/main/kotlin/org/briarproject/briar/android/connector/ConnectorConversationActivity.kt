@@ -6717,6 +6717,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			val filtered = query.isNotEmpty() || kind != DownloadedFileKind.ALL
 			header.visibleStorage.visibility = if (filtered) View.VISIBLE else View.GONE
 			header.clearFilters.visibility = header.visibleStorage.visibility
+			header.removeShown.visibility =
+				if (filtered && shown.isNotEmpty()) View.VISIBLE else View.GONE
 			if (filtered) {
 				header.visibleStorage.text = getString(
 					R.string.matrix_downloaded_visible_storage,
@@ -6817,6 +6819,13 @@ class ConnectorConversationActivity : BriarActivity() {
 			header.filter.requestFocus()
 			header.show(DownloadsView(largestFirst = header.largestFirst.isChecked))
 		}
+		header.removeShown.setOnClickListener {
+			if (handled) return@setOnClickListener
+			handled = true
+			val snapshot = shown.toList()
+			dialog.dismiss()
+			confirmRemoveShownDownloads(snapshot, room, owner)
+		}
 		// Done and Enter open the only row; otherwise they keep their default handling.
 		fun hasOnlyRow() = shown.size == 1 && isDownloadedFilesSessionCurrent(room, owner)
 		header.filter.setOnEditorActionListener { _, actionId, _ ->
@@ -6846,12 +6855,83 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (!isDownloadedFilesSessionCurrent(room, owner)) return
 		val items = loadedDownloadedFiles(messageState.messages, room)
 		if (items.isEmpty()) return
+		showRemoveDownloadsConfirmation(
+			R.string.connector_downloaded_remove_all_title,
+			getString(R.string.connector_downloaded_remove_all_message, items.size),
+			R.string.connector_downloaded_remove_all,
+		) { removeAllDownloads(items, room, owner) }
+	}
+
+	/** Covers only the rows that were listed when Remove shown was chosen. */
+	private fun confirmRemoveShownDownloads(
+		snapshot: List<ConnectorConversationMessageItem>,
+		room: String,
+		owner: ReadOnlyConnector,
+	) {
+		if (!isDownloadedFilesSessionCurrent(room, owner)) return
+		val removable = snapshot.size - downloadsSharedWithHiddenRows(snapshot).size
+		if (removable == 0) {
+			showDownloadedFileNotice(
+				getString(R.string.matrix_downloaded_remove_shown_kept, snapshot.size),
+			)
+			return
+		}
+		showRemoveDownloadsConfirmation(
+			R.string.matrix_downloaded_remove_shown_title,
+			getString(R.string.matrix_downloaded_remove_shown_message, removable),
+			R.string.matrix_downloaded_remove_shown,
+		) { removeShownDownloads(snapshot, room, owner) }
+	}
+
+	/** Snapshot rows whose cached file a row outside the snapshot also uses. */
+	private fun downloadsSharedWithHiddenRows(
+		snapshot: List<ConnectorConversationMessageItem>,
+	): Set<ConnectorConversationMessageItem> {
+		fun key(item: ConnectorConversationMessageItem) =
+			item.downloadedFile?.let { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+		val ids = snapshot.mapTo(HashSet()) { it.stableId }
+		val hidden = messageState.messages.filter { it.stableId !in ids }.mapNotNullTo(HashSet(), ::key)
+		return snapshot.filterTo(LinkedHashSet()) { key(it) in hidden }
+	}
+
+	private fun removeShownDownloads(
+		snapshot: List<ConnectorConversationMessageItem>,
+		room: String,
+		owner: ReadOnlyConnector,
+	) {
+		if (!isDownloadedFilesSessionCurrent(room, owner)) return
+		// Checked again here, since rows may have changed while the confirmation was open.
+		val kept = downloadsSharedWithHiddenRows(snapshot)
+		var failed = 0
+		for (item in snapshot - kept) {
+			if (!isDownloadedFilesSessionCurrent(room, owner)) return
+			if (!removeLoadedDownloadedFile(item, room, owner) {}) failed++
+		}
+		if (!isDownloadedFilesSessionCurrent(room, owner)) return
+		val notices = listOfNotNull(
+			getString(R.string.matrix_downloaded_remove_shown_failed, failed).takeIf { failed > 0 },
+			getString(R.string.matrix_downloaded_remove_shown_kept, kept.size)
+				.takeIf { kept.isNotEmpty() },
+		)
+		showDownloadedFileNotice(
+			if (notices.isEmpty()) {
+				getString(R.string.matrix_downloaded_remove_shown_done)
+			} else {
+				notices.joinToString("\n")
+			},
+		)
+	}
+
+	private fun showRemoveDownloadsConfirmation(
+		title: Int,
+		message: String,
+		action: Int,
+		onConfirm: () -> Unit,
+	) {
 		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
-			.setTitle(R.string.connector_downloaded_remove_all_title)
-			.setMessage(getString(R.string.connector_downloaded_remove_all_message, items.size))
-			.setPositiveButton(R.string.connector_downloaded_remove_all) { _, _ ->
-				removeAllDownloads(items, room, owner)
-			}
+			.setTitle(title)
+			.setMessage(message)
+			.setPositiveButton(action) { _, _ -> onConfirm() }
 			.setNegativeButton(R.string.cancel, null)
 			.create()
 		dialog.setOnDismissListener {
@@ -6931,6 +7011,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			setText(R.string.matrix_downloaded_clear_filters)
 			visibility = View.GONE
 		}
+		val removeShown = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+			id = android.R.id.button2
+			setText(R.string.matrix_downloaded_remove_shown)
+			visibility = View.GONE
+		}
 		val noMatches = TextView(context).apply {
 			id = android.R.id.empty
 			setText(R.string.connector_downloaded_filter_no_matches)
@@ -6961,7 +7046,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			kinds.check(kindButtons.getValue(DownloadedFileKind.ALL).id)
 			addView(kinds, MATCH_PARENT, WRAP_CONTENT)
 			addView(visibleStorage, MATCH_PARENT, WRAP_CONTENT)
-			addView(clearFilters, WRAP_CONTENT, WRAP_CONTENT)
+			val actions = LinearLayout(context)
+			actions.addView(clearFilters, WRAP_CONTENT, WRAP_CONTENT)
+			actions.addView(removeShown, WRAP_CONTENT, WRAP_CONTENT)
+			addView(actions, MATCH_PARENT, WRAP_CONTENT)
 			addView(noMatches, MATCH_PARENT, WRAP_CONTENT)
 		}
 	}
