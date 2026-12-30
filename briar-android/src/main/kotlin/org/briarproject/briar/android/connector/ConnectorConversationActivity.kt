@@ -6681,6 +6681,15 @@ class ConnectorConversationActivity : BriarActivity() {
 			rows.clear()
 			rows.addAll(shown.map(::formatDownloadedFileLabel))
 			rows.notifyDataSetChanged()
+			val filtered = query.isNotEmpty() || kind != DownloadedFileKind.ALL
+			header.visibleStorage.visibility = if (filtered) View.VISIBLE else View.GONE
+			if (filtered) {
+				header.visibleStorage.text = getString(
+					R.string.matrix_downloaded_visible_storage,
+					shown.size,
+					Formatter.formatFileSize(this, shown.sumOf(::cachedDownloadedBytes)),
+				)
+			}
 			header.noMatches.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
 		}
 
@@ -6867,6 +6876,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			id = android.R.id.title
 			TextViewCompat.setTextAppearance(this, R.style.TextAppearance_AppCompat_Title)
 		}
+		val visibleStorage = TextView(context).apply {
+			id = android.R.id.summary
+			accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+		}
 		val noMatches = TextView(context).apply {
 			id = android.R.id.empty
 			setText(R.string.connector_downloaded_filter_no_matches)
@@ -6896,6 +6909,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			addView(filterRow, MATCH_PARENT, WRAP_CONTENT)
 			kinds.check(kindButtons.getValue(DownloadedFileKind.ALL).id)
 			addView(kinds, MATCH_PARENT, WRAP_CONTENT)
+			addView(visibleStorage, MATCH_PARENT, WRAP_CONTENT)
 			addView(noMatches, MATCH_PARENT, WRAP_CONTENT)
 		}
 	}
