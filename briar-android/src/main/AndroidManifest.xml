@@ -587,7 +587,7 @@
 		</activity>
 
 		<provider
-			android:name="androidx.core.content.FileProvider"
+			android:name="org.briarproject.briar.android.connector.ConnectorFileProvider"
 			android:authorities="${applicationId}.connector.fileprovider"
 			android:exported="false"
 			android:grantUriPermissions="true">

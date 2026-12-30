@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Looper
 import android.webkit.MimeTypeMap
 import androidx.appcompat.view.menu.MenuBuilder
@@ -59,6 +60,10 @@ class MatrixSetAViewedPhotoAsWallpaperTest {
 		val file = stagedPng("photo.png")
 		val activity = openViewer(file)
 		val uri = FileProvider.getUriForFile(app, "${app.packageName}.connector.fileprovider", file)
+		assertHandoff(activity, uri)
+	}
+
+	private fun assertHandoff(activity: ConnectorImageViewerActivity, uri: Uri) {
 		val crop = Intent(WallpaperManager.ACTION_CROP_AND_SET_WALLPAPER, uri)
 			.setPackage("com.android.wallpapercropper")
 		val info = ResolveInfo().apply {
@@ -103,11 +108,19 @@ class MatrixSetAViewedPhotoAsWallpaperTest {
 	}
 
 	private fun assertProviderImage(source: File) {
-		val copy = openViewer(source).wallpaperSource(source, "image/png")!!
-		val uri = FileProvider.getUriForFile(app, "${app.packageName}.connector.fileprovider", copy)
+		val activity = openViewer(source)
+		val uri = activity.wallpaperUri(source, "image/png")
 		assertEquals("image/png", app.contentResolver.getType(uri))
-		assertEquals(source.parentFile, copy.parentFile)
-		assertTrue(source.readBytes().contentEquals(copy.readBytes()))
+		repeat(2) { assertHandoff(activity, uri) }
+		val bytes = app.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+		assertTrue(source.readBytes().contentEquals(bytes))
+		val conversation = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+		assertTrue(conversation.deleteDownloadedFile(source))
+		assertTrue(source.parentFile!!.delete())
+		assertTrue(
+			runCatching { app.contentResolver.openInputStream(uri)?.close() }
+				.exceptionOrNull() is java.io.FileNotFoundException,
+		)
 	}
 
 	@Test

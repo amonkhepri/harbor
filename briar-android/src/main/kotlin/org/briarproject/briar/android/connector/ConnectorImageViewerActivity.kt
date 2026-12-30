@@ -49,6 +49,20 @@ import java.util.UUID
 import java.util.concurrent.Executor
 import javax.inject.Inject
 
+private const val WALLPAPER_EXTENSION = "wallpaperExtension"
+
+// WallpaperManager checks the provider MIME type. Keep the grant tied to the original
+// download so removing it also removes the bytes available to the cropper.
+class ConnectorFileProvider : FileProvider() {
+	override fun getType(uri: Uri): String {
+		val original = super.getType(uri) ?: "application/octet-stream"
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED || original.startsWith("image/")) return original
+		val extension = uri.getQueryParameter(WALLPAPER_EXTENSION) ?: return original
+		return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+			?.takeIf { it.startsWith("image/") } ?: original
+	}
+}
+
 /**
  * Shows a downloaded connector image full screen (MX-056). The image file is owned by the
  * conversation's attachment staging directory; this screen only reads it, and copies it elsewhere
@@ -259,9 +273,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			(viewer.image.value as? ImageState.Loaded)?.let { image ->
 				val label = R.string.matrix_image_wallpaper
 				menu.add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
-					withSharableImage(image.mimeType, ::wallpaperSource) { source, _ ->
-						cropWallpaper(source)
-					}
+					withSharableImage(image.mimeType, action = ::cropWallpaper)
 					true
 				}
 			}
@@ -390,25 +402,19 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		}.onFailure { showShareError(R.string.error_start_activity) }
 	}
 
-	// WallpaperManager checks FileProvider's extension-based MIME type before launching.
-	internal fun wallpaperSource(source: File, type: String): File? {
+	internal fun wallpaperUri(source: File, type: String): Uri {
+		val uri = providerUri(source)
 		val types = MimeTypeMap.getSingleton()
-		// Match FileProvider's lookup, including the original extension case.
 		if (types.getMimeTypeFromExtension(source.extension)?.startsWith("image/") == true) {
-			return source
+			return uri
 		}
-		if (!type.startsWith("image/")) return null
-		val extension = types.getExtensionFromMimeType(type) ?: return null
-		// Keep the copy under the same conversation cleanup as the original.
-		val copy = File(source.parentFile, "${UUID.randomUUID()}.$extension")
-		return runCatching { source.copyTo(copy) }
-			.onFailure { copy.delete() }
-			.getOrNull()
+		val extension = types.getExtensionFromMimeType(type) ?: return uri
+		return uri.buildUpon().appendQueryParameter(WALLPAPER_EXTENSION, extension).build()
 	}
 
-	private fun cropWallpaper(source: File) {
+	private fun cropWallpaper(source: File, type: String) {
 		try {
-			val uri = providerUri(source)
+			val uri = wallpaperUri(source, type)
 			val crop = WallpaperManager.getInstance(this).getCropAndSetWallpaperIntent(uri)
 			crop.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 			crop.clipData = ClipData.newRawUri(null, uri)
