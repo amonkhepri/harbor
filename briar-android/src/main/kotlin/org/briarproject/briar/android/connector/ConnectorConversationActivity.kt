@@ -318,6 +318,13 @@ internal fun loadedDownloadedFiles(
 			item.downloadedFile?.isFile == true
 	}
 
+/** What the Downloaded files list shows; kept only in instance state. */
+private data class DownloadsView(
+	val filter: String = "",
+	val kind: DownloadedFileKind = DownloadedFileKind.ALL,
+	val largestFirst: Boolean = false,
+)
+
 private val QUOTE_LINE_BREAK = Regex("\\r\\n|[\\r\\n\\u0085\\u2028\\u2029]")
 
 internal fun canCopyAsQuote(item: ConnectorConversationMessageItem): Boolean =
@@ -624,6 +631,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_MEMBERS_SERVER = "membersServer"
 		private const val STATE_DOWNLOADS_ROOM = "downloadsRoom"
 		private const val STATE_DOWNLOADS_FILTER = "downloadsFilter"
+		private const val STATE_DOWNLOADS_KIND = "downloadsKind"
+		private const val STATE_DOWNLOADS_LARGEST = "downloadsLargestFirst"
 		private val MEMBER_SERVER_PATTERN = Regex(
 			"(\\[[0-9A-Fa-f:.]+]|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?" +
 				"(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::([0-9]{1,5}))?",
@@ -829,7 +838,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private val downloadDirs = ConcurrentHashMap<String, File>()
 	internal val ownedDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
 
-	private var pendingDownloadsFilter: String? = null
+	private var pendingDownloads: DownloadsView? = null
 	private var restoredRows = emptyList<ConnectorConversationMessageItem>() // Until a load.
 
 	@Inject
@@ -1373,8 +1382,16 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 		}
 		takeRetainedDownloads()
-		pendingDownloadsFilter = state?.takeIf { it.getString(STATE_DOWNLOADS_ROOM) == threadId }
-			?.getString(STATE_DOWNLOADS_FILTER)
+		pendingDownloads = state?.takeIf { it.getString(STATE_DOWNLOADS_ROOM) == threadId }?.let {
+			val filter = it.getString(STATE_DOWNLOADS_FILTER) ?: return@let null
+			val kindName = it.getString(STATE_DOWNLOADS_KIND)
+			DownloadsView(
+				filter,
+				DownloadedFileKind.values().firstOrNull { kind -> kind.name == kindName }
+					?: DownloadedFileKind.ALL,
+				it.getBoolean(STATE_DOWNLOADS_LARGEST),
+			)
+		}
 		loadMessages(isInitialOpen = true)
 		refreshRoomMutedState()
 		if (state?.getString(STATE_MEMBERS_ROOM) == threadId) {
@@ -1489,7 +1506,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeDownloadNoticeDialog = null
 			activeDownloadedFilesDialog?.dismiss()
 			activeDownloadedFilesDialog = null
-			pendingDownloadsFilter = null
+			pendingDownloads = null
 			restoredRows = emptyList()
 			activeDiscardDraftDialog?.dismiss()
 			activeDiscardDraftDialog = null
@@ -1746,12 +1763,13 @@ class ConnectorConversationActivity : BriarActivity() {
 			outState.putString(STATE_MEMBERS_SERVER, membersView?.serverFilter)
 		}
 		// Only the list has a filter field, so a Remove all confirmation is not reopened.
-		val downloadsFilter = activeDownloadedFilesDialog?.takeIf { it.isShowing }
-			?.findViewById<EditText>(android.R.id.edit)?.text?.toString()
-			?: pendingDownloadsFilter
-		downloadsFilter?.let {
+		val openHeader = activeDownloadedFilesDialog?.takeIf { it.isShowing }
+			?.findViewById<EditText>(android.R.id.edit)?.tag as? DownloadedFilesHeader
+		(openHeader?.shownView() ?: pendingDownloads)?.let {
 			outState.putString(STATE_DOWNLOADS_ROOM, threadId)
-			outState.putString(STATE_DOWNLOADS_FILTER, it)
+			outState.putString(STATE_DOWNLOADS_FILTER, it.filter)
+			outState.putString(STATE_DOWNLOADS_KIND, it.kind.name)
+			outState.putBoolean(STATE_DOWNLOADS_LARGEST, it.largestFirst)
 		}
 		// Only the source message and filters survive, never a chosen target or confirmation.
 		val openForward = activeForwardDialog?.takeIf { it.isShowing }
@@ -3720,7 +3738,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					loadedDownloadedFiles(restoredRows + messageState.messages, threadId)
 						.forEach { clearMissingCachedDownload(it.stableId) }
 					restoredRows = emptyList()
-					pendingDownloadsFilter = null
+					pendingDownloads = null
 				}
 				if (availabilityState == SESSION_EXPIRED) {
 					lastLoadFailed = false
@@ -6406,13 +6424,15 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun restoreDownloadedFiles() {
-		val filter = pendingDownloadsFilter ?: return
-		pendingDownloadsFilter = null
+		val restored = pendingDownloads ?: return
+		pendingDownloads = null
 		if (loadedDownloadedFiles(messageState.messages, threadId).isEmpty()) return
-		showDownloadedFiles(filter)
+		showDownloadedFiles(restored)
 	}
 
-	internal fun showDownloadedFiles(initialFilter: String = "") {
+	internal fun showDownloadedFiles() = showDownloadedFiles(DownloadsView())
+
+	private fun showDownloadedFiles(initial: DownloadsView) {
 		if (isFinishing || isDestroyed) return
 		val owner = connector ?: return
 		if (owner.source.id != ConnectorSources.MATRIX_ID ||
@@ -6537,7 +6557,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				override fun afterTextChanged(s: Editable?) = applyFilter()
 			},
 		)
-		header.filter.setText(initialFilter)
+		header.show(initial)
 		// Done and Enter open the only row; otherwise they keep their default handling.
 		fun hasOnlyRow() = shown.size == 1 && isDownloadedFilesSessionCurrent(room, owner)
 		header.filter.setOnEditorActionListener { _, actionId, _ ->
@@ -6649,8 +6669,19 @@ class ConnectorConversationActivity : BriarActivity() {
 			visibility = View.GONE
 		}
 
+		fun shownView() = DownloadsView(filter.text.toString(), kind, largestFirst.isChecked)
+
+		/** Sets the text last, so its watcher applies all three choices together. */
+		fun show(view: DownloadsView) {
+			kinds.check(kindButtons.getValue(view.kind).id)
+			largestFirst.isChecked = view.largestFirst
+			filter.setText(view.filter)
+		}
+
 		init {
 			orientation = VERTICAL
+			// Lets instance state find this header through the open dialog.
+			filter.tag = this
 			val margin = (24 * resources.displayMetrics.density).toInt()
 			setPadding(margin, margin * 3 / 4, margin, 0)
 			// Shares the filter's line, so the header takes no extra height from the rows.
