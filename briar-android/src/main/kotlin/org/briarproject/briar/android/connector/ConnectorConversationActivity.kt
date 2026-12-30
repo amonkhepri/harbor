@@ -4593,7 +4593,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (jumpToLatestButton.visibility == View.VISIBLE) {
 			add(R.string.connector_conversation_jump_to_latest, KeyEvent.KEYCODE_DPAD_DOWN, ctrl)
 		}
-		if (composeBar.visibility == View.VISIBLE) {
+		// A send or upload disables the composer, so its key listener does not run.
+		if (composeBar.visibility == View.VISIBLE && composeText.isEnabled && !sendInFlight) {
 			add(R.string.connector_conversation_send, KeyEvent.KEYCODE_ENTER, ctrl)
 			if (lastReplyableMessage() != null) {
 				add(R.string.connector_conversation_reply, KeyEvent.KEYCODE_DPAD_UP, ctrl)
@@ -4605,7 +4606,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				add(R.string.connector_conversation_edit, KeyEvent.KEYCODE_DPAD_UP)
 			}
 			// While find is open, Escape closes it before the composer sees the key.
-			if (!findVisible && replyTarget != null && !sendInFlight) {
+			if (!findVisible && replyTarget != null) {
 				add(R.string.connector_conversation_cancel_reply, KeyEvent.KEYCODE_ESCAPE)
 			}
 		}

@@ -27,10 +27,11 @@ class MatrixShortcutHelpTest {
 		activity.setTheme(R.style.BriarTheme)
 		val findBar = View(activity).apply { visibility = View.GONE }
 		val composeBar = View(activity).apply { visibility = View.GONE }
+		val composeText = EditText(activity)
 		val latest = View(activity).apply { visibility = View.GONE }
 		setField(activity, "findBar", findBar)
 		setField(activity, "composeBar", composeBar)
-		setField(activity, "composeText", EditText(activity))
+		setField(activity, "composeText", composeText)
 		setField(activity, "jumpToLatestButton", latest)
 		setField(activity, "connector", DisabledMatrixConnector())
 		fun help(): List<Pair<Int, Int>> {
@@ -63,5 +64,14 @@ class MatrixShortcutHelpTest {
 			),
 			help(),
 		)
+
+		// A send or upload leaves the composer visible but unusable.
+		val composerIdle = help()
+		val composerBusy = composerIdle.dropLast(1)
+		composeText.isEnabled = false
+		assertEquals(composerBusy, help())
+		composeText.isEnabled = true
+		setField(activity, "sendInFlight", true)
+		assertEquals(composerBusy, help())
 	}
 }
