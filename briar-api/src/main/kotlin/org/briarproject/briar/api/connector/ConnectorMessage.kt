@@ -48,6 +48,7 @@ enum class ConnectorMessageType {
 	DELETED,
 	UNDECRYPTABLE,
 	STICKER,
+	POLL,
 }
 
 enum class ConnectorMessageReceiptState {

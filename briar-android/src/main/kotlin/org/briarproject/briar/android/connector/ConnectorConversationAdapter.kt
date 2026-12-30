@@ -496,6 +496,11 @@ internal class ConnectorConversationAdapter(
 					text.resources.getString(R.string.connector_message_deleted)
 				ConnectorMessageType.STICKER ->
 					text.resources.getString(R.string.connector_message_sticker)
+				ConnectorMessageType.POLL -> if (item.text.isBlank()) {
+					text.resources.getString(R.string.connector_message_poll)
+				} else {
+					text.resources.getString(R.string.connector_message_poll_row, item.text)
+				}
 				else -> if (item.isEmote) {
 					val actor = item.senderLabel?.takeIf { it.isNotBlank() }
 					if (actor != null) "* $actor ${item.text}" else "* ${item.text}"

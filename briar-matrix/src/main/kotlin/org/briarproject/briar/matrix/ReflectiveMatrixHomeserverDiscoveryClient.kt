@@ -3789,17 +3789,25 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					isEmote = false,
 				)
 			}
-			// Only the kind is read: a sticker's body, info and media source are left untouched.
-			if (kind.javaClass.simpleName == "Sticker") {
+			// A sticker's body, info and media source are left untouched; of a poll only the
+			// question and edit flag are read, never its answers or votes.
+			if (kind.javaClass.simpleName in setOf("Sticker", "Poll")) {
+				val isPoll = kind.javaClass.simpleName == "Poll"
 				val timestamp = eventClass.getMethod(TIMESTAMP_GETTER_NAME).invoke(event) as Long
 				val inReplyTo = msgLike.javaClass.getMethod("getInReplyTo").invoke(msgLike)
 				return MatrixMessageSnapshot(
 					eventId = identifier.javaClass.getMethod("getEventId").invoke(identifier) as String,
 					senderId = eventClass.getMethod("getSender").invoke(event) as String,
-					bodyText = "",
+					bodyText = if (isPoll) {
+						kind.javaClass.getMethod("getQuestion").invoke(kind) as String
+					} else {
+						""
+					},
 					originServerTimestampSeconds = (timestamp.toULong() / 1_000uL).toLong(),
 					isOutgoing = eventClass.getMethod("isOwn").invoke(event) as Boolean,
-					type = ConnectorMessageType.STICKER,
+					type = if (isPoll) ConnectorMessageType.POLL else ConnectorMessageType.STICKER,
+					isEdited = isPoll &&
+						kind.javaClass.getMethod("getHasBeenEdited").invoke(kind) as Boolean,
 					isReply = inReplyTo != null,
 					replyReference = readReplyReference(inReplyTo),
 					reactions = readReactionSummaries(msgLike, currentUserId),

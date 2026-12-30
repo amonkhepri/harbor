@@ -522,6 +522,7 @@ data class FakeTimelineEventSpec(
 	val senderProfile: ProfileDetails? = null,
 	val mentions: Mentions? = null,
 	val sticker: Boolean = false,
+	val poll: MsgLikeKind.Poll? = null,
 ) {
 	fun toEventTimelineItem(): EventTimelineItem {
 		val content = if (redacted) {
@@ -533,6 +534,10 @@ data class FakeTimelineEventSpec(
 						EncryptedMessage.MegolmV1AesSha2(decryptionSessionId),
 					),
 				),
+			)
+		} else if (poll != null) {
+			TimelineItemContent.MsgLike(
+				MsgLikeContent(poll, inReplyTo = null, reactions = reactions),
 			)
 		} else if (sticker) {
 			TimelineItemContent.MsgLike(
@@ -678,6 +683,11 @@ sealed class MsgLikeKind {
 	}
 
 	class Sticker(val body: String) : MsgLikeKind() {
+		override fun destroy() = Unit
+	}
+
+	class Poll(val question: String, val endTime: ULong? = null, val hasBeenEdited: Boolean = false) :
+		MsgLikeKind() {
 		override fun destroy() = Unit
 	}
 
