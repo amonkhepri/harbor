@@ -1328,14 +1328,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		attachButton.setOnClickListener { onAttachImageClicked() }
 		fileButton = findViewById(R.id.connectorConversationFileButton)
 		fileButton.setOnClickListener {
-			if (!canSendFile() || sendInFlight) return@setOnClickListener
-			fileUpload.discard()
-			val prepared = fileSender?.prepareFileSend(threadId)
-			if (prepared == null) {
-				fileUpload.complete(false)
-				return@setOnClickListener
-			}
-			fileUpload.pick(prepared)
+			if (!canSendFile() || sendInFlight || !prepareFilePick()) return@setOnClickListener
 			try {
 				fileLauncher.launch("*/*")
 			} catch (e: RuntimeException) {
@@ -4798,6 +4791,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 		(composeText as? ConnectorComposeText)?.onImageInserted =
 			if (visible && attachButton.visibility == View.VISIBLE) composeImageInserter else null
+		(composeText as? ConnectorComposeText)?.onDocumentPasted =
+			if (visible && canSendFile()) ::onComposeDocumentPasted else null
 	}
 
 	/**
@@ -5085,6 +5080,18 @@ class ConnectorConversationActivity : BriarActivity() {
 		connector?.isEnabled() == true &&
 		connector?.isAuthorized() == true &&
 		hasValidThreadId(threadId)
+
+	/** Captures the sending session before a file is chosen; reports failure if there is none. */
+	private fun prepareFilePick(): Boolean {
+		fileUpload.discard()
+		val prepared = fileSender?.prepareFileSend(threadId)
+		if (prepared == null) {
+			fileUpload.complete(false)
+			return false
+		}
+		fileUpload.pick(prepared)
+		return true
+	}
 
 	private fun onFilesPicked(uris: List<Uri>) {
 		if (fileUpload.status.value != ConnectorFileUploadState.Status.PICKING) return
@@ -5463,6 +5470,25 @@ class ConnectorConversationActivity : BriarActivity() {
 		imageUpload.holdUnconfirmed(uri.toString(), grant)
 		confirmAttachment(uri, isImage = true)
 		return ConnectorComposeText.ImageInsertResult.ACCEPTED
+	}
+
+	/** Leaves own-provider and image URIs to the composer; a busy composer drops the paste. */
+	private fun onComposeDocumentPasted(uri: Uri): Boolean {
+		if (isFinishing || isDestroyed || !isForeignContent(uri)) return false
+		val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
+		if (mime?.startsWith("image/", ignoreCase = true) == true) return false
+		val confirmTag = ConnectorAttachmentConfirmDialogFragment.TAG
+		if (!sendInFlight &&
+			composeBar.visibility == View.VISIBLE &&
+			composeText.isEnabled &&
+			canSendFile() &&
+			!supportFragmentManager.isStateSaved &&
+			supportFragmentManager.findFragmentByTag(confirmTag) == null &&
+			prepareFilePick()
+		) {
+			confirmAttachment(uri, isImage = false)
+		}
+		return true
 	}
 
 	private fun isAttachableComposeImage(uri: Uri, description: ClipDescription): Boolean {
