@@ -6702,6 +6702,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			rows.notifyDataSetChanged()
 			val filtered = query.isNotEmpty() || kind != DownloadedFileKind.ALL
 			header.visibleStorage.visibility = if (filtered) View.VISIBLE else View.GONE
+			header.clearFilters.visibility = header.visibleStorage.visibility
 			if (filtered) {
 				header.visibleStorage.text = getString(
 					R.string.matrix_downloaded_visible_storage,
@@ -6796,6 +6797,12 @@ class ConnectorConversationActivity : BriarActivity() {
 			},
 		)
 		header.show(initial)
+		header.clearFilters.setOnClickListener {
+			if (handled) return@setOnClickListener
+			// The button hides itself, so keyboard focus moves to the filter first.
+			header.filter.requestFocus()
+			header.show(DownloadsView(largestFirst = header.largestFirst.isChecked))
+		}
 		// Done and Enter open the only row; otherwise they keep their default handling.
 		fun hasOnlyRow() = shown.size == 1 && isDownloadedFilesSessionCurrent(room, owner)
 		header.filter.setOnEditorActionListener { _, actionId, _ ->
@@ -6905,6 +6912,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			id = android.R.id.summary
 			accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
 		}
+		val clearFilters = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+			id = android.R.id.button1
+			setText(R.string.matrix_downloaded_clear_filters)
+			visibility = View.GONE
+		}
 		val noMatches = TextView(context).apply {
 			id = android.R.id.empty
 			setText(R.string.connector_downloaded_filter_no_matches)
@@ -6935,6 +6947,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			kinds.check(kindButtons.getValue(DownloadedFileKind.ALL).id)
 			addView(kinds, MATCH_PARENT, WRAP_CONTENT)
 			addView(visibleStorage, MATCH_PARENT, WRAP_CONTENT)
+			addView(clearFilters, WRAP_CONTENT, WRAP_CONTENT)
 			addView(noMatches, MATCH_PARENT, WRAP_CONTENT)
 		}
 	}
