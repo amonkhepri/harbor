@@ -1051,7 +1051,6 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal var activeInviteDialog: AlertDialog? = null
 	internal var activeRenameDialog: AlertDialog? = null
 	private val roomRename by lazy { ViewModelProvider(this)[ConnectorRoomRenameState::class.java] }
-
 	private var renamableRoomId: String? = null
 	private var storedRoomName = ""
 	internal var activeIgnoreDialog: AlertDialog? = null
@@ -2067,6 +2066,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			return true
 		}
 		if (itemId == R.id.action_rename_connector_room) {
+			roomRename.baseline = storedRoomName
 			showRoomRename(storedRoomName)
 			return true
 		}
@@ -3277,7 +3277,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		fun submit() {
 			if (!dialog.isShowing || connector !== owner || threadId != room) return
-			if (input.text.toString() == storedRoomName) return dialog.dismiss()
+			if (input.text.toString() == roomRename.baseline) return dialog.dismiss()
 			val name = ConnectorRoomRenamer.normalizeName(input.text.toString())
 			if (name == null) {
 				input.error = getString(R.string.connector_rename_room_invalid)
@@ -8792,5 +8792,6 @@ class ConnectorRoomRenameState : ViewModel() {
 	class Outcome(val roomId: String, val name: String, val result: RenameResult)
 	val outcome = MutableLiveData<Outcome?>()
 	var pending = false
+	var baseline = "" // Stored name when the dialog was opened.
 	var draft: Pair<String, String>? = null // Room ID and typed name.
 }

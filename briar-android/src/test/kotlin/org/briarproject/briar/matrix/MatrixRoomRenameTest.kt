@@ -81,7 +81,8 @@ class MatrixRoomRenameTest {
 		fun title() = act.supportActionBar!!.title.toString()
 		fun dialog() = act.activeRenameDialog!!
 		fun input() = dialog().findViewById<EditText>(android.R.id.edit)!!
-		fun confirm() = dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+		fun confirm() = dialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick().also { idle() }
+		fun recreate() = ctrl.recreate().also { act = it.get() }.also { idle() }
 		fun open() {
 			val menu = RoboMenu(act)
 			act.menuInflater.inflate(R.menu.connector_conversation_actions, menu)
@@ -95,17 +96,17 @@ class MatrixRoomRenameTest {
 			open()
 			input().setText(name)
 			confirm()
-			idle()
 			return ShadowToast.getTextOfLatestToast()
 		}
 		idle()
 		open()
 		assertEquals(stored, input().text.toString())
-		confirm()
-		idle()
+		sdk.roomsToReturn = listOf(FakeRoomSpec(room, "Renamed elsewhere", isDirect = false))
+		recreate()
+		confirm() // Unedited, so the other client's name must survive.
 		assertTrue(act.activeRenameDialog == null && sdk.roomNameWrites.isEmpty())
 		open()
-		for (name in listOf("   ", "é".repeat(128), "two\u2028lines")) {
+		for (name in listOf("   ", "\u200B \u2060", "é".repeat(128), "two\u2028lines")) {
 			input().setText(name)
 			confirm()
 			assertEquals(act.getString(R.string.connector_rename_room_invalid), input().error.toString())
@@ -126,15 +127,12 @@ class MatrixRoomRenameTest {
 		sdk.roomNameWrites.clear()
 		open()
 		input().setText("Typed")
-		ctrl.recreate()
-		act = ctrl.get()
-		idle()
+		recreate()
 		assertEquals("Typed", input().text.toString())
 		sync = false
 		input().setText("  Renamed  ")
 		confirm()
-		ctrl.recreate()
-		act = ctrl.get()
+		recreate()
 		sync = true
 		assertNull(act.activeRenameDialog)
 		while (queue.isNotEmpty()) queue.removeFirst().run()
