@@ -103,6 +103,12 @@ internal object ConnectorMessageLinks {
 	private val TRAILING_PUNCTUATION = Regex("""[\p{P}~`|]""")
 	private val DOTTED_NUMBER = Regex("[0-9.]+")
 
+	// Match the entire token except for prose wrappers. Never truncate dial controls.
+	private val TEL_IN_TEXT = Regex(
+		"""(?<![^\s\p{Z}])[\p{Ps}\p{Pi}<"']*((?i:tel):(\+[1-9][0-9]{6,14}))""" +
+			"""(?=[\p{Pe}\p{Pf}>"'!.]*(?:[\s\p{Z}]|$))""",
+	)
+
 	private const val MAX_EMAIL_LENGTH = 254
 	private val EMAIL_IN_TEXT = Pattern.compile(
 		"""(?<![^\s\p{Z}\p{Ps}\p{Pi}<>"',;*~`|])[A-Za-z0-9_][A-Za-z0-9._%+\-']*@""" +
@@ -140,6 +146,18 @@ internal object ConnectorMessageLinks {
 		if (addEmailSpans(spannable)) found = true
 		if (addMatrixUriSpans(spannable)) found = true
 		if (addGeoUriSpans(spannable)) found = true
+		for (match in TEL_IN_TEXT.findAll(spannable)) {
+			val range = match.groups[1]!!.range
+			val end = range.last + 1
+			if (spannable.getSpans(range.first, end, ClickableSpan::class.java).isNotEmpty()) continue
+			spannable.setSpan(
+				DialSpan(match.groupValues[2]),
+				range.first,
+				end,
+				Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+			)
+			found = true
+		}
 		if (!found) return
 		textView.text = spannable
 		textView.movementMethod = LinkTouchMovementMethod.getInstance()
@@ -257,6 +275,23 @@ internal object ConnectorMessageLinks {
 			found = true
 		}
 		return found
+	}
+
+	private class DialSpan(private val number: String) : ClickableSpan() {
+		override fun onClick(widget: View) {
+			val context = widget.context
+			AlertDialog.Builder(context, R.style.BriarDialogTheme)
+				.setMessage(context.getString(R.string.connector_dial_confirm, number))
+				.setPositiveButton(R.string.connector_dial_open) { _, _ ->
+					try {
+						context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")))
+					} catch (e: ActivityNotFoundException) {
+						Toast.makeText(context, R.string.error_start_activity, Toast.LENGTH_SHORT).show()
+					}
+				}
+				.setNegativeButton(R.string.cancel, null)
+				.show()
+		}
 	}
 
 	private class EmailSpan(private val address: String) : ClickableSpan() {
