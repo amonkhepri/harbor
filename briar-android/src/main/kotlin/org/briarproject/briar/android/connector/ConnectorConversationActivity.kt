@@ -6761,6 +6761,12 @@ class ConnectorConversationActivity : BriarActivity() {
 			onSave = { which -> choose(which) { saveLoadedDownloadedFile(it, room, owner) } },
 			onShare = { which -> choose(which) { shareLoadedDownloadedFile(it, room, owner) } },
 			onShow = { which -> choose(which) { showFileInChat(it, room, owner) } },
+			// Offered under the same condition as the message bubble's Forward action.
+			onForward = if (textSender == null) {
+				null
+			} else {
+				{ which -> choose(which) { forwardLoadedDownloadedFile(it, room, owner) } }
+			},
 			onRemove = { which ->
 				if (handled) return@downloadedFilesAdapter
 				val selected = shown.getOrNull(which) ?: return@downloadedFilesAdapter
@@ -6933,7 +6939,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	/** Row targets, all focusable: open, save copy, share, remove download, and show in chat. */
+	/** Row targets, all focusable: open, save copy, share, remove, show in chat, and forward. */
 	private fun downloadedFilesAdapter(
 		context: Context,
 		labels: MutableList<String>,
@@ -6941,6 +6947,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		onSave: (Int) -> Unit,
 		onShare: (Int) -> Unit,
 		onShow: (Int) -> Unit,
+		onForward: ((Int) -> Unit)?,
 		onRemove: (Int) -> Unit,
 	) = object : ArrayAdapter<String>(context, android.R.layout.select_dialog_item, labels) {
 		override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
@@ -6980,6 +6987,14 @@ class ConnectorConversationActivity : BriarActivity() {
 					getString(R.string.connector_downloaded_remove_description, text)
 				setOnClickListener { onRemove(position) }
 			}
+			val forward = onForward?.let { action ->
+				Button(context, null, android.R.attr.borderlessButtonStyle).apply {
+					setText(R.string.connector_conversation_forward)
+					contentDescription =
+						getString(R.string.connector_downloaded_forward_description, text)
+					setOnClickListener { action(position) }
+				}
+			}
 			return LinearLayout(context).apply {
 				// Stacked so the actions never squeeze the label on narrow screens or large fonts.
 				orientation = LinearLayout.VERTICAL
@@ -6989,6 +7004,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				addView(share, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
 				addView(remove, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
 				addView(show, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+				forward?.let { addView(it, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT)) }
 			}
 		}
 	}
@@ -7073,6 +7089,15 @@ class ConnectorConversationActivity : BriarActivity() {
 	) {
 		if (!owner.isEnabled()) return
 		currentDownloadedFile(selected, room, owner)?.let(::onShareFileClicked)
+	}
+
+	private fun forwardLoadedDownloadedFile(
+		selected: ConnectorConversationMessageItem,
+		room: String,
+		owner: ReadOnlyConnector,
+	) {
+		if (!owner.isEnabled()) return
+		currentDownloadedFile(selected, room, owner)?.let(::onForwardMessageClicked)
 	}
 
 	private fun isDownloadedFilesSessionCurrent(room: String, owner: ReadOnlyConnector): Boolean =
