@@ -259,7 +259,9 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			(viewer.image.value as? ImageState.Loaded)?.let { image ->
 				val label = R.string.matrix_image_wallpaper
 				menu.add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
-					withSharableImage(image.mimeType) { source, _ -> cropWallpaper(source) }
+					withSharableImage(image.mimeType, ::wallpaperSource) { source, _ ->
+						cropWallpaper(source)
+					}
 					true
 				}
 			}
@@ -386,6 +388,16 @@ class ConnectorImageViewerActivity : BriarActivity() {
 				}
 			}
 		}.onFailure { showShareError(R.string.error_start_activity) }
+	}
+
+	// WallpaperManager checks FileProvider's extension-based MIME type before launching.
+	internal fun wallpaperSource(source: File, type: String): File? {
+		if (ConnectorCachedFileCopy.mimeType(null, source.name).startsWith("image/")) return source
+		if (!type.startsWith("image/")) return null
+		val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: return null
+		// Keep the copy under the same conversation cleanup as the original.
+		val copy = File(source.parentFile, "${UUID.randomUUID()}.$extension")
+		return runCatching { source.copyTo(copy) }.getOrNull()
 	}
 
 	private fun cropWallpaper(source: File) {

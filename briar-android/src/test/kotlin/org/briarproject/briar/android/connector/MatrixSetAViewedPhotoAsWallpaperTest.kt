@@ -7,6 +7,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.os.Looper
+import android.webkit.MimeTypeMap
 import androidx.appcompat.view.menu.MenuBuilder
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import androidx.core.content.FileProvider
@@ -30,6 +31,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.concurrent.Executor
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.xpath.XPathFactory
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21], application = Application::class)
@@ -42,6 +45,7 @@ class MatrixSetAViewedPhotoAsWallpaperTest {
 	fun setUp() {
 		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
 		Localizer.initialize(app.getSharedPreferences("test", 0))
+		shadowOf(MimeTypeMap.getSingleton()).addExtensionMimeTypMapping("png", "image/png")
 		resetFileProviderCache()
 	}
 
@@ -71,6 +75,31 @@ class MatrixSetAViewedPhotoAsWallpaperTest {
 		assertEquals(uri, launched.data)
 		assertEquals(uri, launched.clipData!!.getItemAt(0).uri)
 		assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, launched.flags)
+	}
+
+	@Test
+	fun manifestAllowsWallpaperManagerToFindHomeAndCropper() {
+		val manifest = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+			.parse(File("src/main/AndroidManifest.xml"))
+		val xpath = XPathFactory.newInstance().newXPath()
+		fun hasQuery(action: String, data: String): Boolean {
+			val query = "/manifest/queries/intent[action/@*[.='$action'] and $data]"
+			return xpath.evaluate("boolean($query)", manifest).toBoolean()
+		}
+		assertTrue(hasQuery(Intent.ACTION_MAIN, "category/@*[.='${Intent.CATEGORY_HOME}']"))
+		assertTrue(
+			hasQuery(WallpaperManager.ACTION_CROP_AND_SET_WALLPAPER, "data/@*[.='image/*']"),
+		)
+	}
+
+	@Test
+	fun extensionlessPhotoGetsAnImageProviderType() {
+		val source = stagedPng("photo")
+		val copy = openViewer(source).wallpaperSource(source, "image/png")!!
+		val uri = FileProvider.getUriForFile(app, "${app.packageName}.connector.fileprovider", copy)
+		assertEquals("image/png", app.contentResolver.getType(uri))
+		assertEquals(source.parentFile, copy.parentFile)
+		assertTrue(source.readBytes().contentEquals(copy.readBytes()))
 	}
 
 	@Test

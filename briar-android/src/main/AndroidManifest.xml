@@ -599,6 +599,16 @@
 	</application>
 
 	<queries>
+		<!-- WallpaperManager checks the home app before the system cropper. -->
+		<intent>
+			<action android:name="android.intent.action.MAIN" />
+			<category android:name="android.intent.category.HOME" />
+		</intent>
+		<intent>
+			<action android:name="android.service.wallpaper.CROP_AND_SET_WALLPAPER" />
+			<data android:mimeType="image/*" />
+		</intent>
+
 		<package android:name="info.guardianproject.ripple" />
 
 		<intent>
