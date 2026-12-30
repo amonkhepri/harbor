@@ -1,5 +1,6 @@
 package org.briarproject.briar.android.connector
 
+import android.app.WallpaperManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -255,6 +256,13 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			menu.addImagePrint(this) { loaded }
 			menu.addImageShare(viewer.image.value as? ImageState.Loaded, ::shareImage)
 			menu.addImageOpenWith(viewer.image.value as? ImageState.Loaded, ::openImageWith)
+			(viewer.image.value as? ImageState.Loaded)?.let { image ->
+				val label = R.string.matrix_image_wallpaper
+				menu.add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
+					withSharableImage(image.mimeType) { source, _ -> cropWallpaper(source) }
+					true
+				}
+			}
 			menu.addImageCopy(viewer.image.value as? ImageState.Loaded, ::copyImage)
 			menu.addImageSave(viewer.image.value, stagedSource(), ::saveCopy)
 		}
@@ -378,6 +386,22 @@ class ConnectorImageViewerActivity : BriarActivity() {
 				}
 			}
 		}.onFailure { showShareError(R.string.error_start_activity) }
+	}
+
+	private fun cropWallpaper(source: File) {
+		try {
+			val uri = providerUri(source)
+			val crop = WallpaperManager.getInstance(this).getCropAndSetWallpaperIntent(uri)
+			crop.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			crop.clipData = ClipData.newRawUri(null, uri)
+			startActivity(crop)
+		} catch (e: ActivityNotFoundException) {
+			showShareError(R.string.matrix_wallpaper_unavailable)
+		} catch (e: IllegalArgumentException) {
+			showShareError(R.string.matrix_wallpaper_unavailable)
+		} catch (e: SecurityException) {
+			showShareError(R.string.matrix_wallpaper_unavailable)
+		}
 	}
 
 	private fun viewImage(source: File, type: String) =

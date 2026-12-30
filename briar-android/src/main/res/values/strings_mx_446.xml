@@ -1,0 +1,4 @@
+<resources>
+	<string name="matrix_image_wallpaper">Set as wallpaper</string>
+	<string name="matrix_wallpaper_unavailable">No wallpaper cropper is available.</string>
+</resources>
