@@ -269,6 +269,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			menu.addImageDetails(this, loaded)
 			menu.addImagePrint(this) { loaded }
 			menu.addImageShare(viewer.image.value as? ImageState.Loaded, ::shareImage)
+			menu.addImageShareRotated(viewer.image.value as? ImageState.Loaded, ::shareRotatedCopy)
 			menu.addImageOpenWith(viewer.image.value as? ImageState.Loaded, ::openImageWith)
 			(viewer.image.value as? ImageState.Loaded)?.let { image ->
 				val label = R.string.matrix_image_wallpaper
@@ -370,6 +371,34 @@ class ConnectorImageViewerActivity : BriarActivity() {
 
 	/** Shares the staged file as downloaded, without the viewer's rotation. */
 	internal fun shareImage(mimeType: String?) = withSharableImage(mimeType, action = ::sendImage)
+
+	/** Shares a PNG of the rotated image on screen, leaving the staged file as downloaded. */
+	private fun shareRotatedCopy(image: ImageState.Loaded) = withSharableImage(
+		image.mimeType,
+		prepare = { source, _ -> exportRotated(source, image.bitmap) },
+	) { copy, _ -> sendImage(copy, "image/png") }
+
+	/** The copy sits beside the staged file, so it is removed along with that download. */
+	private fun exportRotated(source: File, bitmap: Bitmap): File? {
+		var partial: File? = null
+		return try {
+			// Not mkdirs(): a download removed in the meantime must stay removed.
+			val dir = File(source.parentFile, "rotated").apply { mkdir() }
+			val temp = File.createTempFile("export", null, dir).also { partial = it }
+			val written = temp.outputStream().use {
+				bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+			}
+			val name = attachmentName(source).substringBeforeLast('.')
+			val copy = File(dir, "$name-rotated.png")
+			copy.takeIf { written && temp.renameTo(it) }
+		} catch (e: IOException) {
+			null
+		} catch (e: RuntimeException) {
+			null
+		} finally {
+			partial?.delete()
+		}
+	}
 
 	/** Puts a copy of the staged file on the clipboard, without the viewer's rotation. */
 	internal fun copyImage(mimeType: String?, sdkInt: Int = Build.VERSION.SDK_INT) =
@@ -666,6 +695,18 @@ internal fun Menu.addImageShare(image: ImageState.Loaded?, onShare: (String?) ->
 	if (image == null) return
 	add(R.string.share_button).setOnMenuItemClickListener {
 		onShare(image.mimeType)
+		true
+	}
+}
+
+private fun Menu.addImageShareRotated(
+	image: ImageState.Loaded?,
+	onShare: (ImageState.Loaded) -> Unit,
+) {
+	if (image == null || image.quarterTurns == 0) return
+	val label = R.string.matrix_image_share_rotated
+	add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
+		onShare(image)
 		true
 	}
 }
