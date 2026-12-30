@@ -105,21 +105,69 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			return sample
 		}
 
-		/** Returns the EXIF orientation of the file, or normal if absent or unreadable. */
-		internal fun readOrientation(file: File): Int = try {
-			val value = ExifInterface(file.path).getAttributeInt(
-				ExifInterface.TAG_ORIENTATION,
-				ExifInterface.ORIENTATION_NORMAL,
-			)
-			if (value in ExifInterface.ORIENTATION_NORMAL..ExifInterface.ORIENTATION_ROTATE_270) {
-				value
-			} else {
-				ExifInterface.ORIENTATION_NORMAL
-			}
+		private val gpsTags = listOf(
+			ExifInterface.TAG_GPS_LATITUDE,
+			ExifInterface.TAG_GPS_LONGITUDE,
+			ExifInterface.TAG_GPS_LATITUDE_REF,
+			ExifInterface.TAG_GPS_LONGITUDE_REF,
+			ExifInterface.TAG_GPS_ALTITUDE,
+			ExifInterface.TAG_GPS_ALTITUDE_REF,
+			ExifInterface.TAG_GPS_DEST_LATITUDE,
+			ExifInterface.TAG_GPS_DEST_LONGITUDE,
+			ExifInterface.TAG_GPS_DEST_LATITUDE_REF,
+			ExifInterface.TAG_GPS_DEST_LONGITUDE_REF,
+			ExifInterface.TAG_GPS_TIMESTAMP,
+			ExifInterface.TAG_GPS_DATESTAMP,
+			ExifInterface.TAG_GPS_VERSION_ID,
+			ExifInterface.TAG_GPS_SATELLITES,
+			ExifInterface.TAG_GPS_STATUS,
+			ExifInterface.TAG_GPS_MEASURE_MODE,
+			ExifInterface.TAG_GPS_DOP,
+			ExifInterface.TAG_GPS_SPEED_REF,
+			ExifInterface.TAG_GPS_SPEED,
+			ExifInterface.TAG_GPS_TRACK_REF,
+			ExifInterface.TAG_GPS_TRACK,
+			ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
+			ExifInterface.TAG_GPS_IMG_DIRECTION,
+			ExifInterface.TAG_GPS_MAP_DATUM,
+			ExifInterface.TAG_GPS_DEST_BEARING_REF,
+			ExifInterface.TAG_GPS_DEST_BEARING,
+			ExifInterface.TAG_GPS_DEST_DISTANCE_REF,
+			ExifInterface.TAG_GPS_DEST_DISTANCE,
+			ExifInterface.TAG_GPS_PROCESSING_METHOD,
+			ExifInterface.TAG_GPS_AREA_INFORMATION,
+			ExifInterface.TAG_GPS_DIFFERENTIAL,
+			ExifInterface.TAG_GPS_H_POSITIONING_ERROR,
+		)
+
+		private fun readExif(file: File): ExifInterface? = try {
+			ExifInterface(file.path)
 		} catch (e: IOException) {
-			ExifInterface.ORIENTATION_NORMAL
+			null
 		} catch (e: RuntimeException) {
-			ExifInterface.ORIENTATION_NORMAL
+			null
+		}
+
+		internal fun readOrientation(file: File) = orientation(readExif(file))
+
+		private fun orientation(exif: ExifInterface?): Int {
+			val normal = ExifInterface.ORIENTATION_NORMAL
+			val value = exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, normal)
+			return value?.takeIf { it in normal..ExifInterface.ORIENTATION_ROTATE_270 } ?: normal
+		}
+
+		private fun gpsStatus(exif: ExifInterface?, mimeType: String?): Int {
+			if (exif == null) return R.string.matrix_gps_unreadable
+			// Even a partial GPS record matters. Never convert tag values to coordinates.
+			if (gpsTags.any(exif::hasAttribute)) return R.string.matrix_gps_present
+			// AndroidX swallows malformed EXIF errors. A JPEG parse that stopped before
+			// the frame header leaves the compatibility width at zero.
+			val readable = when (mimeType) {
+				"image/jpeg" -> exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0) > 0
+				"image/png", "image/webp" -> true
+				else -> false
+			}
+			return if (readable) R.string.matrix_gps_absent else R.string.matrix_gps_unreadable
 		}
 
 		/** Rotates/flips the bitmap to upright for the EXIF orientation; unknown values are unchanged. */
@@ -167,11 +215,13 @@ class ConnectorImageViewerActivity : BriarActivity() {
 					inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
 				}
 				val decoded = BitmapFactory.decodeFile(file.path, options) ?: return null
+				val exif = readExif(file)
 				ImageState.Loaded(
-					orient(decoded, readOrientation(file)),
+					orient(decoded, orientation(exif)),
 					bounds.outWidth,
 					bounds.outHeight,
 					bounds.outMimeType,
+					gpsStatus = gpsStatus(exif, bounds.outMimeType),
 					fileSize = file.length().takeIf { it > 0 },
 				)
 			} catch (e: IOException) {
@@ -755,6 +805,13 @@ internal fun Menu.addImageDetails(
 		AlertDialog.Builder(context)
 			.setTitle(R.string.matrix_image_details)
 			.setMessage(info)
+			.setView(
+				TextView(context).apply {
+					setText(image.gpsStatus)
+					val inset = (24 * resources.displayMetrics.density).toInt()
+					setPadding(inset, 0, inset, inset)
+				},
+			)
 			.setNeutralButton(android.R.string.copy) { _, _ -> copyImageInfo(context, info, sdkInt) }
 			.setPositiveButton(android.R.string.ok, null)
 			.show()
@@ -781,6 +838,7 @@ internal sealed class ImageState {
 		val mimeType: String?,
 		val quarterTurns: Int = 0,
 		val fileSize: Long? = null,
+		val gpsStatus: Int = R.string.matrix_gps_unreadable,
 	) : ImageState()
 }
 
