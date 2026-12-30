@@ -2468,6 +2468,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			setText(R.string.connector_link_inspect_copy)
 			visibility = View.GONE
 		}
+		val shareLink = Button(context).apply {
+			setText(R.string.matrix_member_share_link)
+			visibility = View.GONE
+		}
 		val directChat = Button(context).apply {
 			setText(R.string.connector_room_member_direct_chat)
 			visibility = View.GONE
@@ -2517,6 +2521,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			val actions = LinearLayout(context).apply {
 				addView(invite)
 				addView(copyLink)
+				addView(shareLink)
 				addView(findMessages)
 				addView(mention)
 				addView(directChat)
@@ -2748,6 +2753,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			content.ignore.isEnabled = hasIgnore && loadedIgnored != null && !ignorePending && target != null
 			content.copyLink.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			content.copyLink.isEnabled = loadedMembers && memberLink(selected) != null
+			content.shareLink.visibility = content.copyLink.visibility
+			content.shareLink.isEnabled = content.copyLink.isEnabled
 			val copyButton = dialog.getButton(DialogInterface.BUTTON_NEUTRAL) ?: return
 			copyButton.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			copyButton.isEnabled = loadedMembers &&
@@ -2854,6 +2861,18 @@ class ConnectorConversationActivity : BriarActivity() {
 				clipboard.copySensitiveText(link)
 				if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
 					Toast.makeText(this, R.string.connector_link_copied_toast, Toast.LENGTH_SHORT).show()
+				}
+			}
+		}
+		content.shareLink.setOnClickListener {
+			onAction {
+				val link = memberLink(content.selectedMember) ?: return@onAction
+				val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+					.putExtra(Intent.EXTRA_TEXT, link)
+				try {
+					startActivity(Intent.createChooser(send, null))
+				} catch (e: ActivityNotFoundException) {
+					Toast.makeText(this, R.string.error_start_activity, Toast.LENGTH_SHORT).show()
 				}
 			}
 		}
