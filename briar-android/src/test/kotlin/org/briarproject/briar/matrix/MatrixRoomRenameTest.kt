@@ -13,7 +13,6 @@ import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthState
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,8 +45,9 @@ class MatrixRoomRenameTest {
 		val room = "!room:ex"
 		val none = MatrixAuthSession.RecoverableErrorDetail.NONE
 		assertEquals(none, client.login("https://matrix.example.org", "a", "p"))
+		val stored = "Project  \uD83D\uDC69\u200D\uD83D\uDCBB " + "x".repeat(150)
 		sdk.roomsToReturn = listOf(
-			FakeRoomSpec(room, isDirect = false),
+			FakeRoomSpec(room, stored, isDirect = false),
 			FakeRoomSpec("!dm:ex", isDirect = true),
 			FakeRoomSpec("!unknown:ex"),
 		)
@@ -56,9 +56,12 @@ class MatrixRoomRenameTest {
 		val conn = MatrixRoomConnector(client, auth, client, client, mock(Clock::class.java))
 		for (other in listOf("!dm:ex", "!unknown:ex", "!missing:ex")) {
 			val prepared = conn.prepareRoomRename(other)!!
-			assertFalse(prepared.isAvailable())
+			assertNull(prepared.currentName())
 			assertEquals(RenameResult.FAILED, prepared.rename("New"))
 		}
+		sdk.rawNameFailureToThrow = ClientException.Generic("unexpected", "")
+		assertNull(conn.prepareRoomRename(room)!!.currentName())
+		sdk.rawNameFailureToThrow = null
 		val queue = ArrayDeque<Runnable>()
 		var sync = true
 		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
@@ -96,9 +99,12 @@ class MatrixRoomRenameTest {
 			return ShadowToast.getTextOfLatestToast()
 		}
 		idle()
-
 		open()
-		assertEquals("Project", input().text.toString())
+		assertEquals(stored, input().text.toString())
+		confirm()
+		idle()
+		assertTrue(act.activeRenameDialog == null && sdk.roomNameWrites.isEmpty())
+		open()
 		for (name in listOf("   ", "é".repeat(128), "two\u2028lines")) {
 			input().setText(name)
 			confirm()
@@ -118,7 +124,6 @@ class MatrixRoomRenameTest {
 		}
 		sdk.setNameFailureToThrow = null
 		sdk.roomNameWrites.clear()
-		// Recreation keeps the typed name, then the result of a running rename.
 		open()
 		input().setText("Typed")
 		ctrl.recreate()
@@ -132,13 +137,11 @@ class MatrixRoomRenameTest {
 		act = ctrl.get()
 		sync = true
 		assertNull(act.activeRenameDialog)
-		queue.removeFirst().run()
 		while (queue.isNotEmpty()) queue.removeFirst().run()
 		idle()
 		assertEquals(listOf(room to "Renamed"), sdk.roomNameWrites)
 		assertEquals("Renamed", title())
 		assertEquals("Room renamed", ShadowToast.getTextOfLatestToast())
-
 		sdk.setNameFailureToThrow = api(ErrorKind.Forbidden, "M_UNKNOWN_TOKEN")
 		assertEquals(act.getString(R.string.matrix_room_invite_session_lost), submit("Lost"))
 		assertEquals("Renamed", title())

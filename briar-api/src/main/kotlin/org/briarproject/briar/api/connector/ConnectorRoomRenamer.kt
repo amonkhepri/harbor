@@ -1,14 +1,13 @@
 package org.briarproject.briar.api.connector
 
-/** Opt-in renaming of a group room, bound to the active session. */
 interface ConnectorRoomRenamer {
 	fun prepareRoomRename(threadId: String): PreparedRename?
 
 	interface PreparedRename {
 		fun isCurrent(): Boolean
 
-		/** Blocking. True only for a joined room that is known not to be a direct chat. */
-		fun isAvailable(): Boolean
+		/** Blocking. Stored name, "" if unset; null unless joined and known not to be direct. */
+		fun currentName(): String?
 
 		fun rename(name: String): RenameResult
 	}

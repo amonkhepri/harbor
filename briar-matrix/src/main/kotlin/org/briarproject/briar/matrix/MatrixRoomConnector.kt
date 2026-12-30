@@ -163,7 +163,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		val prepared = renamer.prepareRoomRename(threadId) ?: return null
 		return object : ConnectorRoomRenamer.PreparedRename {
 			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
-			override fun isAvailable() = isCurrent() && prepared.isAvailable()
+			override fun currentName() = if (isCurrent()) prepared.currentName() else null
 			override fun rename(name: String) =
 				prepared.takeIf { isCurrent() }?.rename(name)?.takeIf { isCurrent() }
 					?: ConnectorRoomRenamer.RenameResult.SESSION_LOST

@@ -340,13 +340,19 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
 		return object : ConnectorRoomRenamer.PreparedRename {
 			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
-			override fun isAvailable() = withGroupRoom { true } == true
+			override fun currentName(): String? = try {
+				withGroupRoom { it.javaClass.getMethod("rawName").invoke(it) as? String ?: "" }
+			} catch (e: Exception) {
+				mapInviteError(e, ::isCurrent)
+				null
+			} catch (_: LinkageError) {
+				null
+			}
 
 			override fun rename(name: String): RenameResult {
 				val value = ConnectorRoomRenamer.normalizeName(name) ?: return RenameResult.FAILED
 				return try {
 					val renamed = withGroupRoom { room ->
-						// suspend Room.setName(name: String) (26.08.05)
 						invokeUnit(room, "setName", arrayOf(String::class.java), arrayOf(value))
 						true
 					}
@@ -367,7 +373,6 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				}
 			}
 
-			/** Null unless this session has [threadId] as a joined, non-direct room. */
 			private fun <T> withGroupRoom(action: (Any) -> T): T? {
 				var room: Any? = null
 				try {

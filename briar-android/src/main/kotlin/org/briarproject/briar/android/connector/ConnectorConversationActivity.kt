@@ -1052,7 +1052,8 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal var activeRenameDialog: AlertDialog? = null
 	private val roomRename by lazy { ViewModelProvider(this)[ConnectorRoomRenameState::class.java] }
 
-	@Volatile private var renamableRoomId: String? = null
+	private var renamableRoomId: String? = null
+	private var storedRoomName = ""
 	internal var activeIgnoreDialog: AlertDialog? = null
 	private var activeReactionSendersDialog: AlertDialog? = null
 	private var membersSessionValid: (() -> Boolean)? = null
@@ -2066,7 +2067,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			return true
 		}
 		if (itemId == R.id.action_rename_connector_room) {
-			showRoomRename(topicSubtitle(threadTitle).orEmpty())
+			showRoomRename(storedRoomName)
 			return true
 		}
 		if (itemId == R.id.action_mark_unread_connector_conversation) {
@@ -3237,18 +3238,14 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	// Runs on ioExecutor.
 	private fun checkRoomRename(owner: ReadOnlyConnector, room: String) {
-		if (owner !is ConnectorRoomRenamer || renamableRoomId == room) return
-		val available = try {
-			owner.prepareRoomRename(room)?.isAvailable() == true
-		} catch (e: RuntimeException) {
-			false
-		}
+		if (owner !is ConnectorRoomRenamer) return
+		val name = owner.prepareRoomRename(room)?.currentName()
 		runOnUiThread {
 			if (isFinishing || isDestroyed || connector !== owner || threadId != room) return@runOnUiThread
-			if (available) {
-				renamableRoomId = room
-				invalidateOptionsMenu()
-			}
+			val changed = (renamableRoomId == room) != (name != null)
+			renamableRoomId = room.takeIf { name != null }
+			if (changed) invalidateOptionsMenu()
+			storedRoomName = name ?: return@runOnUiThread
 			val draft = roomRename.draft?.takeIf { it.first == room } ?: return@runOnUiThread
 			roomRename.draft = null
 			showRoomRename(draft.second)
@@ -3263,7 +3260,6 @@ class ConnectorConversationActivity : BriarActivity() {
 		val prepared = (owner as ConnectorRoomRenamer).prepareRoomRename(room) ?: return
 		val input = EditText(this).apply {
 			id = android.R.id.edit
-			setHint(R.string.connector_rename_room_hint)
 			isSingleLine = true
 			isSaveEnabled = false
 			setText(initial)
@@ -3271,7 +3267,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		val dialog = AlertDialog.Builder(this)
 			.setTitle(R.string.connector_rename_room)
-			.setPositiveButton(R.string.connector_rename_room_confirm, null)
+			.setPositiveButton(R.string.connector_rename_room, null)
 			.setNegativeButton(android.R.string.cancel, null)
 			.create()
 		val pad = (24 * resources.displayMetrics.density).toInt()
@@ -3281,6 +3277,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		fun submit() {
 			if (!dialog.isShowing || connector !== owner || threadId != room) return
+			if (input.text.toString() == storedRoomName) return dialog.dismiss()
 			val name = ConnectorRoomRenamer.normalizeName(input.text.toString())
 			if (name == null) {
 				input.error = getString(R.string.connector_rename_room_invalid)
@@ -3290,18 +3287,12 @@ class ConnectorConversationActivity : BriarActivity() {
 			val state = roomRename
 			state.pending = true
 			invalidateOptionsMenu()
-			fun outcome(result: RenameResult) = ConnectorRoomRenameState.Outcome(room, name, result)
-			try {
-				ioExecutor.execute {
-					val result = try {
-						prepared.rename(name)
-					} catch (e: RuntimeException) {
-						RenameResult.FAILED
-					}
-					state.outcome.postValue(outcome(result))
-				}
-			} catch (_: RuntimeException) {
-				state.outcome.value = outcome(RenameResult.FAILED)
+			val run = Runnable {
+				val result = prepared.rename(name)
+				state.outcome.postValue(ConnectorRoomRenameState.Outcome(room, name, result))
+			}
+			if (runCatching { ioExecutor.execute(run) }.isFailure) {
+				onRoomRenamed(ConnectorRoomRenameState.Outcome(room, name, RenameResult.FAILED))
 			}
 		}
 		activeRenameDialog = dialog
@@ -3317,6 +3308,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (outcome.roomId != threadId) return
 		if (outcome.result == RenameResult.RENAMED) {
 			threadTitle = outcome.name
+			storedRoomName = outcome.name
 			intent.putExtra(THREAD_TITLE, outcome.name)
 			supportActionBar?.title = titleText(outcome.name, outcome.name)
 		}
@@ -3573,8 +3565,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeMembersDialog = null
 		activeRenameDialog?.let {
 			if (isChangingConfigurations) {
-				val typed = it.findViewById<EditText>(android.R.id.edit)?.text?.toString()
-				roomRename.draft = typed?.let { name -> threadId to name }
+				roomRename.draft = threadId to it.findViewById<EditText>(android.R.id.edit)!!.text.toString()
 			}
 			it.dismiss()
 		}
@@ -8797,7 +8788,6 @@ internal fun topMessageDate(rows: List<ConnectorConversationRow>, first: Int, la
 	return null
 }
 
-/** Carries an open or running room rename across activity recreation. */
 class ConnectorRoomRenameState : ViewModel() {
 	class Outcome(val roomId: String, val name: String, val result: RenameResult)
 	val outcome = MutableLiveData<Outcome?>()
