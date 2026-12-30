@@ -1,21 +1,26 @@
 package org.briarproject.briar.android.connector
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import android.text.Spannable
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.format.DateFormat
 import android.text.style.BackgroundColorSpan
+import android.text.style.ClickableSpan
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -701,6 +706,7 @@ internal class ConnectorConversationAdapter(
 					onLinkLongClicked ?: ::showLinkInspectionDialog,
 				)
 				ConnectorMessageLinks.linkifyMatrixIds(text, item.connectorSource)
+				trackDialLinks()
 			} else {
 				text.movementMethod = null
 				text.isFocusable = false
@@ -952,6 +958,40 @@ internal class ConnectorConversationAdapter(
 				typeface = Typeface.MONOSPACE
 				setTextIsSelectable(true)
 			}
+		}
+
+		/** A dial confirmation repeats the sender's number, so it must close with the message views. */
+		private fun trackDialLinks() {
+			val body = text.text as? Spannable ?: return
+			for (span in body.getSpans(0, body.length, ClickableSpan::class.java)) {
+				val start = body.getSpanStart(span)
+				val end = body.getSpanEnd(span)
+				val link = body.substring(start, end)
+				if (!link.startsWith("tel:", ignoreCase = true)) continue
+				val tracked = object : ClickableSpan() {
+					override fun onClick(widget: View) = showDialDialog(link.substring(4))
+				}
+				val flags = body.getSpanFlags(span)
+				body.removeSpan(span)
+				body.setSpan(tracked, start, end, flags)
+			}
+		}
+
+		private fun showDialDialog(number: String) {
+			val context = itemView.context
+			val dialog = AlertDialog.Builder(context, R.style.BriarDialogTheme)
+				.setMessage(context.getString(R.string.connector_dial_confirm, number))
+				.setPositiveButton(R.string.connector_dial_open) { _, _ ->
+					try {
+						context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")))
+					} catch (e: ActivityNotFoundException) {
+						Toast.makeText(context, R.string.error_start_activity, Toast.LENGTH_SHORT).show()
+					}
+				}
+				.setNegativeButton(R.string.cancel, null)
+				.show()
+			val registration = onMessageViewShown?.invoke(dialog::dismiss)
+			dialog.setOnDismissListener { registration?.close() }
 		}
 
 		private fun showSelectTextDialog(body: String) {

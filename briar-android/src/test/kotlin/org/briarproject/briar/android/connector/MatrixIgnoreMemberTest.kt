@@ -706,6 +706,59 @@ class MatrixIgnoreMemberTest {
 		assertEquals(0, open(saved).get().links())
 	}
 
+	@Test
+	fun closesADialConfirmationWhenItsSenderIsIgnored() {
+		if (!org.briarproject.briar.BuildConfig.MATRIX_CONNECTOR_ENABLED) return
+		val conn = signIn(FakeRoomSpec("!room:ex", isDirect = false))
+		val body = "call tel:+12025550123"
+		FakeMatrixSdkState.timelineDiffsToReturn = listOf(
+			TimelineDiff.Reset(
+				listOf(TimelineItem(FakeTimelineEventSpec(EventId("\$1"), "@bob:ex", body, 10uL))),
+			),
+		)
+		val app = appWith(conn, auth) { it.run() }
+		val src = org.briarproject.briar.api.connector.ConnectorSources.MATRIX_ID
+		val intent = ConnectorConversationActivity.intent(app, src, "!room:ex", "Room")
+		val ctrl = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
+		val act = ctrl.get().apply { setTheme(R.style.BriarTheme) }.also { ctrl.setup() }
+		val main = org.robolectric.Shadows.shadowOf(act.mainLooper)
+		main.idle()
+		val rows = act.findViewById<android.view.View>(R.id.connectorConversationList)
+			.let(::findRecycler)!!
+		rows.measure(
+			android.view.View.MeasureSpec.makeMeasureSpec(1000, android.view.View.MeasureSpec.EXACTLY),
+			android.view.View.MeasureSpec.makeMeasureSpec(2000, android.view.View.MeasureSpec.EXACTLY),
+		)
+		rows.layout(0, 0, 1000, 2000)
+		val text = (0 until rows.childCount).firstNotNullOf {
+			rows.getChildAt(it).findViewById<android.widget.TextView>(R.id.connectorMessageText)
+		}
+		val link = (text.text as android.text.Spanned)
+			.getSpans(0, text.length(), android.text.style.ClickableSpan::class.java).single()
+		fun open(): androidx.appcompat.app.AlertDialog {
+			link.onClick(text)
+			main.idle()
+			return org.robolectric.shadows.ShadowDialog.getLatestDialog()
+				as androidx.appcompat.app.AlertDialog
+		}
+		open().getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+		main.idle()
+		val started = org.robolectric.Shadows.shadowOf(act).nextStartedActivity
+		assertEquals("tel:+12025550123", started.dataString)
+		val dialog = open()
+		assertTrue(dialog.isShowing)
+		conn.prepareUserIgnore()!!.ignoreUser("@bob:ex")
+		main.idle()
+		assertFalse(dialog.isShowing)
+		assertNull(org.robolectric.Shadows.shadowOf(act).nextStartedActivity)
+	}
+
+	private fun findRecycler(v: android.view.View): androidx.recyclerview.widget.RecyclerView? =
+		v as? androidx.recyclerview.widget.RecyclerView
+			?: (v as? android.view.ViewGroup)?.let { group ->
+				(0 until group.childCount).firstNotNullOfOrNull { findRecycler(group.getChildAt(it)) }
+			}
+
 	private fun appWith(
 		conn: org.briarproject.briar.matrix.MatrixRoomConnector,
 		session: MatrixAuthSession,
