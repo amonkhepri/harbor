@@ -4903,6 +4903,36 @@ class ConnectorConversationActivity : BriarActivity() {
 		replyParentNotice = builder.make(list, text, Snackbar.LENGTH_LONG).also { it.show() }
 	}
 
+	/** The event that [url] points at, if it is an event link into the open Matrix room. */
+	internal fun linkedEventId(url: String): String? {
+		if (connector?.source?.id != ConnectorSources.MATRIX_ID) return null
+		val (room, eventId) = ConnectorMessageLinks.matrixToEvent(url) ?: return null
+		return eventId.takeIf { room == threadId || room == roomAlias }
+	}
+
+	/** Scrolls to the linked message if it is loaded; never pages or changes room. */
+	internal fun showLinkedMessage(url: String) {
+		if (isFinishing || isDestroyed) return
+		// The open room may have changed while the link dialog was up.
+		val eventId = linkedEventId(url) ?: return
+		val index = adapter.currentList.indexOfFirst { row ->
+			val item = (row as? ConnectorConversationRow.Message)?.item
+			item != null &&
+				item.connectorThreadId == threadId &&
+				item.connectorMessageId == eventId &&
+				item.localEchoStatus == null
+		}
+		if (index < 0) {
+			Toast.makeText(this, R.string.connector_linked_message_not_loaded, Toast.LENGTH_SHORT)
+				.show()
+			return
+		}
+		// A link in the room topic is opened from dialogs that would cover the message.
+		roomLinkDialog?.dismiss()
+		roomDetailsDialog?.dismiss()
+		list.scrollToPosition(index)
+	}
+
 	private fun onReplyClicked(item: ConnectorConversationMessageItem) {
 		selectReplyTarget(item)
 	}

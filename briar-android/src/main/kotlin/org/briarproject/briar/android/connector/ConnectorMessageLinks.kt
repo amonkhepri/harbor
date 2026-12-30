@@ -60,6 +60,11 @@ internal object ConnectorMessageLinks {
 		"https://matrix\\.to/#/(?:[^\\s\\p{Z}<>\"]*" +
 			"(?:[a-zA-Z0-9+&@#/%=~_|$]|[^\\x00-\\x7F\\p{Z}\\p{P}]))?"
 
+	// Event IDs may end in '-', which the pattern above would cut off, naming another event.
+	private const val MATRIX_TO_DASH_EVENT_URL =
+		"https://matrix\\.to/#/[^\\s\\p{Z}<>\"/?]+/(?:\\$|%24)[A-Za-z0-9_\\-]*-" +
+			"(?=\\p{P}*(?:[\\s\\p{Z}<>]|$))"
+
 	private const val WEB_URL_BODY =
 		"(?:[a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))*" +
 			"(?:[a-zA-Z0-9+&@#/%=~_|]|\\([a-zA-Z0-9+&@#/%?=~_|!:,.;\\-]*\\))"
@@ -71,7 +76,7 @@ internal object ConnectorMessageLinks {
 			"""(?=[.,!?;:'"\p{Pe}\p{Pf}*~`|>]*(?:[\s\p{Z}]|$))"""
 
 	private val WEB_URL_PATTERN: Pattern = Pattern.compile(
-		"$MATRIX_TO_URL|https?://$WEB_URL_BODY|$WWW_URL",
+		"$MATRIX_TO_DASH_EVENT_URL|$MATRIX_TO_URL|https?://$WEB_URL_BODY|$WWW_URL",
 		Pattern.CASE_INSENSITIVE,
 	)
 
@@ -365,10 +370,40 @@ internal object ConnectorMessageLinks {
 		return id.takeIf { SERVER_NAME.matches(it.substringAfter(':')) }
 	}
 
+	/**
+	 * The room ID or alias and the event ID that a matrix.to event link points at, or null for
+	 * anything else. The room is only for comparing with one already open. Via servers are
+	 * accepted but not used.
+	 */
+	internal fun matrixToEvent(url: String): Pair<String, String>? {
+		if (!url.startsWith(MATRIX_TO_PREFIX, ignoreCase = true)) return null
+		val target = url.substring(MATRIX_TO_PREFIX.length)
+		val query = target.substringAfter('?', "")
+		if (query.isNotEmpty() && !VIA_QUERY.matches(query)) return null
+		val parts = target.substringBefore('?').removeSuffix("/").split('/')
+		if (parts.size != 2 || parts.any { BROKEN_ESCAPE.containsMatchIn(it) }) return null
+		val (room, event) = parts.map { Uri.decode(it) }
+		if (listOf(room, event).any { it.toByteArray().size > MAX_MATRIX_ID_LENGTH }) return null
+		if (event.length < 2 || !event.startsWith('$')) return null
+		// Older event IDs are base64 and may contain a slash, which arrives escaped.
+		if (UNSAFE_ID_CHARACTER.containsMatchIn(event.replace("/", ""))) return null
+		return room to event
+	}
+
 	/** Shows the link dialog's in-app [button] when Harbor can take [url] itself. */
 	@JvmStatic
 	fun bindOpenInHarbor(dialog: DialogFragment, button: Button, url: String) {
 		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
+		val conversation = dialog.activity as? ConnectorConversationActivity
+		if (conversation?.linkedEventId(url) != null) {
+			button.setText(R.string.connector_show_linked_message)
+			button.visibility = View.VISIBLE
+			button.setOnClickListener {
+				dialog.dismiss()
+				conversation.showLinkedMessage(url)
+			}
+			return
+		}
 		val identifier = matrixToIdentifier(url) ?: messageUriIdentifier(url) ?: return
 		button.visibility = View.VISIBLE
 		button.setOnClickListener {
