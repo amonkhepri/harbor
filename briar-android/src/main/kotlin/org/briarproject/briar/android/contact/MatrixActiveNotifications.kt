@@ -32,7 +32,9 @@ import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
+import org.briarproject.briar.api.connector.ConnectorUserIgnorer
 import org.briarproject.briar.api.connector.ReadOnlyConnector
+import java.util.Locale
 
 /** Initial snapshots and repeated callbacks never alert. Failed reads leave the baseline intact. */
 internal class MatrixNotificationBaseline {
@@ -151,6 +153,9 @@ internal class MatrixActiveNotifications(
 			if (closed || !isCurrent()) return
 			baseline.retain(rooms.mapTo(HashSet()) { it.threadId })
 		}
+		(connector as? ConnectorUserIgnorer)?.prepareUserIgnore()?.let {
+			it.takeIf { it.isCurrent() }?.ignoredUsers() ?: return // Reconciles the set.
+		}
 		rooms.forEach { room ->
 			if (closed || !isCurrent()) return
 			val result = connector.getRecentMessageReadResult(room.threadId, 50) as? Success
@@ -177,7 +182,9 @@ internal class MatrixActiveNotifications(
 			}
 			val mute = muteWrite(preferences)
 			onUiThread {
-				if (!closed && isCurrent() && preferences.isCurrent()) {
+				val hidden = (connector as? ConnectorUserIgnorer)?.confirmedIgnored().orEmpty()
+				val count = incoming.count { it.senderId?.let(::normalizeMatrixUserId) !in hidden }
+				if (count > 0 && !closed && isCurrent() && preferences.isCurrent()) {
 					val reply = if (Build.VERSION.SDK_INT >= 24 &&
 						connector is ConnectorTextSender &&
 						app is BriarApplication
@@ -191,7 +198,7 @@ internal class MatrixActiveNotifications(
 					} else {
 						null
 					}
-					post(room, incoming.size, markRead, reply, mute)
+					post(room, count, markRead, reply, mute)
 				}
 			}
 		}
@@ -675,3 +682,8 @@ private fun createMatrixActionPendingIntent(
 
 internal fun shouldNotifyMatrixRoom(room: String, openRoom: String?, permitted: Boolean): Boolean =
 	permitted && room != openRoom
+
+internal fun normalizeMatrixUserId(userId: String): String = userId.trim().let { id ->
+	val i = id.indexOf(':')
+	if (i > 0) "${id.substring(0, i)}:${id.substring(i + 1).lowercase(Locale.ROOT)}" else id
+}

@@ -6,6 +6,8 @@ import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResul
 import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorUserIgnorer
+import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.HOMESERVER_DISCOVERY_FAILED
@@ -112,7 +114,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	MatrixFileDownloadClient,
 	MatrixDeviceVerificationClient,
 	ConnectorRoomInviter,
-	ConnectorMessageReporter {
+	ConnectorMessageReporter,
+	ConnectorUserIgnorer {
 
 	private var loginClient: Any? = null
 	private val lifecycleLock = Any()
@@ -184,16 +187,119 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
+	private fun normalizeUserId(userId: String): String? = userId.trim()
+		.takeIf { it.matches(INVITE_ID_REGEX) }
+		?.let { "${it.substringBefore(':')}:${it.substringAfter(':').lowercase(java.util.Locale.ROOT)}" }
+
+	private var confirmed: Pair<Any, Set<String>>? = null // Guarded by lifecycleLock.
+
+	private val ignoreListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
+
+	override fun confirmedIgnored(): Set<String>? = synchronized(lifecycleLock) {
+		confirmed?.takeIf { it.first === activeGeneration }?.second
+	}
+
+	override fun observeIgnored(listener: () -> Unit) =
+		AutoCloseable { ignoreListeners.remove(listener) }.also { ignoreListeners.add(listener) }
+
+	private fun confirm(generation: Any, ids: Set<String>) {
+		val changed = synchronized(lifecycleLock) {
+			if (activeGeneration !== generation) return
+			val old = confirmedIgnored().orEmpty()
+			confirmed = generation to ids
+			ids != old
+		}
+		if (changed) ignoreListeners.forEach { it() }
+	}
+
+	private fun writeIgnored(client: Any, ids: List<String>) {
+		val users = ids.joinToString(",") {
+			"\"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\":{}"
+		}
+		invokeUnit(
+			client,
+			"setAccountData",
+			arrayOf(String::class.java, String::class.java),
+			arrayOf("m.ignored_user_list", "{\"ignored_users\":{$users}}"),
+		)
+	}
+
+	override fun prepareUserIgnore(): ConnectorUserIgnorer.PreparedUserIgnore? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : ConnectorUserIgnorer.PreparedUserIgnore {
+			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
+			private fun readRaw(client: Any) =
+				(invokeValue(client, "ignoredUsers", emptyArray(), emptyArray()) as? List<*>)
+					?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+			override fun ignoredUsers(): Set<String>? =
+				synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+					val client = loginClient?.takeIf { isCurrent() } ?: return@synchronized null
+					runCatching { readRaw(client)?.mapNotNullTo(LinkedHashSet(), ::normalizeUserId) }
+						.onFailure { e -> (e as? Exception)?.let { mapInviteError(it, ::isCurrent) } }
+						.getOrNull()?.takeIf { isCurrent() }?.also { confirm(generation, it) }
+				}
+			override fun ignoreUser(userId: String) = update(userId, true)
+			override fun unignoreUser(userId: String) = update(userId, false)
+			private fun update(userId: String, ignore: Boolean): IgnoreResult =
+				synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+					val client =
+						loginClient?.takeIf { isCurrent() } ?: return@synchronized IgnoreResult.SESSION_LOST
+					val id = normalizeUserId(userId) ?: return@synchronized IgnoreResult.FAILED
+					try {
+						val own = (client.javaClass.getMethod("userId").invoke(client) as? String)
+							?.let(::normalizeUserId) ?: return@synchronized IgnoreResult.FAILED
+						if (id == own) return@synchronized IgnoreResult.OWN_ACCOUNT
+						val current = readRaw(client)
+						if (!isCurrent()) return@synchronized IgnoreResult.SESSION_LOST
+						current ?: return@synchronized IgnoreResult.FAILED
+						val exact = current.firstOrNull { normalizeUserId(it) == id }
+						val all = current.mapNotNullTo(LinkedHashSet(), ::normalizeUserId)
+						confirm(generation, all)
+						if (ignore == (exact != null)) {
+							return@synchronized if (ignore) IgnoreResult.ALREADY_IGNORED else IgnoreResult.NOT_IGNORED
+						}
+						// Not ignoreUser/unignoreUser: they rebuild the list from the synced copy,
+						// which lags, so a second change could undo the first.
+						if (!isCurrent()) return@synchronized IgnoreResult.SESSION_LOST
+						writeIgnored(
+							client,
+							if (ignore) {
+								current + id
+							} else {
+								current.filterNot {
+									normalizeUserId(it) ==
+										id
+								}
+							},
+						)
+						val expected = if (ignore) all + id else all - id
+						val persisted = ignoredUsers()
+						if (!isCurrent()) return@synchronized IgnoreResult.SESSION_LOST
+						when {
+							persisted != expected -> IgnoreResult.FAILED
+							ignore -> IgnoreResult.IGNORED
+							else -> IgnoreResult.UNIGNORED
+						}
+					} catch (e: Exception) {
+						when (mapInviteError(e, ::isCurrent)) {
+							InviteResult.SESSION_LOST -> IgnoreResult.SESSION_LOST
+							InviteResult.OFFLINE -> IgnoreResult.OFFLINE
+							else -> IgnoreResult.FAILED
+						}
+					} catch (_: LinkageError) {
+						IgnoreResult.FAILED
+					}
+				}
+		}
+	}
+
 	override fun prepareRoomInvite(threadId: String): ConnectorRoomInviter.PreparedInvite? {
 		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
 		return object : ConnectorRoomInviter.PreparedInvite {
 			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
 			override fun invite(userId: String): InviteResult {
-				val trimmed = userId.trim()
 				if (!isCurrent()) return InviteResult.SESSION_LOST
-				if (!trimmed.matches(INVITE_ID_REGEX)) return InviteResult.FAILED
-				val value = "${trimmed.substringBefore(':')}:" +
-					trimmed.substringAfter(':').lowercase(java.util.Locale.ROOT)
+				val value = normalizeUserId(userId) ?: return InviteResult.FAILED
 				var room: Any? = null
 				return try {
 					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {

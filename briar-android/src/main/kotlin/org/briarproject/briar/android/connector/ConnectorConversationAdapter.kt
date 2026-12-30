@@ -154,6 +154,14 @@ internal class ConnectorConversationAdapter(
 		-> VIEW_TYPE_DAY_SEPARATOR
 	}
 
+	/** Closers for menus and dialogs that hold a message's content. */
+	private val openMessageViews = ArrayList<() -> Unit>()
+
+	fun dismissMessageViews() {
+		openMessageViews.toList().forEach { it() }
+		openMessageViews.clear()
+	}
+
 	override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
 		val inflater = LayoutInflater.from(parent.context)
 		if (viewType == VIEW_TYPE_DAY_SEPARATOR) {
@@ -194,6 +202,10 @@ internal class ConnectorConversationAdapter(
 				it.onReactionAddClicked = onReactionAddClicked
 				it.onReactionRemoveClicked = onReactionRemoveClicked
 				it.onReactionSendersShown = onReactionSendersShown
+				it.onMessageViewShown = { close ->
+					openMessageViews.add(close)
+					AutoCloseable { openMessageViews.remove(close) }
+				}
 				it.editsOwnText = editsOwnText
 				it.onReplyPreviewClicked = onReplyPreviewClicked
 				it.onLinkClicked = onLinkClicked
@@ -295,6 +307,7 @@ internal class ConnectorConversationAdapter(
 		var onShowSenderMemberClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onReportClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		internal var onMessageViewShown: ((() -> Unit) -> AutoCloseable)? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		var onLinkLongClicked: ((String) -> Unit)? = null
 		internal var onExpandToggleClicked: ((ConnectorConversationMessageItem) -> Boolean)? = null
@@ -933,6 +946,8 @@ internal class ConnectorConversationAdapter(
 				}
 				.setNegativeButton(R.string.close, null)
 				.show()
+			val registration = onMessageViewShown?.invoke(dialog::dismiss)
+			dialog.setOnDismissListener { registration?.close() }
 			dialog.findViewById<TextView>(android.R.id.message)?.apply {
 				typeface = Typeface.MONOSPACE
 				setTextIsSelectable(true)
@@ -945,6 +960,8 @@ internal class ConnectorConversationAdapter(
 				.setMessage(body)
 				.setNegativeButton(R.string.close, null)
 				.show()
+			val registration = onMessageViewShown?.invoke(dialog::dismiss)
+			dialog.setOnDismissListener { registration?.close() }
 			dialog.findViewById<TextView>(android.R.id.message)?.setTextIsSelectable(true)
 		}
 
@@ -1129,6 +1146,12 @@ internal class ConnectorConversationAdapter(
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
+			val registration = onMessageViewShown?.invoke {
+				popup.setOnMenuItemClickListener(null)
+				popup.menu.clear()
+				popup.dismiss()
+			}
+			popup.setOnDismissListener { registration?.close() }
 			if (canReact) {
 				popup.menu.add(Menu.NONE, ACTION_REACT, 0, R.string.connector_conversation_react)
 			}

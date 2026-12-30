@@ -94,9 +94,11 @@ import org.briarproject.briar.android.connector.ConnectorConversationAvailabilit
 import org.briarproject.briar.android.connector.ConnectorConversationAvailabilityState.SESSION_EXPIRED
 import org.briarproject.briar.android.connector.ConnectorForwardTargetPicker.ForwardFilters
 import org.briarproject.briar.android.contact.MATRIX_ROOM_ACTION_PREFIX
+import org.briarproject.briar.android.contact.normalizeMatrixUserId
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.android.matrix.isDirectChatUserId
 import org.briarproject.briar.android.matrix.signedInUserId
+import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.android.util.ActivityLaunchers.GetImageAdvanced
 import org.briarproject.briar.android.util.ActivityLaunchers.OpenImageDocumentAdvanced
@@ -147,6 +149,8 @@ import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.PreparedMembers
+import org.briarproject.briar.api.connector.ConnectorUserIgnorer
+import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRoomObserver
 import org.briarproject.briar.api.connector.ConnectorTypingObserver
@@ -623,6 +627,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_UNREAD_ANCHOR = "unreadAnchor"
 		private const val STATE_REPLY_TO_ID = "replyToId"
 		private const val STATE_REPLY_PREVIEW = "replyPreview"
+		private const val STATE_REPLY_AUTHOR = "replyAuthor"
 		private const val STATE_LAST_MENTION_ID = "lastMentionId"
 		private const val PREF_EXACT_TIMES = "connector.EXACT_TIMES"
 		private const val STATE_MEMBERS_ROOM = "membersRoom"
@@ -841,6 +846,8 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private var pendingDownloads: DownloadsView? = null
 	private var restoredRows = emptyList<ConnectorConversationMessageItem>() // Until a load.
+	private val replyAuthors = HashMap<String?, String>()
+	private var ignoreObservation: AutoCloseable? = null
 
 	@Inject
 	lateinit var connectorRegistry: ConnectorRegistry
@@ -984,6 +991,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var searchState = ConnectorConversationSearchState()
 	private lateinit var findOlder: Button
 	private var olderRows = emptyList<ConnectorConversationMessageItem>()
+
+	/** Loaded history including ignored senders' rows, which the older-page cursor needs. */
+	private var unfilteredRows = emptyList<ConnectorConversationMessageItem>()
 	private var olderLoading = false
 	private var olderReachedStart = false
 	private var olderGeneration = 0
@@ -1027,6 +1037,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	@Volatile internal var activeMembersDialog: AlertDialog? = null
 	internal var activeInviteDialog: AlertDialog? = null
+	internal var activeIgnoreDialog: AlertDialog? = null
 	private var activeReactionSendersDialog: AlertDialog? = null
 	private var membersSessionValid: (() -> Boolean)? = null
 	private var lastLoadFailed = false
@@ -1300,6 +1311,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val restoredReplyId = state?.getString(STATE_REPLY_TO_ID)
 		if (replySender != null && restoredReplyId != null) {
 			val preview = state.getString(STATE_REPLY_PREVIEW).orEmpty()
+			state.getString(STATE_REPLY_AUTHOR)?.let { replyAuthors[restoredReplyId] = it }
 			setReplyTarget(ConnectorReplyTarget(restoredReplyId, preview))
 		} else {
 			// A stored draft's reply was selected before the reply views were bound.
@@ -1384,6 +1396,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 		}
 		takeRetainedDownloads()
+		observeIgnores()
 		pendingDownloads = state?.takeIf { it.getString(STATE_DOWNLOADS_ROOM) == threadId }?.let {
 			val filter = it.getString(STATE_DOWNLOADS_FILTER) ?: return@let null
 			val kindName = it.getString(STATE_DOWNLOADS_KIND)
@@ -1510,6 +1523,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeDownloadedFilesDialog = null
 			pendingDownloads = null
 			restoredRows = emptyList()
+			replyAuthors.clear()
 			activeDiscardDraftDialog?.dismiss()
 			activeDiscardDraftDialog = null
 			resetRoomMuteState()
@@ -1523,6 +1537,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			olderLoading = false
 			olderReachedStart = false
 			olderRows = emptyList()
+			unfilteredRows = emptyList()
 			replyParentNotice?.dismiss()
 			pendingReplyJump = null
 			threadId = newThreadId
@@ -1531,6 +1546,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			supportActionBar?.subtitle = null
 			bindRoomDetails(null, null, roomId = "")
 			connector = connectorRegistry.connectors.firstOrNull { it.source.id == newSourceId }
+			observeIgnores()
 			restoreDraft(null)
 			applyExactTimesChoice()
 			configureDecryptionRetry()
@@ -1793,6 +1809,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		replyTarget?.let {
 			outState.putString(STATE_REPLY_TO_ID, it.messageId)
 			outState.putString(STATE_REPLY_PREVIEW, it.preview)
+			outState.putString(STATE_REPLY_AUTHOR, replyAuthors[it.messageId])
 		}
 	}
 
@@ -2063,10 +2080,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		content: MemberListView,
 		page: ConnectorRoomMembers.MemberPage,
 		ownUserId: String? = null,
+		ignoredUsers: Set<String> = emptySet(),
 	) {
 		val memberServers = page.members.map { canonicalMemberServer(it.userId) }
 		val servers = memberServers.filterNotNull().distinct().sorted()
-		fun render() = renderRoomMembers(content, page, memberServers, ownUserId)
+		fun render() = renderRoomMembers(content, page, memberServers, ownUserId, ignoredUsers)
 		content.bindServerOptions(servers, if (page.members.isEmpty()) null else ::render)
 		render()
 		val vis = if (page.members.isNotEmpty()) View.VISIBLE else View.GONE
@@ -2093,6 +2111,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		page: ConnectorRoomMembers.MemberPage,
 		memberServers: List<String?>,
 		ownUserId: String?,
+		ignoredUsers: Set<String> = emptySet(),
 	) {
 		if (page.members.isEmpty()) {
 			content.showStatus(getString(R.string.connector_room_members_empty))
@@ -2116,6 +2135,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			return
 		}
 		val labels = page.members.groupingBy { it.label.lowercase(Locale.ROOT) }.eachCount()
+		val ownNormalized = canonicalMemberUserId(ownUserId)?.let(::normalizeMatrixUserId)
 		val rows = matches.sortedWith(
 			compareBy<ConnectorRoomMembers.Member>(
 				{ if (it.membership == ConnectorRoomMembers.Membership.JOINED) 0 else 1 },
@@ -2129,15 +2149,19 @@ class ConnectorConversationActivity : BriarActivity() {
 			} else {
 				member.label
 			}
-			val label = when (member.membership) {
+			val withStatus = when (member.membership) {
 				ConnectorRoomMembers.Membership.JOINED -> baseLabel
 				ConnectorRoomMembers.Membership.INVITED ->
 					getString(R.string.connector_room_member_invited, baseLabel)
 			}
-			val marked = if (member.userId == ownUserId) {
-				getString(R.string.connector_room_member_you, label)
+			val normalized = canonicalMemberUserId(member.userId)?.let(::normalizeMatrixUserId)
+			val withIgnored = normalized?.takeIf { it in ignoredUsers }
+				?.let { getString(R.string.matrix_member_ignored_tag, withStatus) } ?: withStatus
+			val isOwn = member.userId == ownUserId || (normalized != null && normalized == ownNormalized)
+			val marked = if (isOwn) {
+				getString(R.string.connector_room_member_you, withIgnored)
 			} else {
-				label
+				withIgnored
 			}
 			RoomMemberRow(member, marked)
 		}
@@ -2445,6 +2469,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			setText(R.string.connector_room_member_direct_chat)
 			visibility = View.GONE
 		}
+		val ignore = Button(context).apply { visibility = View.GONE }
 		val scroll = ScrollView(context)
 		private val scrollContent = LinearLayout(context).apply { orientation = VERTICAL }
 		private var filterWatcher: TextWatcher? = null
@@ -2492,6 +2517,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				addView(findMessages)
 				addView(mention)
 				addView(directChat)
+				addView(ignore)
 			}
 			addView(
 				HorizontalScrollView(context).apply { addView(actions) },
@@ -2663,6 +2689,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val owner = connector
 		val prepared = active.prepareRoomMembers(room) ?: return
 		val preparedInvite = (owner as? ConnectorRoomInviter)?.prepareRoomInvite(room)
+		val preparedIgnore = (owner as? ConnectorUserIgnorer)?.prepareUserIgnore()
 		val cancelled = AtomicBoolean(false)
 		val requestId = AtomicLong(0)
 		val builder = AlertDialog.Builder(this)
@@ -2680,10 +2707,15 @@ class ConnectorConversationActivity : BriarActivity() {
 			.create()
 		activeMembersDialog = dialog
 		var loadedPage: ConnectorRoomMembers.MemberPage? = null
+		var loadedIgnored: Set<String>? = null
 		var invitePending = false
+		var ignorePending = false
 		var ownUserId: String? = null
 		fun directChatUserId(member: ConnectorRoomMembers.Member?): String? =
 			canonicalMemberUserId(member?.userId)?.takeIf { it != ownUserId }
+		fun ignoreTargetId(member: Member?): String? =
+			canonicalMemberUserId(member?.userId)?.let(::normalizeMatrixUserId)
+				?.takeIf { it != canonicalMemberUserId(ownUserId)?.let(::normalizeMatrixUserId) }
 		fun memberLink(member: ConnectorRoomMembers.Member?): String? {
 			val id = canonicalMemberUserId(member?.userId) ?: return null
 			val link = "https://matrix.to/#/${Uri.encode(id)}"
@@ -2703,6 +2735,14 @@ class ConnectorConversationActivity : BriarActivity() {
 				canonicalMemberUserId(selected.userId) != null
 			content.directChat.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			content.directChat.isEnabled = loadedMembers && directChatUserId(selected) != null
+			val hasIgnore = loadedMembers && preparedIgnore != null
+			val target = ignoreTargetId(selected)
+			val isIgnored = target != null && loadedIgnored?.contains(target) == true
+			content.ignore.setText(
+				if (isIgnored) R.string.matrix_unignore_action else R.string.matrix_ignore_action,
+			)
+			content.ignore.visibility = if (hasIgnore) View.VISIBLE else View.GONE
+			content.ignore.isEnabled = hasIgnore && loadedIgnored != null && !ignorePending && target != null
 			content.copyLink.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			content.copyLink.isEnabled = loadedMembers && memberLink(selected) != null
 			val copyButton = dialog.getButton(DialogInterface.BUTTON_NEUTRAL) ?: return
@@ -2716,21 +2756,24 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog.setOnDismissListener {
 			cancelled.set(true)
 			activeInviteDialog?.dismiss()
+			activeIgnoreDialog?.dismiss()
 			if (activeMembersDialog === dialog) activeMembersDialog = null
 		}
 		fun isSessionValid() = connector === owner &&
 			threadId == room &&
 			prepared.isCurrent() &&
-			preparedInvite?.isCurrent() != false
+			preparedInvite?.isCurrent() != false &&
+			preparedIgnore?.isCurrent() != false
 		membersSessionValid = ::isSessionValid
 		fun load() {
 			val req = requestId.incrementAndGet()
 			loadedPage = null
+			loadedIgnored = null
 			val retryButton = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
 			retryButton?.visibility = View.GONE
 			retryButton?.isEnabled = false
 			content.showStatus(getString(R.string.connector_room_members_loading))
-			fun complete(page: ConnectorRoomMembers.MemberPage?) {
+			fun complete(page: ConnectorRoomMembers.MemberPage?, ignored: Set<String>?) {
 				runOnUiThread {
 					if (cancelled.get() ||
 						isFinishing ||
@@ -2745,12 +2788,13 @@ class ConnectorConversationActivity : BriarActivity() {
 						return@runOnUiThread
 					}
 					loadedPage = page
+					loadedIgnored = ignored
 					if (page == null) {
 						content.showStatus(getString(R.string.connector_room_members_failed))
 						retryButton?.visibility = View.VISIBLE
 						retryButton?.isEnabled = true
 					} else {
-						bindMemberFilter(content, page, ownUserId)
+						bindMemberFilter(content, page, ownUserId, ignored.orEmpty())
 						retryButton?.visibility = View.GONE
 						retryButton?.isEnabled = false
 					}
@@ -2776,12 +2820,14 @@ class ConnectorConversationActivity : BriarActivity() {
 				} catch (_: RuntimeException) {
 					null
 				}
-				complete(page)
+				val ignored = page?.let { preparedIgnore?.takeIf { it.isCurrent() } }
+					?.let { runCatching { it.ignoredUsers() }.getOrNull() }
+				complete(page, ignored)
 			}
 			try {
 				ioExecutor.execute(task)
 			} catch (_: RuntimeException) {
-				complete(null)
+				complete(null, null)
 			}
 		}
 		dialog.show()
@@ -2859,7 +2905,125 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 			}
 		}
+		content.ignore.setOnClickListener {
+			onAction {
+				val ignorer = preparedIgnore?.takeUnless { ignorePending } ?: return@onAction
+				val target = ignoreTargetId(content.selectedMember) ?: return@onAction
+				val ignoredSet = loadedIgnored ?: return@onAction
+				openMemberIgnoreConfirm(ignorer, target, target in ignoredSet) { busy, refresh ->
+					ignorePending = busy
+					if (refresh && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
+					if (!refresh && dialog.isShowing) updateMemberActions(content.selectedMember)
+				}
+			}
+		}
 		load()
+	}
+
+	private fun confirmedIgnored() = (connector as? ConnectorUserIgnorer)?.confirmedIgnored().orEmpty()
+
+	/** For content captured before a slower step; its sender may have been ignored since. */
+	private fun isIgnored(item: ConnectorConversationMessageItem) =
+		item.senderId?.let(::normalizeMatrixUserId) in confirmedIgnored()
+
+	private fun observeIgnores() {
+		ignoreObservation?.close()
+		ignoreObservation = (connector as? ConnectorUserIgnorer)
+			?.observeIgnored { runOnUiThread(::applyIgnoreChange) }
+	}
+
+	/** Drops ignored senders' rows, and quotes that are theirs or cannot be attributed. */
+	private fun visible(
+		rows: List<ConnectorConversationMessageItem>,
+	): List<ConnectorConversationMessageItem> {
+		val gone = confirmedIgnored()
+		if (gone.isEmpty()) return rows
+		val kept = rows.filterNot { it.senderId?.let(::normalizeMatrixUserId) in gone }
+		return kept.map { row ->
+			val quote = row.replyReference ?: return@map row
+			val author = replyAuthors[quote.eventId]
+			if (author != null && author !in gone) return@map row
+			row.copy(replyReference = quote.copy(preview = null))
+		}
+	}
+
+	private fun applyIgnoreChange() {
+		if (isDestroyed) return
+		dismissFindResultsDialog()
+		activeDownloadedFilesDialog?.dismiss()
+		activeForwardDialog?.dismiss()
+		activeReactionSendersDialog?.dismiss()
+		activeDownloadNoticeDialog?.dismiss()
+		adapter.dismissMessageViews()
+		supportFragmentManager.fragments.filterIsInstance<LinkDialogFragment>()
+			.forEach { it.dismissAllowingStateLoss() }
+		val delete = supportFragmentManager.findFragmentByTag(ConnectorDeleteMessageDialogFragment.TAG)
+		(delete as? DialogFragment)?.dismissAllowingStateLoss()
+		setReplyTarget(replyTarget)
+		submitMessageState(messageState)
+		// An unignore needs the hidden rows back; a first load reads the list itself.
+		if (!messageState.isLoading) loadMessages(showLoading = false)
+	}
+
+	private fun openMemberIgnoreConfirm(
+		ignorer: ConnectorUserIgnorer.PreparedUserIgnore,
+		target: String,
+		unignore: Boolean,
+		onState: (Boolean, Boolean) -> Unit,
+	) {
+		val (room, owner) = threadId to connector
+		fun active() = !isFinishing && !isDestroyed && connector === owner && threadId == room
+		fun onSessionLost() {
+			activeMembersDialog?.dismiss()
+			if (active()) Toast.makeText(this, R.string.matrix_ignore_lost_toast, Toast.LENGTH_LONG).show()
+		}
+		fun finish(res: IgnoreResult) = runOnUiThread {
+			if (!active()) return@runOnUiThread
+			if (res == IgnoreResult.SESSION_LOST ||
+				!ignorer.isCurrent()
+			) {
+				return@runOnUiThread onSessionLost()
+			}
+			val changed = res == IgnoreResult.IGNORED || res == IgnoreResult.UNIGNORED
+			val refresh = changed || res == IgnoreResult.ALREADY_IGNORED || res == IgnoreResult.NOT_IGNORED
+			val msgRes = when (res) {
+				IgnoreResult.IGNORED -> R.string.matrix_ignored_toast
+				IgnoreResult.UNIGNORED -> R.string.matrix_unignored_toast
+				IgnoreResult.ALREADY_IGNORED -> R.string.matrix_already_ignored_toast
+				IgnoreResult.NOT_IGNORED -> R.string.matrix_not_ignored_toast
+				IgnoreResult.OWN_ACCOUNT -> R.string.matrix_ignore_own_toast
+				IgnoreResult.OFFLINE -> R.string.matrix_ignore_offline_toast
+				else -> R.string.matrix_ignore_failed_toast
+			}
+			val msg = if (refresh) getString(msgRes, target) else getString(msgRes)
+			Toast.makeText(this, msg, if (changed) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+			onState(false, refresh)
+		}
+		val title = if (unignore) R.string.matrix_unignore_title else R.string.matrix_ignore_title
+		val msgRes = if (unignore) R.string.matrix_unignore_msg else R.string.matrix_ignore_msg
+		val pos = if (unignore) R.string.matrix_unignore_action else R.string.matrix_ignore_action
+		val d = AlertDialog.Builder(this).setTitle(title).setMessage(getString(msgRes, target))
+			.setPositiveButton(pos, null).setNegativeButton(android.R.string.cancel, null).create()
+		d.setOnDismissListener { if (activeIgnoreDialog === d) activeIgnoreDialog = null }
+		activeIgnoreDialog?.dismiss()
+		activeIgnoreDialog = d
+		d.show()
+		d.getButton(DialogInterface.BUTTON_POSITIVE)?.setOnClickListener {
+			d.dismiss()
+			if (!active() || membersSessionValid?.invoke() != true) return@setOnClickListener onSessionLost()
+			onState(true, false)
+			val task = Runnable {
+				val res = runCatching {
+					when {
+						!ignorer.isCurrent() -> IgnoreResult.SESSION_LOST
+						unignore -> ignorer.unignoreUser(target)
+						else -> ignorer.ignoreUser(target)
+					}
+				}.getOrDefault(IgnoreResult.FAILED)
+				finish(res)
+			}
+			if (runCatching { ioExecutor.execute(task) }.isFailure) finish(IgnoreResult.FAILED)
+		}
 	}
 
 	private fun openRoomInvite(
@@ -3172,6 +3336,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	override fun onDestroy() {
+		ignoreObservation?.close()
 		ConnectorDraftStore.removeRestoreListener(draftRestoreListener)
 		ConnectorDraftStore.mergeListeners.remove(unsentListener)
 		roomDetailsDialog?.dismiss()
@@ -3298,10 +3463,18 @@ class ConnectorConversationActivity : BriarActivity() {
 					retryCoalescer.onRefreshCompleted()
 					return@Runnable
 				}
-				val result = activeConnector.getRecentMessageReadResult(
-					threadId,
-					MESSAGE_LIMIT,
-				)
+				val ignorer = activeConnector as? ConnectorUserIgnorer
+				val prepared = ignorer?.prepareUserIgnore()
+				val unknown = prepared != null &&
+					prepared.ignoredUsers() == null &&
+					ignorer.confirmedIgnored() == null
+				val result = if (unknown && activeConnector.isSessionExpired()) {
+					ConnectorMessageReadResult.SessionExpired
+				} else if (unknown) {
+					ConnectorMessageReadResult.LoadFailed
+				} else {
+					activeConnector.getRecentMessageReadResult(threadId, MESSAGE_LIMIT)
+				}
 				when (result) {
 					is ConnectorMessageReadResult.Success -> {
 						val state = ConnectorConversationMessageListState(
@@ -3715,6 +3888,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					}
 					val serverRows = mergeOlderRows(olderRows, state.messages)
 					if (olderRows.isNotEmpty()) olderRows = serverRows
+					unfilteredRows = serverRows
 					messageState.reconcile(serverRows).copy(isLoading = false)
 				} else {
 					state
@@ -3726,12 +3900,13 @@ class ConnectorConversationActivity : BriarActivity() {
 				)
 				submitMessageState(nextState)
 				// A failed load keeps the request so that a retry can still find the message.
-				if (availabilityState != LOAD_FAILED) restoreForwardPicker(nextState.messages)
+				if (availabilityState != LOAD_FAILED) restoreForwardPicker(messageState.messages)
 				if (availabilityState == EMPTY) {
 					if (state.messages.isNotEmpty()) restoreDownloadedFiles()
 				} else if (availabilityState != LOAD_FAILED) {
 					// The session ended, so no history may return with a later one.
 					olderRows = emptyList()
+					unfilteredRows = emptyList()
 					olderReachedStart = false
 					olderGeneration++ // Late older pages and downloads are discarded.
 					olderLoading = false
@@ -3947,9 +4122,15 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun submitMessageState(
-		state: ConnectorConversationMessageListState,
+		incoming: ConnectorConversationMessageListState,
 		scrollToMatch: Boolean = false,
 	) {
+		// Authors are learned before filtering, for reply targets and quotes.
+		for (row in incoming.messages) {
+			replyAuthors[row.connectorMessageId] =
+				row.senderId?.let(::normalizeMatrixUserId).orEmpty()
+		}
+		val state = incoming.copy(messages = visible(incoming.messages))
 		list.setEmptyText(state.emptyText)
 		val rows = state.messages.toTimelineRows(unreadAnchorId = unreadAnchorId)
 		val previousStatus = messageState.visibleStatusText
@@ -3994,6 +4175,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		updateFindUi()
 		reconcileReplyTarget(state.messages)
+		replyTarget?.let(::setReplyTarget) // The ignore list or the author may now be known.
 		invalidateOptionsMenu()
 		updateComposeBarVisibility()
 	}
@@ -4281,11 +4463,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		return true
 	}
 
-	private fun olderAnchor(): ConnectorConversationMessageItem? = messageState.messages.firstOrNull {
-		it.localEchoStatus == null &&
-			it.connectorThreadId == threadId &&
-			it.connectorSource == connector?.source
-	}
+	private fun olderAnchor(): ConnectorConversationMessageItem? =
+		(unfilteredRows + messageState.messages).firstOrNull {
+			it.localEchoStatus == null &&
+				it.connectorThreadId == threadId &&
+				it.connectorSource == connector?.source
+		}
 
 	private fun canLoadOlder(): Boolean = !olderLoading && !olderReachedStart && olderAnchor() != null
 
@@ -4324,10 +4507,11 @@ class ConnectorConversationActivity : BriarActivity() {
 					is ConnectorOlderMessageReadResult.Success -> {
 						olderReachedStart = result.reachedStart
 						val page = ConnectorConversationMessageItem.fromMessages(result.messages)
-						olderRows = mergeOlderRows(
-							page,
-							messageState.messages.filter { it.localEchoStatus == null },
-						)
+						val shown = messageState.messages.filter { it.localEchoStatus == null }
+						val current = shown.associateBy { it.stableId }
+						val loaded = unfilteredRows.ifEmpty { shown }.map { current[it.stableId] ?: it }
+						olderRows = mergeOlderRows(page, loaded)
+						unfilteredRows = olderRows
 						pendingReplyJump = replyToJump
 						submitMessageState(
 							messageState.copy(
@@ -4697,11 +4881,18 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun setReplyTarget(target: ConnectorReplyTarget?) {
-		replyTarget = target
-		replyPreview?.text = target?.let {
-			getString(R.string.connector_conversation_replying_to, it.preview)
+		val id = target?.messageId
+		val ignorer = connector as? ConnectorUserIgnorer
+		val ignored = ignorer?.confirmedIgnored()
+		replyTarget = target?.takeUnless { replyAuthors[id] in ignored.orEmpty() }
+		val withheld =
+			ignorer != null && (ignored == null || (ignored.isNotEmpty() && replyAuthors[id] == null))
+		val text = replyTarget?.let {
+			val excerpt = if (withheld) "\u2026" else it.preview
+			getString(R.string.connector_conversation_replying_to, excerpt)
 		}.orEmpty()
-		val visible = target != null && composeBar.visibility == View.VISIBLE
+		if (replyPreview?.text?.toString() != text) replyPreview?.text = text
+		val visible = replyTarget != null && composeBar.visibility == View.VISIBLE
 		replyBar?.visibility = if (visible) View.VISIBLE else View.GONE
 	}
 
@@ -5537,6 +5728,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		openForwardPicker(item, ForwardFilters())
 
 	private fun openForwardPicker(item: ConnectorConversationMessageItem, filters: ForwardFilters) {
+		if (isIgnored(item)) return
 		if (item.type != ConnectorMessageType.TEXT && !canForwardAttachment(item)) return
 		val activeConnector = connector ?: return
 		if (activeConnector.source.id != ConnectorSources.MATRIX_ID) return
@@ -5579,6 +5771,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			runOnUiThread {
 				if (isFinishing || isDestroyed || threadId != sourceRoomId) return@runOnUiThread
+				if (isIgnored(item)) return@runOnUiThread finishLookup()
 				if (targets == null) return@runOnUiThread showFailure()
 				finishLookup()
 				if (targets.isEmpty()) {
@@ -5612,6 +5805,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		mayHaveMore: Boolean = false,
 		filters: ForwardFilters = ForwardFilters(),
 	) {
+		if (isIgnored(item)) return
 		activeForwardDialog?.dismiss()
 		forwardMessageId = item.connectorMessageId
 		activeForwardDialog = ConnectorForwardTargetPicker.showTargetPickerDialog(
@@ -5637,6 +5831,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		target: ConnectorThread,
 		onBack: (() -> Unit)? = null,
 	) {
+		if (isIgnored(item)) return
 		activeForwardDialog?.dismiss()
 		forwardMessageId = item.connectorMessageId
 		activeForwardDialog = ConnectorForwardTargetPicker.showConfirmDialog(
@@ -6363,7 +6558,7 @@ class ConnectorConversationActivity : BriarActivity() {
 								result.file,
 							),
 						)
-						if (isImage) openImageViewer(result.file)
+						if (isImage && !isIgnored(item)) openImageViewer(result.file)
 					}
 					is ConnectorFileDownloader.DownloadResult.Failure -> {
 						downloadDirs.remove(echoId, downloadSubdir)

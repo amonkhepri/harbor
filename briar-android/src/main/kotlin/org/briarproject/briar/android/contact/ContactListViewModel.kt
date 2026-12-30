@@ -27,11 +27,13 @@ import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
+import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker
+import org.briarproject.briar.api.connector.ConnectorUserIgnorer
 import org.briarproject.briar.api.connector.ReadOnlyConnector
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.conversation.ConversationManager
@@ -75,7 +77,23 @@ internal class ContactListViewModel @Inject constructor(
 ) {
 
 	private val _hasPendingContacts = MutableLiveData<Boolean>()
-	private val _connectorThreadItems = MutableLiveData<List<ConnectorInboxThreadItem>>(emptyList())
+	private class InboxSnapshot(
+		val generation: Long,
+		val epoch: Int,
+		items: List<ConnectorInboxThreadItem>,
+	) : ArrayList<ConnectorInboxThreadItem>(items)
+
+	// LiveData can deliver an already posted snapshot after an ignore clears the inbox.
+	private val _connectorThreadItems =
+		object : MutableLiveData<List<ConnectorInboxThreadItem>>(emptyList()) {
+			override fun setValue(value: List<ConnectorInboxThreadItem>?) {
+				if (value is InboxSnapshot) {
+					if (value.generation != loadGeneration || roomObservers.isClosed) return
+					if (value.epoch != ignoreEpoch) return super.setValue(withoutMatrixPreviews(value))
+				}
+				super.setValue(value)
+			}
+		}
 	private val _connectorAvailabilityStates =
 		MutableLiveData<Map<ConnectorSource, ConnectorInboxAvailabilityState>>(emptyMap())
 	private val _sourceFilter = MutableLiveData(
@@ -115,6 +133,45 @@ internal class ContactListViewModel @Inject constructor(
 			++loadGeneration
 		}
 
+	/** Counts ignore list changes. A preview read before the latest one is withheld. */
+	@Volatile
+	private var ignoreEpoch = 0
+
+	/** The change the published items have caught up with. UI thread only. */
+	private var shownEpoch = 0
+
+	private val ignoreObservations = connectorRegistry.connectors
+		.filterIsInstance<ConnectorUserIgnorer>()
+		.map { it.observeIgnored(::onIgnoredChanged) }
+
+	private fun onIgnoredChanged() {
+		synchronized(itemsPublishLock) { ignoreEpoch++ }
+		androidExecutor.runOnUiThread(
+			Runnable {
+				shownEpoch = ignoreEpoch
+				_connectorThreadItems.value =
+					withoutMatrixPreviews(_connectorThreadItems.value.orEmpty())
+				refreshAfterRemoteActivity()
+			},
+		)
+	}
+
+	/** Call with [itemsPublishLock] held. [epoch] is the change [items] were read after. */
+	private fun postItems(generation: Long, items: List<ConnectorInboxThreadItem>, epoch: Int) =
+		_connectorThreadItems.postValue(InboxSnapshot(generation, epoch, items))
+
+	/** Cached previews do not name their sender's ID, so none survives a change. */
+	private fun withoutMatrixPreviews(items: List<ConnectorInboxThreadItem>) = items.map {
+		(it as? GenericConnectorInboxThreadItem)
+			?.takeIf { item -> item.connectorSource == ConnectorSources.MATRIX }
+			?.copy(
+				previewText = "",
+				previewType = ConnectorMessageType.TEXT,
+				previewMediaKind = null,
+				previewSenderLabel = null,
+			) ?: it
+	}
+
 	fun setSourceFilter(filter: InboxSourceFilter) {
 		preferences.edit().putString(PREF_SOURCE_FILTER, filter.id).apply()
 		if (_sourceFilter.value != filter) {
@@ -125,6 +182,7 @@ internal class ContactListViewModel @Inject constructor(
 	override fun onCleared() {
 		super.onCleared()
 		bumpLoadGeneration(clearMatrixFence = true)
+		ignoreObservations.forEach { it.close() }
 		pendingMarkUnread.clear()
 		pendingMuteToggle.clear()
 		roomObservers.close()
@@ -499,6 +557,7 @@ internal class ContactListViewModel @Inject constructor(
 			}
 			return
 		}
+		val epoch = shownEpoch
 		val previousItems = _connectorThreadItems.value.orEmpty().groupBy {
 			it.connectorSource
 		}
@@ -571,7 +630,7 @@ internal class ContactListViewModel @Inject constructor(
 						SESSION_EXPIRED, ACCOUNT_UNAVAILABLE -> lastMatrixMuteFence = null
 						else -> matrixLoad?.let { lastMatrixMuteFence = it.second }
 					}
-					_connectorThreadItems.postValue(items)
+					postItems(generation, items, epoch)
 					_connectorAvailabilityStates.postValue(states)
 					true
 				}
@@ -580,7 +639,7 @@ internal class ContactListViewModel @Inject constructor(
 				androidExecutor.runOnUiThread(Runnable(::runPendingRemoteRefresh))
 				matrixLoad?.let { (connector, fence) ->
 					(connector as? ConnectorRoomNotifications)?.let {
-						loadMatrixMutedStates(generation, items, connector, fence, it)
+						loadMatrixMutedStates(generation, epoch, items, connector, fence, it)
 					}
 				}
 			}
@@ -592,6 +651,7 @@ internal class ContactListViewModel @Inject constructor(
 
 	private fun loadMatrixMutedStates(
 		generation: Long,
+		epoch: Int,
 		initialItems: List<ConnectorInboxThreadItem>,
 		connector: ReadOnlyConnector,
 		fence: Any?,
@@ -614,7 +674,7 @@ internal class ContactListViewModel @Inject constructor(
 			val snapshot = ArrayList(currentItems)
 			val posted = synchronized(itemsPublishLock) {
 				if (!isMuteReadCurrent(generation, connector, fence)) return@synchronized false
-				_connectorThreadItems.postValue(snapshot)
+				postItems(generation, snapshot, epoch)
 				true
 			}
 			if (!posted) return
