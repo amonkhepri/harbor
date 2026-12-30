@@ -104,8 +104,8 @@ internal object ConnectorMessageLinks {
 	private val DOTTED_NUMBER = Regex("[0-9.]+")
 
 	// Match the entire token except for prose wrappers. Never truncate dial controls.
-	private val TEL_IN_TEXT = Regex(
-		"""(?<![^\s\p{Z}])[\p{Ps}\p{Pi}<"']*((?i:tel):(\+[1-9][0-9]{6,14}))""" +
+	private val PHONE_URI_IN_TEXT = Regex(
+		"""(?<![^\s\p{Z}])[\p{Ps}\p{Pi}<"']*((?i:(tel|sms)):(\+[1-9][0-9]{6,14}))""" +
 			"""(?=[\p{Pe}\p{Pf}>"'!.]*(?:[\s\p{Z}]|$))""",
 	)
 
@@ -146,12 +146,13 @@ internal object ConnectorMessageLinks {
 		if (addEmailSpans(spannable)) found = true
 		if (addMatrixUriSpans(spannable)) found = true
 		if (addGeoUriSpans(spannable)) found = true
-		for (match in TEL_IN_TEXT.findAll(spannable)) {
+		for (match in PHONE_URI_IN_TEXT.findAll(spannable)) {
 			val range = match.groups[1]!!.range
 			val end = range.last + 1
 			if (spannable.getSpans(range.first, end, ClickableSpan::class.java).isNotEmpty()) continue
+			val sms = match.groupValues[2].equals("sms", ignoreCase = true)
 			spannable.setSpan(
-				DialSpan(match.groupValues[2]),
+				PhoneSpan(match.groupValues[3], sms),
 				range.first,
 				end,
 				Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
@@ -277,14 +278,21 @@ internal object ConnectorMessageLinks {
 		return found
 	}
 
-	private class DialSpan(private val number: String) : ClickableSpan() {
+	private class PhoneSpan(private val number: String, private val sms: Boolean) : ClickableSpan() {
 		override fun onClick(widget: View) {
 			val context = widget.context
+			val confirm = if (sms) R.string.connector_sms_confirm else R.string.connector_dial_confirm
+			val open = if (sms) R.string.connector_sms_open else R.string.connector_dial_open
 			AlertDialog.Builder(context, R.style.BriarDialogTheme)
-				.setMessage(context.getString(R.string.connector_dial_confirm, number))
-				.setPositiveButton(R.string.connector_dial_open) { _, _ ->
+				.setMessage(context.getString(confirm, number))
+				.setPositiveButton(open) { _, _ ->
+					val intent = if (sms) {
+						Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$number"))
+					} else {
+						Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number"))
+					}
 					try {
-						context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")))
+						context.startActivity(intent)
 					} catch (e: ActivityNotFoundException) {
 						Toast.makeText(context, R.string.error_start_activity, Toast.LENGTH_SHORT).show()
 					}
