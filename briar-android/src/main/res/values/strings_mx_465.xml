@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_drop_one_file">Drop one file at a time</string>
+	<string name="connector_drop_unavailable">A file can\'t be sent here right now</string>
+	<string name="connector_drop_denied">Harbor wasn\'t allowed to read that file</string>
+</resources>

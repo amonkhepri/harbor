@@ -123,7 +123,8 @@ class MatrixPasteDocumentTest {
 		ShadowLooper.idleMainLooper()
 	}
 
-	private class SyntheticMatrixConnector(
+	/** The media connector plus text sending, which makes the composer visible. */
+	internal class SyntheticMatrixConnector(
 		private val base: AttachmentConfirmHarness.MediaConnector,
 	) : ReadOnlyConnector by base,
 		org.briarproject.briar.api.connector.ConnectorImageSender by base,

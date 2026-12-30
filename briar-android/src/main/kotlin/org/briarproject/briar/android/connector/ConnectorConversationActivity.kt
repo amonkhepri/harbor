@@ -33,6 +33,7 @@ import android.text.TextWatcher
 import android.text.format.Formatter
 import android.text.style.StyleSpan
 import android.util.TypedValue
+import android.view.DragEvent
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.KeyboardShortcutGroup
@@ -72,6 +73,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.ActionBar
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.text.BidiFormatter
@@ -1361,6 +1363,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 		}
 		updateComposeBarVisibility()
+		findViewById<View>(android.R.id.content).setOnDragListener(::onConversationDrag)
+		composeText.setOnDragListener(::onConversationDrag)
 		imageUpload.status.observe(this) { status ->
 			when (status) {
 				ConnectorImageUploadState.Status.SENDING -> {
@@ -5170,13 +5174,16 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun sendDocument(uri: Uri?, prepared: ConnectorFileSender.PreparedFileSend) {
 		if (!canSendFile() || uri?.scheme != "content") {
+			fileQueue.clearVideo()
 			fileUpload.complete(false)
 			return
 		}
-		// A confirmed recording belongs to the worker even if the conversation closes.
+		// A confirmed recording or drop belongs to the worker even if the conversation closes.
 		val videoDir = fileQueue.videoDir
 		fileQueue.videoDir = null
-		runFileSend(videoDir) { retain ->
+		val drop = fileQueue.dropGrant
+		fileQueue.dropGrant = null
+		runFileSend(videoDir, drop) { retain ->
 			val mime = contentResolver.getType(uri) ?: "application/octet-stream"
 			sendConnectorFile(prepared, mime, retain) { contentResolver.openInputStream(uri) }
 		}
@@ -5491,6 +5498,53 @@ class ConnectorConversationActivity : BriarActivity() {
 		return true
 	}
 
+	/** Takes URI drops over the conversation and the field; text drags keep their default. */
+	private fun onConversationDrag(view: View, event: DragEvent): Boolean {
+		// The field accepts drags by itself, and must keep doing so for text.
+		if (event.action != DragEvent.ACTION_DROP) return view !== composeText
+		val clip = event.clipData ?: return false
+		val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+		if (uris.none { it.scheme == ContentResolver.SCHEME_CONTENT }) return false
+		val error = if (clip.itemCount == 1) {
+			attachDroppedUri(uris.single(), event)
+		} else {
+			R.string.connector_drop_one_file
+		}
+		if (error != null) Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+		return true
+	}
+
+	/** Offers one dropped URI for confirmation, or returns why it cannot be offered. */
+	private fun attachDroppedUri(uri: Uri, event: DragEvent): Int? {
+		val confirmTag = ConnectorAttachmentConfirmDialogFragment.TAG
+		if (isFinishing ||
+			isDestroyed ||
+			sendInFlight ||
+			composeBar.visibility != View.VISIBLE ||
+			!(canSendImage() || canSendFile()) ||
+			supportFragmentManager.isStateSaved ||
+			supportFragmentManager.findFragmentByTag(confirmTag) != null
+		) {
+			return R.string.connector_drop_unavailable
+		}
+		if (!isForeignContent(uri)) return R.string.connector_drop_denied
+		val permissions = runCatching { ActivityCompat.requestDragAndDropPermissions(this, event) }
+			.getOrNull() ?: return R.string.connector_drop_denied
+		val grant = ConnectorImageGrant(onRelease = { permissions.release() })
+		val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
+		val isImage = canSendImage() && mime?.startsWith("image/", ignoreCase = true) == true
+		if (isImage) {
+			imageUpload.holdUnconfirmed(uri.toString(), grant)
+		} else if (canSendFile() && prepareFilePick()) {
+			fileQueue.dropGrant = grant
+		} else {
+			grant.release()
+			return R.string.connector_drop_unavailable
+		}
+		confirmAttachment(uri, isImage)
+		return null
+	}
+
 	private fun isAttachableComposeImage(uri: Uri, description: ClipDescription): Boolean {
 		if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.isOpaque) return false
 		val authority = uri.authority?.substringAfterLast('@')?.takeIf { it.isNotBlank() }
@@ -5668,6 +5722,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private fun runFileSend(
 		videoDir: File? = null,
+		drop: ConnectorImageGrant? = null,
 		send: ((ByteArray, String, ConnectorFileSender.PreparedFileSend) -> Unit) -> Boolean,
 	) {
 		submitMessageState(
@@ -5687,6 +5742,7 @@ class ConnectorConversationActivity : BriarActivity() {
 					false
 				} finally {
 					videoDir?.let(::deleteRetainedDownloadDir)
+					drop?.release()
 				}
 				runOnUiThread {
 					if (generation != fileQueue.generation) return@runOnUiThread
@@ -5696,6 +5752,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 		} catch (e: RuntimeException) {
 			videoDir?.let(::deleteRetainedDownloadDir)
+			drop?.release()
 			fileUpload.complete(false)
 		}
 	}
@@ -7735,7 +7792,13 @@ internal class DocumentQueue : ViewModel() {
 	var awaitingAudio = false
 	var videoDir: File? = null
 
+	/** Read access to a dropped document that is still awaiting confirmation. */
+	var dropGrant: ConnectorImageGrant? = null
+
+	/** Discards an unsent recording and any unsent drop's read access. */
 	fun clearVideo() {
+		dropGrant?.release()
+		dropGrant = null
 		awaitingVideoPermission = false
 		awaitingAudio = false
 		videoDir?.let { ConnectorConversationActivity.deleteRetainedDownloadDir(it) }
