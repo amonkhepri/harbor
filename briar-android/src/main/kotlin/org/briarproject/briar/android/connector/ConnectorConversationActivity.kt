@@ -2240,6 +2240,36 @@ class ConnectorConversationActivity : BriarActivity() {
 		!sendInFlight &&
 		canViewRoomMembers()
 
+	private fun showMentionPicker(members: List<Member>, insert: (List<String>) -> Unit): AlertDialog {
+		val choices = members.filter { it.membership == Membership.JOINED }
+			.mapNotNull { member -> canonicalMemberUserId(member.userId)?.let { it to member.label } }
+			.distinctBy { it.first }
+			.sortedBy { it.second.lowercase(Locale.ROOT) }
+		val labels = choices.map { (id, name) ->
+			if (name == id) id else getString(R.string.connector_room_member_with_id, name, id)
+		}
+		val selected = linkedSetOf<String>()
+		val picker = AlertDialog.Builder(this)
+			.setTitle(R.string.matrix_mention_limit)
+			.setMultiChoiceItems(labels.toTypedArray(), null) { dialog, index, checked ->
+				val picker = dialog as AlertDialog
+				val id = choices[index].first
+				when {
+					!checked -> selected.remove(id)
+					selected.size < 5 -> selected.add(id)
+					else -> picker.listView.setItemChecked(index, false)
+				}
+				picker.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = selected.isNotEmpty()
+			}
+			.setNegativeButton(android.R.string.cancel, null)
+			.setPositiveButton(R.string.matrix_insert_mentions) { _, _ ->
+				if (selected.isNotEmpty()) insert(selected.toList())
+			}
+			.show()
+		picker.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = false
+		return picker
+	}
+
 	/** Types the member's Matrix ID over the composer selection, spaced from adjacent words. */
 	private fun mentionRoomMember(userId: String, replaceRange: IntRange? = null) {
 		val text = composeText.text ?: return
@@ -2474,6 +2504,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			setText(R.string.connector_room_member_find_messages)
 			visibility = View.GONE
 		}
+		val mentionSeveral = Button(context).apply {
+			setText(R.string.matrix_mention_several)
+			visibility = View.GONE
+		}
 		val mention = Button(context).apply {
 			setText(R.string.connector_room_member_mention)
 			visibility = View.GONE
@@ -2538,6 +2572,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				addView(shareLink)
 				addView(findMessages)
 				addView(mention)
+				addView(mentionSeveral)
 				addView(directChat)
 				addView(ignore)
 			}
@@ -2728,6 +2763,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			.setNegativeButton(android.R.string.cancel, null)
 			.create()
 		activeMembersDialog = dialog
+		var mentionPicker: AlertDialog? = null
 		var loadedPage: ConnectorRoomMembers.MemberPage? = null
 		var loadedIgnored: Set<String>? = null
 		var invitePending = false
@@ -2752,6 +2788,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			content.findMessages.isEnabled = loadedMembers && selected != null
 			val mentionable = loadedMembers && canMentionMember()
 			content.mention.visibility = if (mentionable) View.VISIBLE else View.GONE
+			content.mentionSeveral.visibility = content.mention.visibility
 			content.mention.isEnabled = mentionable &&
 				selected != null &&
 				canonicalMemberUserId(selected.userId) != null
@@ -2779,6 +2816,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog.setOnCancelListener { cancelled.set(true) }
 		dialog.setOnDismissListener {
 			cancelled.set(true)
+			mentionPicker?.dismiss()
 			activeInviteDialog?.dismiss()
 			activeIgnoreDialog?.dismiss()
 			if (activeMembersDialog === dialog) activeMembersDialog = null
@@ -2895,6 +2933,20 @@ class ConnectorConversationActivity : BriarActivity() {
 				content.selectedMember?.let {
 					dialog.dismiss()
 					findMessagesFrom(it.label)
+				}
+			}
+		}
+		content.mentionSeveral.setOnClickListener {
+			onAction {
+				val page = loadedPage ?: return@onAction
+				if (!canMentionMember()) return@onAction
+				mentionPicker = showMentionPicker(page.members) { ids ->
+					onAction {
+						if (loadedPage === page && canMentionMember()) {
+							dialog.dismiss()
+							mentionRoomMember(ids.joinToString(" "))
+						}
+					}
 				}
 			}
 		}
