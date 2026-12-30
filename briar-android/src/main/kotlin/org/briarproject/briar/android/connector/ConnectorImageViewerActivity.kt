@@ -109,6 +109,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			return sample
 		}
 
+		private val pngTextTypes = setOf(0x74455874, 0x7A545874, 0x69545874) // tEXt, zTXt, iTXt
 		private val gpsTags = listOf(
 			ExifInterface.TAG_GPS_LATITUDE,
 			ExifInterface.TAG_GPS_LONGITUDE,
@@ -164,10 +165,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			if (exif == null) return R.string.matrix_gps_unreadable
 			// Even a partial GPS record matters. Never convert tag values to coordinates.
 			if (gpsTags.any(exif::hasAttribute)) return R.string.matrix_gps_present
-			val readable = when (mimeType) {
-				"image/jpeg", "image/png", "image/webp" -> confirmsNoGps(file, mimeType)
-				else -> false
-			}
+			val readable = mimeType != null && confirmsNoGps(file, mimeType)
 			return if (readable) R.string.matrix_gps_absent else R.string.matrix_gps_unreadable
 		}
 
@@ -177,6 +175,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			RandomAccessFile(file, "r").use { input ->
 				if (mime == "image/jpeg") return jpegExcludesGps(input)
 				val png = mime == "image/png"
+				if (!png && mime != "image/webp") return false
 				val end = input.length()
 				if (png) {
 					if (input.readLong() != 0x89504E470D0A1A0AuL.toLong()) return false
@@ -195,6 +194,13 @@ class ConnectorImageViewerActivity : BriarActivity() {
 					val next = input.filePointer + size + (if (png) 4 else size % 2)
 					if (size < 0 || next > end) return false
 					if (png && type == 0x49454E44) return size == 0 && next == end // IEND
+					// PNG text keywords are uncompressed even for zTXt and iTXt.
+					if (png && type in pngTextTypes) {
+						val prefix = ByteArray(minOf(size, 21))
+						input.readFully(prefix)
+						val key = String(prefix, Charsets.US_ASCII).lowercase()
+						if (key == "raw profile type exif" || key == "raw profile type app1") return false
+					}
 					if (type == (if (png) 0x65584966 else 0x45584946)) { // eXIf or EXIF
 						if (size !in 14..1048576) return false
 						val data = ByteArray(size)

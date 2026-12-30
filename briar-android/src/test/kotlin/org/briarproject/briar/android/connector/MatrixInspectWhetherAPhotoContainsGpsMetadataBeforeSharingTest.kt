@@ -50,7 +50,7 @@ class MatrixInspectWhetherAPhotoContainsGpsMetadataBeforeSharingTest {
 		val dialog = ShadowDialog.getLatestDialog() as AlertDialog
 		val labels = dialog.findViewById<android.view.ViewGroup>(android.R.id.content)!!
 			.descendants.filterIsInstance<TextView>().map { it.text.toString() }.toList()
-		assertTrue("GPS metadata: Present" in labels)
+		assertTrue("EXIF GPS: Present" in labels)
 		assertTrue(labels.none { "43.125" in it || "112.375" in it })
 		assertArrayEquals(original, file.readBytes())
 	}
@@ -80,41 +80,37 @@ class MatrixInspectWhetherAPhotoContainsGpsMetadataBeforeSharingTest {
 	}
 
 	// Synthetic 16x8 lossless images. Robolectric's legacy decoder lacks WebP support.
-	private fun status(mime: String, encoded: String): Int {
+	private fun status(mime: String, bytes: ByteArray): Int {
 		val file = File(app.cacheDir, "matrix-photo")
-		file.writeBytes(Base64.decode(encoded, Base64.DEFAULT))
+		file.writeBytes(bytes)
 		return ConnectorImageViewerActivity.gpsStatus(ExifInterface(file.path), mime, file)
 	}
 
 	@Test
 	fun pngExifStatus() {
-		fun checkFixture(expected: Int, payload: String) {
-			val encoded = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAA" + payload
-			assertEquals(expected, status("image/png", encoded))
+		fun checkFixture(expected: Int, chunk: String = "") {
+			val header = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjA"
+			val pixels = "AAAADklEQVR4nGNgGAWDAQAAAYgAAfJhrFEAAAAASUVORK5CYII="
+			val bytes = listOf(header, chunk, pixels).fold(byteArrayOf()) { data, part ->
+				data + Base64.decode(part, Base64.DEFAULT)
+			}
+			assertEquals(expected, status("image/png", bytes))
 		}
-		// Stripped
-		checkFixture(R.string.matrix_gps_absent, "DklEQVR4nGNgGAWDAQAAAYgAAfJhrFEAAAAASUVORK5CYII=")
-		// Invalid TIFF
+		checkFixture(R.string.matrix_gps_absent)
+		checkFixture(R.string.matrix_gps_unreadable, "AAAACGVYSWZiYWQtZGF0Yd0DX0M=")
+		checkFixture(R.string.matrix_gps_absent, "AAAADmVYSWZJSSoACAAAAAAAAAAAAG/KXEc=")
+		checkFixture(R.string.matrix_gps_unreadable, "AAAADmVYSWZJSSoACAAAAAAAAAAAAG7KXEc=")
+		// tEXt with a legacy raw EXIF profile.
 		checkFixture(
 			R.string.matrix_gps_unreadable,
-			"CGVYSWZiYWQtZGF0Yd0DX0MAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
-		)
-		// Empty directory
-		checkFixture(
-			R.string.matrix_gps_absent,
-			"DmVYSWZJSSoACAAAAAAAAAAAAG/KXEcAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
-		)
-		// Bad CRC
-		checkFixture(
-			R.string.matrix_gps_unreadable,
-			"DmVYSWZJSSoACAAAAAAAAAAAAG7KXEcAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
+			"AAAAGXRFWHRSYXcgcHJvZmlsZSB0eXBlIGV4aWYAYmFkYH53fg==",
 		)
 	}
 
 	@Test
 	fun webpExifStatus() {
 		fun checkFixture(expected: Int, encoded: String) {
-			assertEquals(expected, status("image/webp", encoded))
+			assertEquals(expected, status("image/webp", Base64.decode(encoded, Base64.DEFAULT)))
 		}
 		// Stripped
 		checkFixture(R.string.matrix_gps_absent, "UklGRhoAAABXRUJQVlA4TA4AAAAvD8ABAAcQEf0PRET/Aw==")
