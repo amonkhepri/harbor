@@ -35,6 +35,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomObserver
+import org.briarproject.briar.api.connector.ConnectorRoomRenamer
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorReplySender
@@ -84,6 +85,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 ) : MatrixConnector,
 	ConnectorRoomMembers,
 	ConnectorRoomInviter,
+	ConnectorRoomRenamer,
 	ConnectorMessageReporter,
 	ConnectorUserIgnorer,
 	org.briarproject.briar.api.connector.ConnectorRoomNotifications,
@@ -152,6 +154,19 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override fun invite(userId: String) =
 				prepared.takeIf { isCurrent() }?.invite(userId)?.takeIf { isCurrent() }
 					?: InviteResult.SESSION_LOST
+		}
+	}
+
+	override fun prepareRoomRename(threadId: String): ConnectorRoomRenamer.PreparedRename? {
+		if (!isAuthorized()) return null
+		val renamer = roomSnapshotClient as? ConnectorRoomRenamer ?: return null
+		val prepared = renamer.prepareRoomRename(threadId) ?: return null
+		return object : ConnectorRoomRenamer.PreparedRename {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun isAvailable() = isCurrent() && prepared.isAvailable()
+			override fun rename(name: String) =
+				prepared.takeIf { isCurrent() }?.rename(name)?.takeIf { isCurrent() }
+					?: ConnectorRoomRenamer.RenameResult.SESSION_LOST
 		}
 	}
 

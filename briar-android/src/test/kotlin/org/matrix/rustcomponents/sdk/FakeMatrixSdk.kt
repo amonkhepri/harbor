@@ -245,6 +245,11 @@ class Room(
 		FakeMatrixSdkState.roomsToReturn = FakeMatrixSdkState.roomsToReturn.filter { it.roomId != roomId }
 	}
 
+	suspend fun setName(name: String) {
+		FakeMatrixSdkState.roomNameWrites.add(roomId to name)
+		FakeMatrixSdkState.setNameFailureToThrow?.let { throw it }
+	}
+
 	suspend fun inviteUserById(userId: String) = with(FakeMatrixSdkState) {
 		invitedUsers.add(roomId to userId)
 		inviteUserFailureToThrow?.let { throw it }
@@ -1735,6 +1740,8 @@ object FakeMatrixSdkState {
 	var roomMembersFailureToThrow: Exception? = null
 	val invitedUsers = mutableListOf<Pair<String, String>>()
 	var inviteUserFailureToThrow: Exception? = null
+	val roomNameWrites = mutableListOf<Pair<String, String>>()
+	var setNameFailureToThrow: Exception? = null
 	val reportedContent = mutableListOf<Triple<String, String, String?>>()
 	var reportContentFailureToThrow: Exception? = null
 	var afterIgnoreWrite: (() -> Unit)? = null
@@ -1828,6 +1835,8 @@ object FakeMatrixSdkState {
 		roomMembersFailureToThrow = null
 		invitedUsers.clear()
 		inviteUserFailureToThrow = null
+		roomNameWrites.clear()
+		setNameFailureToThrow = null
 		reportedContent.clear()
 		reportContentFailureToThrow = null
 		ignoredUsers.clear()

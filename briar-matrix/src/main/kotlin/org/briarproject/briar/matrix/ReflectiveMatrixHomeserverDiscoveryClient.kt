@@ -6,6 +6,8 @@ import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResul
 import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorRoomRenamer
+import org.briarproject.briar.api.connector.ConnectorRoomRenamer.RenameResult
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
@@ -114,6 +116,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	MatrixFileDownloadClient,
 	MatrixDeviceVerificationClient,
 	ConnectorRoomInviter,
+	ConnectorRoomRenamer,
 	ConnectorMessageReporter,
 	ConnectorUserIgnorer {
 
@@ -326,6 +329,57 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					mapInviteError(e, ::isCurrent)
 				} catch (_: LinkageError) {
 					InviteResult.FAILED
+				} finally {
+					closeQuietly(room)
+				}
+			}
+		}
+	}
+
+	override fun prepareRoomRename(threadId: String): ConnectorRoomRenamer.PreparedRename? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : ConnectorRoomRenamer.PreparedRename {
+			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
+			override fun isAvailable() = withGroupRoom { true } == true
+
+			override fun rename(name: String): RenameResult {
+				val value = ConnectorRoomRenamer.normalizeName(name) ?: return RenameResult.FAILED
+				return try {
+					val renamed = withGroupRoom { room ->
+						// suspend Room.setName(name: String) (26.08.05)
+						invokeUnit(room, "setName", arrayOf(String::class.java), arrayOf(value))
+						true
+					}
+					when {
+						!isCurrent() -> RenameResult.SESSION_LOST
+						renamed == true -> RenameResult.RENAMED
+						else -> RenameResult.FAILED
+					}
+				} catch (e: Exception) {
+					when (mapInviteError(e, ::isCurrent)) {
+						InviteResult.FORBIDDEN -> RenameResult.FORBIDDEN
+						InviteResult.OFFLINE -> RenameResult.OFFLINE
+						InviteResult.SESSION_LOST -> RenameResult.SESSION_LOST
+						else -> RenameResult.FAILED
+					}
+				} catch (_: LinkageError) {
+					RenameResult.FAILED
+				}
+			}
+
+			/** Null unless this session has [threadId] as a joined, non-direct room. */
+			private fun <T> withGroupRoom(action: (Any) -> T): T? {
+				var room: Any? = null
+				try {
+					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+						loginClient?.takeIf { isCurrent() }?.let {
+							it.javaClass.getMethod("getRoom", String::class.java).invoke(it, threadId)
+						}
+					}
+					val target = room ?: return null
+					val state = target.javaClass.getMethod("membership").invoke(target) as? Enum<*>
+					if (state?.name != "JOINED" || readDirectFlag(target) != false) return null
+					return if (isCurrent()) action(target) else null
 				} finally {
 					closeQuietly(room)
 				}
