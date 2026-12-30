@@ -44,9 +44,13 @@ import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executor
+import java.util.zip.CRC32
 import javax.inject.Inject
 
 private const val WALLPAPER_EXTENSION = "wallpaperExtension"
@@ -156,7 +160,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			return value?.takeIf { it in normal..ExifInterface.ORIENTATION_ROTATE_270 } ?: normal
 		}
 
-		private fun gpsStatus(exif: ExifInterface?, mimeType: String?): Int {
+		internal fun gpsStatus(exif: ExifInterface?, mimeType: String?, file: File): Int {
 			if (exif == null) return R.string.matrix_gps_unreadable
 			// Even a partial GPS record matters. Never convert tag values to coordinates.
 			if (gpsTags.any(exif::hasAttribute)) return R.string.matrix_gps_present
@@ -164,10 +168,68 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			// the frame header leaves the compatibility width at zero.
 			val readable = when (mimeType) {
 				"image/jpeg" -> exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0) > 0
-				"image/png", "image/webp" -> true
+				"image/png", "image/webp" -> confirmsNoGps(file, mimeType == "image/png")
 				else -> false
 			}
 			return if (readable) R.string.matrix_gps_absent else R.string.matrix_gps_unreadable
+		}
+
+		// AndroidX can silently skip a broken EXIF chunk. Walk chunk boundaries without
+		// reading pixels, and only trust an EXIF directory with no GPS pointer.
+		private fun confirmsNoGps(file: File, png: Boolean): Boolean = try {
+			RandomAccessFile(file, "r").use { input ->
+				val end = input.length()
+				if (png) {
+					if (input.readLong() != 0x89504E470D0A1A0AuL.toLong()) return false
+				} else {
+					if (input.readInt() != 0x52494646) return false // RIFF
+					if (Integer.reverseBytes(input.readInt()) + 8L != end) return false
+					if (input.readInt() != 0x57454250) return false // WEBP
+				}
+				var chunks = 0
+				while (input.filePointer < end) {
+					if (++chunks > 16384) return false
+					val first = input.readInt()
+					val second = input.readInt()
+					val size = if (png) first else Integer.reverseBytes(second)
+					val type = if (png) second else first
+					val next = input.filePointer + size + (if (png) 4 else size % 2)
+					if (size < 0 || next > end) return false
+					if (png && type == 0x49454E44) return size == 0 && next == end // IEND
+					if (type == (if (png) 0x65584966 else 0x45584946)) { // eXIf or EXIF
+						if (size !in 14..1048576) return false
+						val data = ByteArray(size)
+						input.readFully(data)
+						if (png) {
+							val crc = CRC32()
+							crc.update("eXIf".toByteArray())
+							crc.update(data)
+							if (crc.value.toInt() != input.readInt()) return false
+						}
+						if (!directoryExcludesGps(ByteBuffer.wrap(data))) return false
+					}
+					input.seek(next)
+				}
+				!png
+			}
+		} catch (e: IOException) {
+			false
+		}
+
+		private fun directoryExcludesGps(tiff: ByteBuffer): Boolean {
+			when (tiff.short.toInt()) {
+				0x4949 -> tiff.order(ByteOrder.LITTLE_ENDIAN)
+				0x4D4D -> tiff.order(ByteOrder.BIG_ENDIAN)
+				else -> return false
+			}
+			if (tiff.short.toInt() != 42) return false
+			val offset = tiff.int
+			if (offset !in 8..tiff.limit() - 6) return false
+			val entries = tiff.getShort(offset).toInt() and 0xffff
+			if (offset + 6 + entries * 12 > tiff.limit()) return false
+			return (0 until entries).none {
+				(tiff.getShort(offset + 2 + it * 12).toInt() and 0xffff) == 0x8825
+			}
 		}
 
 		/** Rotates/flips the bitmap to upright for the EXIF orientation; unknown values are unchanged. */
@@ -221,7 +283,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 					bounds.outWidth,
 					bounds.outHeight,
 					bounds.outMimeType,
-					gpsStatus = gpsStatus(exif, bounds.outMimeType),
+					gpsStatus = gpsStatus(exif, bounds.outMimeType, file),
 					fileSize = file.length().takeIf { it > 0 },
 				)
 			} catch (e: IOException) {

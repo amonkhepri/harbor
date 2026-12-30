@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.util.Base64
 import android.view.ContextThemeWrapper
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
@@ -70,5 +71,91 @@ class MatrixInspectWhetherAPhotoContainsGpsMetadataBeforeSharingTest {
 		file.writeBytes(bytes.copyOfRange(0, 2) + app1 + bytes.copyOfRange(2, bytes.size))
 		val image = requireNotNull(ConnectorImageViewerActivity.decodeImage(file))
 		assertEquals(R.string.matrix_gps_unreadable, image.gpsStatus)
+	}
+
+	// Synthetic 16x8 lossless images. Robolectric's legacy decoder lacks WebP support.
+	private fun status(mime: String, encoded: String): Int {
+		val file = File(app.cacheDir, "matrix-photo")
+		file.writeBytes(Base64.decode(encoded, Base64.DEFAULT))
+		return ConnectorImageViewerActivity.gpsStatus(ExifInterface(file.path), mime, file)
+	}
+
+	@Test
+	fun pngStripped() {
+		val result = status(
+			"image/png",
+			"iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAADklEQVR4nGNgGAWDAQAA" +
+				"AYgAAfJhrFEAAAAASUVORK5CYII=",
+		)
+		assertEquals(R.string.matrix_gps_absent, result)
+	}
+
+	@Test
+	fun pngInvalidTiff() {
+		val result = status(
+			"image/png",
+			"iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAACGVYSWZiYWQtZGF0Yd0D" +
+				"X0MAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
+		)
+		assertEquals(R.string.matrix_gps_unreadable, result)
+	}
+
+	@Test
+	fun pngEmptyDirectory() {
+		val result = status(
+			"image/png",
+			"iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAADmVYSWZJSSoACAAAAAAA" +
+				"AAAAAG/KXEcAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
+		)
+		assertEquals(R.string.matrix_gps_absent, result)
+	}
+
+	@Test
+	fun pngBadCrc() {
+		val result = status(
+			"image/png",
+			"iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAADmVYSWZJSSoACAAAAAAA" +
+				"AAAAAG7KXEcAAAAOSURBVHicY2AYBYMBAAABiAAB8mGsUQAAAABJRU5ErkJggg==",
+		)
+		assertEquals(R.string.matrix_gps_unreadable, result)
+	}
+
+	@Test
+	fun webpStripped() {
+		val result = status(
+			"image/webp",
+			"UklGRhoAAABXRUJQVlA4TA4AAAAvD8ABAAcQEf0PRET/Aw==",
+		)
+		assertEquals(R.string.matrix_gps_absent, result)
+	}
+
+	@Test
+	fun webpInvalidTiff() {
+		val result = status(
+			"image/webp",
+			"UklGRjwAAABXRUJQVlA4WAoAAAAIAAAADwAABwAAVlA4TA4AAAAvD8ABAAcQEf0PRET/" +
+				"A0VYSUYIAAAAYmFkLWRhdGE=",
+		)
+		assertEquals(R.string.matrix_gps_unreadable, result)
+	}
+
+	@Test
+	fun webpEmptyDirectory() {
+		val result = status(
+			"image/webp",
+			"UklGRkIAAABXRUJQVlA4WAoAAAAIAAAADwAABwAAVlA4TA4AAAAvD8ABAAcQEf0PRET/" +
+				"A0VYSUYOAAAASUkqAAgAAAAAAAAAAAA=",
+		)
+		assertEquals(R.string.matrix_gps_absent, result)
+	}
+
+	@Test
+	fun webpGpsPointerOutsideExif() {
+		val result = status(
+			"image/webp",
+			"UklGRk4AAABXRUJQVlA4WAoAAAAIAAAADwAABwAAVlA4TA4AAAAvD8ABAAcQEf0PRET/" +
+				"A0VYSUYaAAAASUkqAAgAAAABACWIBAABAAAAAAQAAAAAAAA=",
+		)
+		assertEquals(R.string.matrix_gps_unreadable, result)
 	}
 }
