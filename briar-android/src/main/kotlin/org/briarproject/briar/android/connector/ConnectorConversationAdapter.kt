@@ -545,7 +545,13 @@ internal class ConnectorConversationAdapter(
 					item.text
 				}
 			}
-			val noticeText = if (item.isNotice && item.type == ConnectorMessageType.TEXT) {
+			val noticeText = if (item.isLocation && item.type == ConnectorMessageType.TEXT) {
+				if (item.text.isBlank()) {
+					text.resources.getString(R.string.connector_message_location)
+				} else {
+					text.resources.getString(R.string.connector_message_location_row, messageText)
+				}
+			} else if (item.isNotice && item.type == ConnectorMessageType.TEXT) {
 				text.resources.getString(R.string.connector_message_notice, messageText)
 			} else {
 				messageText
@@ -825,7 +831,12 @@ internal class ConnectorConversationAdapter(
 				itemView.isClickable = false
 			}
 			val canReply = onReplyClicked != null && ConnectorReplyTarget.canReplyTo(item)
-			val canCopy = onCopyClicked != null && item.type == ConnectorMessageType.TEXT
+			// A location may arrive without any body, leaving nothing to copy or forward.
+			val blankLocation = item.isLocation && item.text.isBlank()
+			val canCopy = onCopyClicked != null &&
+				item.type == ConnectorMessageType.TEXT &&
+				!blankLocation
+			val mapUri = ConnectorMessageLinks.locationMapUri(item)
 			clearMessageActions()
 			if (item.type == ConnectorMessageType.TEXT && canReply) {
 				addMessageAction(R.string.connector_conversation_reply) {
@@ -835,6 +846,11 @@ internal class ConnectorConversationAdapter(
 			if (canCopy) {
 				addMessageAction(R.string.connector_conversation_copy_text) {
 					onCopyClicked?.invoke(item)
+				}
+			}
+			if (mapUri != null) {
+				addMessageAction(R.string.connector_message_open_in_maps) {
+					ConnectorMessageLinks.showLinkDialog(itemView, mapUri)
 				}
 			}
 			itemView.setOnLongClickListener {
@@ -847,6 +863,7 @@ internal class ConnectorConversationAdapter(
 				val canReact = onReactClicked != null && acceptsReactions(item)
 				val canCopyQuote = onCopyQuoteClicked != null && canCopyAsQuote(item)
 				val canForward = onForwardClicked != null &&
+					!blankLocation &&
 					(item.type == ConnectorMessageType.TEXT || canForwardAttachment(item))
 				val canShare = onShareTextClicked != null && canShareText(item)
 				val canSaveCopy = onSaveCopyClicked != null &&
@@ -897,7 +914,8 @@ internal class ConnectorConversationAdapter(
 						(if (canStartDirectChat) 1 else 0) +
 						(if (canShowSenderMember) 1 else 0) +
 						(if (canRemoveFailed) 1 else 0) +
-						(if (canReport) 1 else 0)
+						(if (canReport) 1 else 0) +
+						(if (mapUri != null) 1 else 0)
 				when {
 					// Removal always goes through the menu so a long press alone drops nothing.
 					actionCount > 1 || canRemoveFailed || canReport ->
@@ -922,6 +940,7 @@ internal class ConnectorConversationAdapter(
 							canStartDirectChat = canStartDirectChat,
 							canShowSenderMember = canShowSenderMember,
 							canReport = canReport,
+							mapUri = mapUri,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
@@ -936,6 +955,7 @@ internal class ConnectorConversationAdapter(
 					canCopyMessageLink -> onCopyMessageLinkClicked?.invoke(item)
 					canFindFromSender -> onFindFromSenderClicked?.invoke(item)
 					canCopySenderId -> item.senderId?.let { copySenderId(it) }
+					mapUri != null -> ConnectorMessageLinks.showLinkDialog(itemView, mapUri)
 				}
 				actionCount > 0
 			}
@@ -944,6 +964,7 @@ internal class ConnectorConversationAdapter(
 		private fun clearMessageActions() {
 			ViewCompat.removeAccessibilityAction(itemView, R.string.connector_conversation_reply)
 			ViewCompat.removeAccessibilityAction(itemView, R.string.connector_conversation_copy_text)
+			ViewCompat.removeAccessibilityAction(itemView, R.string.connector_message_open_in_maps)
 		}
 
 		private fun addMessageAction(labelId: Int, invoke: () -> Unit) {
@@ -1227,6 +1248,7 @@ internal class ConnectorConversationAdapter(
 			canStartDirectChat: Boolean = false,
 			canShowSenderMember: Boolean = false,
 			canReport: Boolean = false,
+			mapUri: String? = null,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -1236,6 +1258,14 @@ internal class ConnectorConversationAdapter(
 				popup.dismiss()
 			}
 			popup.setOnDismissListener { registration?.close() }
+			if (mapUri != null) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_OPEN_IN_MAPS,
+					0,
+					R.string.connector_message_open_in_maps,
+				)
+			}
 			if (canReact) {
 				popup.menu.add(Menu.NONE, ACTION_REACT, 0, R.string.connector_conversation_react)
 			}
@@ -1337,7 +1367,10 @@ internal class ConnectorConversationAdapter(
 				)
 			}
 			if (canDelete) {
-				val ownAction = if (editsOwnText && item.type == ConnectorMessageType.TEXT) {
+				val ownAction = if (editsOwnText &&
+					item.type == ConnectorMessageType.TEXT &&
+					!item.isLocation
+				) {
 					R.string.connector_conversation_edit
 				} else {
 					R.string.delete
@@ -1375,6 +1408,9 @@ internal class ConnectorConversationAdapter(
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
 					ACTION_REMOVE_FAILED -> onRemoveFailedClicked?.invoke(item)
 					ACTION_REPORT -> onReportClicked?.invoke(item)
+					ACTION_OPEN_IN_MAPS -> mapUri?.let {
+						ConnectorMessageLinks.showLinkDialog(itemView, it)
+					}
 				}
 				true
 			}
@@ -1401,6 +1437,7 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_START_DIRECT_CHAT = 16
 			const val ACTION_SHOW_SENDER_MEMBER = 17
 			const val ACTION_REPORT = 18
+			const val ACTION_OPEN_IN_MAPS = 19
 		}
 	}
 
@@ -1440,7 +1477,9 @@ internal class ConnectorConversationAdapter(
 				i1.downloadFailureCause == i2.downloadFailureCause &&
 				i1.receiptState == i2.receiptState &&
 				i1.isHighlighted == i2.isHighlighted &&
-				i1.isNotice == i2.isNotice
+				i1.isNotice == i2.isNotice &&
+				i1.isLocation == i2.isLocation &&
+				i1.locationUri == i2.locationUri
 		}
 	}
 

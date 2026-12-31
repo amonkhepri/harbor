@@ -3445,6 +3445,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				isEmote = false,
 				isHighlighted = false,
 				isNotice = false,
+				isLocation = false,
+				locationUri = null,
 				replyReference = null,
 			)
 		}
@@ -4115,10 +4117,19 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				isHighlighted = isHighlighted,
 				isNotice = typeName == "Notice",
 				isAudio = typeName == "Audio",
+				isLocation = typeName == "Location",
+				locationUri = if (typeName == "Location") readLocationUri(messageType) else null,
 			)
 		} finally {
 			destroyQuietly(event)
 		}
+	}
+
+	private fun readLocationUri(messageType: Any): String? = try {
+		val content = messageType.javaClass.getMethod("getContent").invoke(messageType)
+		content?.let { it.javaClass.getMethod("getGeoUri").invoke(it) as? String }
+	} catch (e: Exception) {
+		null
 	}
 
 	private fun readAttachmentMetadata(messageType: Any?): ConnectorAttachmentMetadata? {

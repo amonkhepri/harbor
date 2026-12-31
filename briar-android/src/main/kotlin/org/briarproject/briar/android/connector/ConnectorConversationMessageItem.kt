@@ -40,6 +40,8 @@ data class ConnectorConversationMessageItem(
 	val decryptionSessionId: String? = null,
 	val senderId: String? = null,
 	val membershipChange: ConnectorMembershipChange? = null,
+	val isLocation: Boolean = false,
+	val locationUri: String? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -77,6 +79,7 @@ data class ConnectorConversationMessageItem(
 						it.type == ConnectorMessageType.UNDECRYPTABLE ||
 						it.type == ConnectorMessageType.STICKER ||
 						it.type == ConnectorMessageType.POLL ||
+						it.isLocation ||
 						it.text.trim().isNotEmpty()
 				}
 				.map { from(it) }
@@ -128,6 +131,8 @@ data class ConnectorConversationMessageItem(
 					isEmote = false,
 					isHighlighted = false,
 					isNotice = false,
+					isLocation = false,
+					locationUri = null,
 					replyReference = null,
 					decryptionSessionId = null,
 				)
@@ -185,6 +190,8 @@ data class ConnectorConversationMessageItem(
 				isEmote = !isDeleted && message.isEmote,
 				isHighlighted = !isDeleted && message.isHighlighted,
 				isNotice = !isDeleted && message.isNotice,
+				isLocation = !isDeleted && message.isLocation,
+				locationUri = if (isDeleted) null else message.locationUri,
 				replyReference = if (isDeleted) null else message.replyReference,
 				decryptionSessionId = if (isDeleted) null else message.decryptionSessionId,
 			)

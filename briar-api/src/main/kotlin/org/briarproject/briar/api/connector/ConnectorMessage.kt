@@ -24,6 +24,9 @@ data class ConnectorMessage(
 	val senderId: String? = null,
 	/** Set only on [ConnectorMessageType.MEMBERSHIP] rows, whose [text] names the member. */
 	val membershipChange: ConnectorMembershipChange? = null,
+	val isLocation: Boolean = false,
+	/** A location's URI as received, so unvalidated; private, never log it. */
+	val locationUri: String? = null,
 ) {
 	val senderLabel: String?
 		get() = sender

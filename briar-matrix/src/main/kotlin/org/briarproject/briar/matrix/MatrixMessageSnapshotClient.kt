@@ -100,6 +100,8 @@ data class MatrixMessageSnapshot(
 	val isAudio: Boolean = false,
 	val decryptionSessionId: String? = null,
 	val membershipChange: ConnectorMembershipChange? = null,
+	val isLocation: Boolean = false,
+	val locationUri: String? = null,
 ) {
 	val senderName: String?
 		get() = senderDisplayName

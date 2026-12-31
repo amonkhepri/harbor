@@ -157,6 +157,7 @@ internal data class ConnectorConversationMessageListState(
 					it.isOutgoing &&
 					it.type == echo.item.type &&
 					it.isEmote == echo.item.isEmote &&
+					!it.isLocation &&
 					(echo.item.type != ConnectorMessageType.TEXT || it.text == echo.item.text) &&
 					(
 						it.dateMillis / 1000 >= echo.item.dateMillis / 1000 ||

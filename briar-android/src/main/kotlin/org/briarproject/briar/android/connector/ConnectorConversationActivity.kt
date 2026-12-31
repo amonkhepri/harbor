@@ -5197,7 +5197,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		it.connectorThreadId == threadId &&
 			it.isOutgoing &&
 			it.localEchoStatus == null &&
-			it.type == ConnectorMessageType.TEXT
+			it.type == ConnectorMessageType.TEXT &&
+			!it.isLocation
 	}
 
 	private fun lastReplyableMessage() =
@@ -6677,7 +6678,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun onDeleteMessageClicked(item: ConnectorConversationMessageItem) {
 		if (threadId.isEmpty()) return
 		// MX-058: own text messages open an edit dialog that also offers Delete when supported.
-		if (connector is ConnectorMessageEditor && item.type == ConnectorMessageType.TEXT) {
+		if (connector is ConnectorMessageEditor &&
+			item.type == ConnectorMessageType.TEXT &&
+			!item.isLocation
+		) {
 			showEditDialog(item)
 			return
 		}
