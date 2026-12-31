@@ -390,7 +390,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				.getOrDefault(false)
 
 			override fun remove(userId: String): RemoveResult {
-				val value = normalizeUserId(userId) ?: return RemoveResult.FAILED
+				val value = userId.trim() // IDs are case-sensitive; keep the roster's spelling.
 				return try {
 					val result = withGroupRoom { room ->
 						val string = String::class.java

@@ -48,7 +48,7 @@ class MatrixMemberRemovalTest {
 	@Test
 	fun removesOnlyOtherPresentMembersOfGroupRoomsAndReportsOutcomes() {
 		val sdk = FakeMatrixSdkState
-		val (room, self, alice) = Triple("!room:ex", "@self:ex", "@alice:ex")
+		val (room, self, alice) = Triple("!room:ex", "@self:ex", "@alice:Ex.org")
 		val bob = "@bob:ex"
 		val none = MatrixAuthSession.RecoverableErrorDetail.NONE
 		assertEquals(none, client.login("https://matrix.example.org", "self", "p"))
