@@ -871,7 +871,6 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	private var pendingDownloads: DownloadsView? = null
 
-	// Selected row IDs of an open "Copy several" picker, and of one awaiting reload.
 	private var copySelection = linkedSetOf<String>()
 	private var pendingCopy: List<String>? = null
 	internal var activeCopyDialog: AlertDialog? = null
@@ -6224,9 +6223,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		val room = threadId
 		val choices = messageState.messages.filter { canCopyInBatch(it, room) }
-		if (choices.isEmpty()) return
-		dismissCopySeveral()
 		val selected = choices.map { it.stableId }.filterTo(linkedSetOf()) { it in restored }
+		if (selected.size < restored.size) showCopyNotice(R.string.matrix_copy_several_unticked)
+		dismissCopySeveral()
+		if (choices.isEmpty()) return
 		copySelection = selected
 		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 			.setTitle(R.string.matrix_copy_several)
@@ -6268,33 +6268,26 @@ class ConnectorConversationActivity : BriarActivity() {
 			"[${ConnectorTimestampFormatter.format(item.dateMillis, Locale.getDefault())}] $line"
 		}
 
-	private fun showCopySeveralLimit() {
-		Toast.makeText(
-			this,
-			getString(R.string.matrix_copy_several_limit, COPY_SEVERAL_MAX_MESSAGES),
-			Toast.LENGTH_LONG,
-		).show()
-	}
+	private fun showCopyNotice(message: Int, vararg args: Any) =
+		Toast.makeText(this, getString(message, *args), Toast.LENGTH_LONG).show()
+
+	private fun showCopySeveralLimit() =
+		showCopyNotice(R.string.matrix_copy_several_limit, COPY_SEVERAL_MAX_MESSAGES)
 
 	/** Copies what is still loaded, so rows deleted while choosing are left out. */
 	private fun copyMessages(room: String, ids: Set<String>) {
 		if (isFinishing || isDestroyed || threadId != room) return
 		val items = messageState.messages.filter { it.stableId in ids && canCopyInBatch(it, room) }
-		if (items.isEmpty()) {
-			Toast.makeText(this, R.string.matrix_copy_several_gone, Toast.LENGTH_SHORT).show()
-			return
-		}
+		if (items.isEmpty()) return showCopyNotice(R.string.matrix_copy_several_gone)
 		val text = formatCopySeveral(items)
 		// An edit made while choosing can push the text over the bound.
 		if (text.length > COPY_SEVERAL_MAX_CHARS) return showCopySeveralLimit()
 		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
 		clipboard.copySensitiveText(text)
-		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-			Toast.makeText(
-				this,
-				getString(R.string.matrix_copy_several_done, items.size),
-				Toast.LENGTH_SHORT,
-			).show()
+		if (items.size < ids.size) {
+			showCopyNotice(R.string.matrix_copy_several_partial, items.size, ids.size)
+		} else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+			showCopyNotice(R.string.matrix_copy_several_done, items.size)
 		}
 	}
 

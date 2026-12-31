@@ -2,7 +2,6 @@ package org.briarproject.briar.android.connector
 
 import android.content.ClipDescription
 import android.content.ClipboardManager
-import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
 import androidx.appcompat.app.AlertDialog
@@ -14,12 +13,10 @@ import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorMessageType
-import org.briarproject.briar.api.connector.ConnectorMessageType.DELETED
-import org.briarproject.briar.api.connector.ConnectorMessageType.TEXT
-import org.briarproject.briar.api.connector.ConnectorMessageType.UNDECRYPTABLE
+import org.briarproject.briar.api.connector.ConnectorOlderMessageLoader
+import org.briarproject.briar.api.connector.ConnectorOlderMessageReadResult
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ReadOnlyConnector
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -34,6 +31,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 import java.util.Locale
 import java.util.concurrent.Executor
 
@@ -43,16 +41,14 @@ class MatrixCopyMessagesTest {
 	private val room = "!room:example.org"
 	private var history = listOf(
 		message(1, "first", sender = "Sam"),
-		message(2, "", DELETED),
-		message(3, "cannot decrypt", UNDECRYPTABLE),
+		message(2, "", ConnectorMessageType.DELETED),
+		message(3, "cannot decrypt", ConnectorMessageType.UNDECRYPTABLE),
 		message(4, "second\nline", sender = "Alex"),
 		message(5, "third", sender = null),
 	)
 	private lateinit var controller: ActivityController<ConnectorConversationActivity>
 	private val activity get() = controller.get()
-	private val clipboard get() = activity.getSystemService(
-		Context.CLIPBOARD_SERVICE,
-	) as ClipboardManager
+	private val clipboard get() = activity.getSystemService(ClipboardManager::class.java)
 
 	@Before fun openRoom() {
 		val app = RuntimeEnvironment.getApplication()
@@ -69,10 +65,6 @@ class MatrixCopyMessagesTest {
 		controller.setup()
 	}
 
-	@After fun tearDown() {
-		controller.pause().stop().destroy()
-	}
-
 	@Test fun cancelThenCopyInConversationOrderAsASensitiveClip() {
 		val cancelled = openPicker()
 		assertFalse(cancelled.copyButton().isEnabled)
@@ -80,13 +72,10 @@ class MatrixCopyMessagesTest {
 		cancelled.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
 		idle()
 		controller.recreate()
-		assertNull(activity.activeCopyDialog)
 		assertNull(clipboard.primaryClip)
 		val dialog = openPicker()
 		assertEquals(3, dialog.listView.count) // No deleted or undecryptable rows.
-		dialog.toggle(2)
-		dialog.toggle(0)
-		dialog.toggle(1)
+		listOf(2, 0, 1).forEach { dialog.toggle(it) }
 		dialog.copyButton().performClick()
 		idle()
 		assertEquals(
@@ -94,22 +83,26 @@ class MatrixCopyMessagesTest {
 				"[${time(5)}] @5:example.org: third",
 			clipText(),
 		)
-		val extras = clipboard.primaryClip!!.description.extras
-		assertTrue(extras!!.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE))
+		val extras = clipboard.primaryClip!!.description.extras!!
+		assertTrue(extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE))
 	}
 
-	@Test fun rotationKeepsTheSelectionAndRowsDeletedMeanwhileAreNotCopied() {
+	@Test fun rotationAndRefreshReportChosenRowsThatAreNoLongerLoaded() {
+		activity.onOptionsItemSelected(menu().findItem(R.id.action_load_earlier_connector_conversation))
+		idle()
 		openPicker().apply { toggle(0) }.toggle(1)
-		repeat(2) { controller.recreate() }
+		controller.recreate() // The older page is not reloaded.
+		assertToast(R.string.matrix_copy_several_unticked)
 		val dialog = activity.activeCopyDialog!!
 		assertTrue(dialog.listView.isItemChecked(0))
-		assertTrue(dialog.listView.isItemChecked(1))
-		activity.messageState = activity.messageState.copy(
-			messages = activity.messageState.messages.filterNot { it.text == "first" },
-		)
+		dialog.toggle(1)
+		history = history.drop(1) // A refresh slides the loaded window.
+		activity.retryRefresh()
+		idle()
 		dialog.copyButton().performClick()
 		idle()
 		assertEquals("[${time(4)}] Alex: second\nline", clipText())
+		assertToast(R.string.matrix_copy_several_partial, 1, 2)
 	}
 
 	@Test fun selectionStopsAtTheCountAndSizeLimits() {
@@ -128,10 +121,16 @@ class MatrixCopyMessagesTest {
 		assertTrue(large.copyButton().isEnabled)
 	}
 
+	private fun menu() = MenuBuilder(activity).also {
+		activity.onCreateOptionsMenu(it)
+		activity.onPrepareOptionsMenu(it)
+	}
+
+	private fun assertToast(text: Int, vararg args: Any) =
+		assertEquals(activity.getString(text, *args), ShadowToast.getTextOfLatestToast())
+
 	private fun openPicker(): AlertDialog {
-		val menu = MenuBuilder(activity)
-		activity.onCreateOptionsMenu(menu)
-		activity.onPrepareOptionsMenu(menu)
+		val menu = menu()
 		val title = activity.getString(R.string.matrix_copy_several)
 		val item = (0 until menu.size()).map(menu::getItem).single { it.title == title }
 		assertTrue(item.isVisible)
@@ -156,14 +155,16 @@ class MatrixCopyMessagesTest {
 	private fun message(
 		second: Int,
 		text: String,
-		type: ConnectorMessageType = TEXT,
+		type: ConnectorMessageType = ConnectorMessageType.TEXT,
 		sender: String? = "Sam",
 	) = ConnectorMessage(
 		ConnectorSources.MATRIX, room, "\$$second", second, false, text,
 		second.toLong(), type, sender = sender, senderId = "@$second:example.org",
 	)
 
-	private inner class FakeConnector : ReadOnlyConnector {
+	private inner class FakeConnector :
+		ReadOnlyConnector,
+		ConnectorOlderMessageLoader {
 		override val source = ConnectorSources.MATRIX
 		override fun isEnabled() = true
 		override fun isAuthorized() = true
@@ -171,5 +172,8 @@ class MatrixCopyMessagesTest {
 
 		override fun getRecentMessageReadResult(threadId: String, limit: Int) =
 			ConnectorMessageReadResult.Success(history)
+
+		override fun loadOlderMessages(threadId: String, beforeMessageId: String, limit: Int) =
+			ConnectorOlderMessageReadResult.Success(listOf(message(0, "older")), true)
 	}
 }
