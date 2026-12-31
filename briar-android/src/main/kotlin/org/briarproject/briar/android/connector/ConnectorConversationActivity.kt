@@ -158,6 +158,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomTopicEditor
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
+import org.briarproject.briar.api.connector.ConnectorPinnedMessages
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership
@@ -652,6 +653,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_LAST_MENTION_ID = "lastMentionId"
 		private const val PREF_EXACT_TIMES = "connector.EXACT_TIMES"
 		private const val STATE_MEMBERS_ROOM = "membersRoom"
+		private const val STATE_PINNED_ROOM = "pinnedRoom"
+		internal const val MAX_PINNED_ROWS = 50
 		private const val STATE_MEMBERS_FILTER = "membersFilter"
 		private const val STATE_MEMBERS_STATUS = "membersStatus"
 		private const val STATE_MEMBERS_SERVER = "membersServer"
@@ -1450,6 +1453,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		pendingCopy = state?.takeIf { it.getString(STATE_COPY_ROOM) == threadId }
 			?.getStringArrayList(STATE_COPY_IDS)
+		pinnedRestore = state?.getString(STATE_PINNED_ROOM) == threadId
 		loadMessages(isInitialOpen = true)
 		refreshRoomMutedState()
 		if (state?.getString(STATE_MEMBERS_ROOM) == threadId) {
@@ -1543,6 +1547,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			lastMentionId = null
 			activeMembersDialog?.dismiss()
 			activeMembersDialog = null
+			dismissPinnedMessages()
 			resetMentionSuggest()
 			activeReactionSendersDialog?.dismiss()
 			activeReactionSendersDialog = null
@@ -1671,6 +1676,12 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal var activeDownloadedFilesDialog: AlertDialog? = null
 	private var discardDraftItem: MenuItem? = null
 	internal var activeDiscardDraftDialog: AlertDialog? = null
+	private var pinnedMessagesItem: MenuItem? = null
+	internal var activePinnedDialog: AlertDialog? = null
+	private var pinnedShown = emptyList<ConnectorConversationMessageItem>()
+	private var pinnedRequested = false
+	private var pinnedRestore = false
+	private var pinnedGeneration = 0
 	private var pinRoomItem: MenuItem? = null
 	internal var activePinRoomDialog: AlertDialog? = null
 
@@ -1700,6 +1711,10 @@ class ConnectorConversationActivity : BriarActivity() {
 				showDownloadedFiles()
 				true
 			}
+		pinnedMessagesItem = menu.add(R.string.matrix_pinned_messages).setOnMenuItemClickListener {
+			showPinnedMessages()
+			true
+		}
 		exactTimesItem = menu.add(R.string.connector_show_exact_times)
 			.setCheckable(true)
 			.setOnMenuItemClickListener {
@@ -1827,6 +1842,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		outState.putBoolean(STATE_UNREAD_CAPTURED, unreadCaptured)
 		outState.putString(STATE_UNREAD_ANCHOR, unreadAnchorId)
 		outState.putString(STATE_LAST_MENTION_ID, lastMentionId)
+		if (activePinnedDialog != null || pinnedRequested || pinnedRestore) {
+			outState.putString(STATE_PINNED_ROOM, threadId)
+		}
 		activeMembersDialog?.takeIf { it.isShowing && membersSessionValid?.invoke() == true }?.let {
 			outState.putString(STATE_MEMBERS_ROOM, threadId)
 			val membersView = MemberListView.findIn(it)
@@ -2051,6 +2069,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			connector?.isEnabled() == true &&
 			hasValidThreadId(threadId) &&
 			loadedDownloadedFiles(messageState.messages, threadId).isNotEmpty()
+		pinnedMessagesItem?.isVisible = canListPinnedMessages()
 		exactTimesItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID
 		exactTimesItem?.isChecked = adapter.showExactTimes
 		updateDiscardDraftItem()
@@ -2130,6 +2149,138 @@ class ConnectorConversationActivity : BriarActivity() {
 			return true
 		}
 		return super.onOptionsItemSelected(item)
+	}
+
+	private fun canListPinnedMessages(): Boolean = connector is ConnectorPinnedMessages &&
+		connector?.source?.id == ConnectorSources.MATRIX_ID &&
+		connector?.isAuthorized() == true &&
+		hasValidThreadId(threadId)
+
+	/** Reads the pinned IDs off the main thread, then lists the ones that are already loaded. */
+	internal fun showPinnedMessages() {
+		val owner = connector ?: return
+		if (!canListPinnedMessages() || pinnedRequested || activePinnedDialog != null) return
+		val room = threadId
+		val prepared = (owner as ConnectorPinnedMessages).preparePinnedMessages(room) ?: return
+		val generation = ++pinnedGeneration
+		pinnedRequested = true
+		fun finish(ids: List<String>?) = runOnUiThread {
+			if (generation != pinnedGeneration || isDestroyed) return@runOnUiThread
+			pinnedRequested = false
+			if (connector !== owner || threadId != room || !prepared.isCurrent()) {
+				return@runOnUiThread
+			}
+			when {
+				ids == null -> showPinnedToast(R.string.matrix_pinned_unavailable)
+				else -> showPinnedDialog(ids, prepared)
+			}
+		}
+		try {
+			ioExecutor.execute {
+				finish(runCatching { prepared.pinnedMessageIds() }.getOrNull())
+			}
+		} catch (_: RuntimeException) {
+			finish(null)
+		}
+	}
+
+	private fun showPinnedDialog(
+		ids: List<String>,
+		prepared: ConnectorPinnedMessages.PreparedPinned,
+	) {
+		val owner = connector
+		val room = threadId
+		fun mine(item: ConnectorConversationMessageItem) = item.localEchoStatus == null &&
+			item.connectorSource == owner?.source &&
+			item.connectorThreadId == room &&
+			item.type != ConnectorMessageType.MEMBERSHIP
+		val shown = messageState.messages.filter(::mine).associateBy { it.connectorMessageId }
+		// Loaded rows that the ignore list hides are neither listed nor counted as not loaded.
+		val loaded = unfilteredRows.filter(::mine).map { it.connectorMessageId }.toHashSet()
+		val listed = ids.mapNotNull { shown[it] }
+		val rows = listed.take(MAX_PINNED_ROWS)
+		val notLoaded = ids.count { it !in shown && it !in loaded }
+		val notListed = listed.size - rows.size
+		val notes = listOfNotNull(
+			notListed.takeIf { it > 0 }?.let {
+				resources.getQuantityString(R.plurals.matrix_pinned_not_listed, it, it)
+			},
+			notLoaded.takeIf { it > 0 }?.let {
+				resources.getQuantityString(R.plurals.matrix_pinned_not_loaded, it, it)
+			},
+		)
+		val labels = rows.map(::formatPinnedLabel) + notes
+		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.matrix_pinned_messages)
+			.setNegativeButton(R.string.close, null)
+		if (labels.isEmpty()) {
+			builder.setMessage(R.string.matrix_pinned_none)
+		} else {
+			val adapter = object : ArrayAdapter<String>(
+				builder.context,
+				android.R.layout.simple_list_item_1,
+				labels,
+			) {
+				override fun areAllItemsEnabled() = false
+				override fun isEnabled(position: Int) = position < rows.size
+			}
+			builder.setAdapter(adapter) { _, i ->
+				val row = rows.getOrNull(i) ?: return@setAdapter
+				if (connector === owner && threadId == room && prepared.isCurrent()) {
+					jumpToPinned(row.connectorMessageId)
+				}
+			}
+		}
+		val dialog = builder.create()
+		dialog.setOnDismissListener {
+			if (activePinnedDialog === dialog) activePinnedDialog = null
+		}
+		pinnedShown = rows
+		activePinnedDialog = dialog
+		dialog.show()
+	}
+
+	private fun formatPinnedLabel(item: ConnectorConversationMessageItem): String {
+		val bidi = BidiFormatter.getInstance()
+		val raw = if (item.isOutgoing) getString(R.string.you) else normalizeHeaderText(item.sender)
+		val sender = (raw ?: normalizeHeaderText(item.senderId))
+			?.let { bidi.unicodeWrap(boundFindText(it, 40)) }
+		val body = when (item.type) {
+			ConnectorMessageType.DELETED -> getString(R.string.connector_message_deleted)
+			ConnectorMessageType.UNDECRYPTABLE -> getString(R.string.connector_message_undecryptable)
+			ConnectorMessageType.PHOTO -> getString(R.string.connector_message_photo)
+			ConnectorMessageType.STICKER -> getString(R.string.connector_message_sticker)
+			ConnectorMessageType.FILE -> downloadedFileName(item)
+			ConnectorMessageType.POLL -> item.text.takeIf { it.isNotBlank() }
+				?.let { getString(R.string.connector_message_poll_row, it) }
+				?: getString(R.string.connector_message_poll)
+			else -> item.withLocationLabel(resources).text
+		}
+		val excerpt = bidi.unicodeWrap(boundFindExcerpt(body, null))
+		return listOfNotNull(sender, excerpt).joinToString("\n")
+	}
+
+	private fun jumpToPinned(messageId: String) {
+		val index = adapter.currentList.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == messageId
+		}
+		if (index >= 0) {
+			layoutManager.scrollToPositionWithOffset(index, 0)
+		} else {
+			showPinnedToast(R.string.matrix_pinned_gone)
+		}
+	}
+
+	private fun showPinnedToast(message: Int) =
+		Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+	/** Drops an open list and any read in flight. */
+	private fun dismissPinnedMessages() {
+		pinnedGeneration++
+		pinnedRequested = false
+		pinnedRestore = false
+		activePinnedDialog?.dismiss()
+		activePinnedDialog = null
 	}
 
 	private fun canViewRoomMembers(): Boolean = connector is ConnectorRoomMembers &&
@@ -3189,6 +3340,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun applyIgnoreChange() {
 		if (isDestroyed) return
 		dismissFindResultsDialog()
+		dismissPinnedMessages()
 		activeDownloadedFilesDialog?.dismiss()
 		activeForwardDialog?.dismiss()
 		activeCopyDialog?.dismiss()
@@ -3778,6 +3930,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		findDatePickerDialog?.dismiss()
 		findDatePickerDialog = null
 		dismissFindResultsDialog()
+		dismissPinnedMessages()
 		activeMembersDialog?.dismiss()
 		activeMembersDialog = null
 		activeRenameDialog?.let {
@@ -4343,6 +4496,11 @@ class ConnectorConversationActivity : BriarActivity() {
 					getString(emptyTextForState(availabilityState), sourceName),
 				)
 				submitMessageState(nextState)
+				if (availabilityState == SESSION_EXPIRED) dismissPinnedMessages()
+				if (availabilityState == EMPTY && pinnedRestore) {
+					pinnedRestore = false
+					showPinnedMessages()
+				}
 				// A failed load keeps the request so that a retry can still find the message.
 				if (availabilityState != LOAD_FAILED) restoreForwardPicker(messageState.messages)
 				if (availabilityState == EMPTY) {
@@ -4582,6 +4740,16 @@ class ConnectorConversationActivity : BriarActivity() {
 		val previousStatus = messageState.visibleStatusText
 		unseenMessageIds.addAll(newIncomingMessageIds(messageState.messages, state.messages))
 		messageState = state
+		if (activePinnedDialog != null) {
+			val now = state.messages.associateBy { it.stableId }
+			if (pinnedShown.any { row ->
+					val next = now[row.stableId]
+					next == null || next.type != row.type || next.text != row.text
+				}
+			) {
+				dismissPinnedMessages()
+			}
+		}
 		timelineDiffPending = true
 		searchState = searchState.withMessages(state.messages)
 		adapter.submitList(rows) {

@@ -4,6 +4,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
+import org.briarproject.briar.api.connector.ConnectorPinnedMessages
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomFavouriter
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer
@@ -88,6 +89,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	private val maxInvitations: Int = DEFAULT_INVITATION_LIMIT,
 ) : MatrixConnector,
 	ConnectorRoomMembers,
+	ConnectorPinnedMessages,
 	ConnectorRoomMemberRemover,
 	ConnectorRoomInviter,
 	ConnectorRoomRenamer,
@@ -148,6 +150,16 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
 			override fun loadMembers(limit: Int) =
 				if (isCurrent()) prepared.loadMembers(limit)?.takeIf { isCurrent() } else null
+		}
+	}
+
+	override fun preparePinnedMessages(threadId: String): ConnectorPinnedMessages.PreparedPinned? {
+		val reader = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorPinnedMessages
+		val prepared = reader?.preparePinnedMessages(threadId) ?: return null
+		return object : ConnectorPinnedMessages.PreparedPinned {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun pinnedMessageIds() =
+				prepared.takeIf { isCurrent() }?.pinnedMessageIds()?.takeIf { isCurrent() }
 		}
 	}
 

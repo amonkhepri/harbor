@@ -7,6 +7,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
+import org.briarproject.briar.api.connector.ConnectorPinnedMessages
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer.RenameResult
@@ -125,6 +126,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	ConnectorRoomRenamer,
 	ConnectorRoomMemberRemover,
 	ConnectorRoomTopicEditor,
+	ConnectorPinnedMessages,
 	ConnectorMessageReporter,
 	ConnectorUserIgnorer {
 
@@ -650,6 +652,50 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			}
 		}
 		return sb.toString().trim().ifEmpty { null }
+	}
+
+	override fun preparePinnedMessages(threadId: String): ConnectorPinnedMessages.PreparedPinned? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : ConnectorPinnedMessages.PreparedPinned {
+			override fun isCurrent() = synchronized(lifecycleLock) {
+				activeGeneration === generation
+			}
+
+			override fun pinnedMessageIds(): List<String>? {
+				var room: Any? = null
+				var info: Any? = null
+				return try {
+					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+						if (!isCurrent()) return@synchronized null
+						val client = loginClient ?: return@synchronized null
+						client.javaClass.getMethod("getRoom", String::class.java).invoke(client, threadId)
+					} ?: return null
+					val membership = room.javaClass.getMethod("membership").invoke(room) as? Enum<*>
+					if (membership?.name != "JOINED" || !isCurrent()) return null
+					info = invokeCloseableValue(
+						room,
+						"roomInfo",
+						emptyArray(),
+						emptyArray(),
+						::destroyQuietly,
+					)
+					val ids = info.javaClass.getMethod("getPinnedEventIds").invoke(info) as? List<*>
+					ids?.filterIsInstance<String>()?.filter { it.isNotBlank() }?.distinct()
+						?.takeIf { isCurrent() }
+				} catch (e: InterruptedException) {
+					Thread.currentThread().interrupt()
+					null
+				} catch (e: Exception) {
+					if (isCurrent() && isUnauthorized(e)) handleSessionExpired()
+					null
+				} catch (_: LinkageError) {
+					null
+				} finally {
+					destroyQuietly(info)
+					closeQuietly(room)
+				}
+			}
+		}
 	}
 
 	override fun prepareRoomNotifications(roomId: String): PreparedNotifications? {
