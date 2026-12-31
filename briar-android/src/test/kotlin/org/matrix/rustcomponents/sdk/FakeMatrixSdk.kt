@@ -296,6 +296,13 @@ class Room(
 		kickUserFailureToThrow?.let { throw it }
 	}
 
+	suspend fun banUser(userId: String, reason: String?) = with(FakeMatrixSdkState) {
+		bannedUsers.add(Triple(roomId, userId, reason))
+		banUserFailureToThrow?.let { throw it }
+	}
+
+	suspend fun getPowerLevels() = RoomPowerLevels(FakeMatrixSdkState.canBan)
+
 	suspend fun reportContent(eventId: String, reason: String?) = with(FakeMatrixSdkState) {
 		reportedContent.add(Triple(roomId, eventId, reason))
 		reportContentFailureToThrow?.let { throw it }
@@ -315,6 +322,11 @@ class Room(
 		}
 		return iterator
 	}
+}
+
+class RoomPowerLevels(private val ban: Boolean) {
+	fun canOwnUserBan() = ban
+	fun destroy() = Unit
 }
 
 interface TimelineListener {
@@ -1829,6 +1841,9 @@ object FakeMatrixSdkState {
 	var inviteUserFailureToThrow: Exception? = null
 	val kickedUsers = mutableListOf<Triple<String, String, String?>>()
 	var kickUserFailureToThrow: Exception? = null
+	val bannedUsers = mutableListOf<Triple<String, String, String?>>()
+	var banUserFailureToThrow: Exception? = null
+	var canBan = true
 	val roomNameWrites = mutableListOf<Pair<String, String>>()
 	var setNameFailureToThrow: Exception? = null
 	var rawNameFailureToThrow: Exception? = null
@@ -1934,6 +1949,9 @@ object FakeMatrixSdkState {
 		inviteUserFailureToThrow = null
 		kickedUsers.clear()
 		kickUserFailureToThrow = null
+		bannedUsers.clear()
+		banUserFailureToThrow = null
+		canBan = true
 		roomNameWrites.clear()
 		setNameFailureToThrow = null
 		rawNameFailureToThrow = null

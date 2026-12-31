@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_member_ban_action">Ban from room</string>
+	<string name="matrix_member_ban_confirm">Ban %1$s from %2$s? They will be removed and cannot join again unless unbanned.</string>
+	<string name="matrix_member_banned">Banned %1$s</string>
+	<string name="matrix_member_ban_forbidden">You do not have permission to ban %1$s</string>
+	<string name="matrix_member_ban_offline">Could not confirm that %1$s was banned. Check your connection and try again.</string>
+	<string name="matrix_member_ban_failed">Could not ban %1$s. Try again.</string>
+	<string name="matrix_member_ban_session_lost">Session ended. Sign in again to check whether %1$s was banned.</string>
+</resources>

@@ -5,6 +5,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageReporter
 import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResult
 import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
+import org.briarproject.briar.api.connector.ConnectorRoomMemberBanner
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
 import org.briarproject.briar.api.connector.ConnectorPinnedMessages
@@ -127,6 +128,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	ConnectorRoomInviter,
 	ConnectorRoomRenamer,
 	ConnectorRoomMemberRemover,
+	ConnectorRoomMemberBanner,
 	ConnectorRoomTopicEditor,
 	ConnectorPinnedMessages,
 	ConnectorRoomSuccessor,
@@ -364,7 +366,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	override fun prepareMemberRemoval(threadId: String): ConnectorRoomMemberRemover.PreparedRemoval? =
 		prepareRoomWrite(threadId)
 
+	override fun prepareMemberBan(threadId: String): ConnectorRoomMemberBanner.PreparedBan? =
+		prepareRoomWrite(threadId)
+
 	private interface PreparedRoomWrite :
+		ConnectorRoomMemberBanner.PreparedBan,
 		ConnectorRoomMemberRemover.PreparedRemoval,
 		ConnectorRoomRenamer.PreparedRename,
 		ConnectorRoomTopicEditor.PreparedTopicEdit
@@ -397,31 +403,58 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 
 			override fun remove(userId: String): RemoveResult {
 				val value = userId.trim() // IDs are case-sensitive; keep the roster's spelling.
-				return try {
-					val result = withGroupRoom { room ->
-						val string = String::class.java
-						val member = invokeValue(room, "member", arrayOf(string), arrayOf(value))
-						// Kicking a banned user would lift the ban, so require a present member.
-						if (member?.let(::mapRoomMember) == null) {
-							RemoveResult.NOT_MEMBER
-						} else if (!isCurrent()) {
-							RemoveResult.SESSION_LOST
-						} else {
-							invokeUnit(room, "kickUser", arrayOf(string, string), arrayOf(value, null))
-							RemoveResult.REMOVED
-						}
+				return expel { room ->
+					val string = String::class.java
+					val member = invokeValue(room, "member", arrayOf(string), arrayOf(value))
+					// Kicking a banned user would lift the ban, so require a present member.
+					if (member?.let(::mapRoomMember) == null) {
+						RemoveResult.NOT_MEMBER
+					} else if (!isCurrent()) {
+						RemoveResult.SESSION_LOST
+					} else {
+						invokeUnit(room, "kickUser", arrayOf(string, string), arrayOf(value, null))
+						RemoveResult.REMOVED
 					}
-					if (isCurrent()) result ?: RemoveResult.FAILED else RemoveResult.SESSION_LOST
-				} catch (e: Exception) {
-					when (mapInviteError(e, ::isCurrent)) {
-						InviteResult.FORBIDDEN -> RemoveResult.FORBIDDEN
-						InviteResult.OFFLINE -> RemoveResult.OFFLINE
-						InviteResult.SESSION_LOST -> RemoveResult.SESSION_LOST
-						else -> RemoveResult.FAILED
-					}
-				} catch (_: LinkageError) {
-					RemoveResult.FAILED
 				}
+			}
+
+			override fun canBan(): Boolean = runCatching {
+				withGroupRoom { room ->
+					val levels = invokeCloseableValue(
+						room,
+						"getPowerLevels",
+						emptyArray(),
+						emptyArray(),
+						::destroyQuietly,
+					)
+					try {
+						levels.javaClass.getMethod("canOwnUserBan").invoke(levels) == true
+					} finally {
+						destroyQuietly(levels)
+					}
+				} == true
+			}.onFailure { if (it is Exception) mapInviteError(it, ::isCurrent) }
+				.getOrDefault(false)
+
+			// No presence check: someone who already left must still be bannable.
+			override fun ban(userId: String): RemoveResult = expel { room ->
+				val string = String::class.java
+				invokeUnit(room, "banUser", arrayOf(string, string), arrayOf(userId.trim(), null))
+				RemoveResult.REMOVED
+			}
+
+			private fun expel(action: (Any) -> RemoveResult): RemoveResult = try {
+				val result = withGroupRoom(action)
+				if (isCurrent()) result ?: RemoveResult.FAILED else RemoveResult.SESSION_LOST
+			} catch (e: Exception) {
+				when (mapInviteError(e, ::isCurrent)) {
+					InviteResult.FORBIDDEN -> RemoveResult.FORBIDDEN
+					InviteResult.OFFLINE -> RemoveResult.OFFLINE
+					InviteResult.SESSION_LOST -> RemoveResult.SESSION_LOST
+					else -> RemoveResult.FAILED
+				}
+			} catch (_: LinkageError) {
+				RemoveResult.FAILED
 			}
 
 			override fun rename(name: String): RenameResult =

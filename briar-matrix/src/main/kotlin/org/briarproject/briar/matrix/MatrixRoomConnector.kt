@@ -2,6 +2,7 @@ package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
+import org.briarproject.briar.api.connector.ConnectorRoomMemberBanner
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
 import org.briarproject.briar.api.connector.ConnectorPinnedMessages
@@ -93,6 +94,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorPinnedMessages,
 	ConnectorRoomSuccessor,
 	ConnectorRoomMemberRemover,
+	ConnectorRoomMemberBanner,
 	ConnectorRoomInviter,
 	ConnectorRoomRenamer,
 	ConnectorRoomTopicEditor,
@@ -188,6 +190,18 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override fun canRemove() = isCurrent() && prepared.canRemove()
 			override fun remove(userId: String) =
 				prepared.takeIf { isCurrent() }?.remove(userId)?.takeIf { isCurrent() }
+					?: RemoveResult.SESSION_LOST
+		}
+	}
+
+	override fun prepareMemberBan(threadId: String): ConnectorRoomMemberBanner.PreparedBan? {
+		val banner = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorRoomMemberBanner
+		val prepared = banner?.prepareMemberBan(threadId) ?: return null
+		return object : ConnectorRoomMemberBanner.PreparedBan {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun canBan() = isCurrent() && prepared.canBan()
+			override fun ban(userId: String) =
+				prepared.takeIf { isCurrent() }?.ban(userId)?.takeIf { isCurrent() }
 					?: RemoveResult.SESSION_LOST
 		}
 	}
