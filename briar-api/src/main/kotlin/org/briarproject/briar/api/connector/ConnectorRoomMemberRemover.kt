@@ -1,13 +1,12 @@
 package org.briarproject.briar.api.connector
 
-/** Opt-in removal of another member from a group room; preparation performs no remote IO. */
+/** Removes a member from a joined group room, never a direct chat; preparation does no IO. */
 interface ConnectorRoomMemberRemover {
 	fun prepareMemberRemoval(threadId: String): PreparedRemoval?
 
 	interface PreparedRemoval {
 		fun isCurrent(): Boolean
 
-		/** Blocking read: true only for a joined group room, never a direct chat. */
 		fun canRemove(): Boolean
 
 		fun remove(userId: String): RemoveResult

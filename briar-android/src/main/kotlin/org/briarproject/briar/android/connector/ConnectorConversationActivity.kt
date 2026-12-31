@@ -954,6 +954,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var mentionMembersLoading = false
 	private var mentionRoster: Pair<PreparedMembers, List<Pair<Member, String>>>? = null
 	private var mentionFailed: Pair<PreparedMembers, Int>? = null
+	private val unsynced = mutableSetOf<Pair<String, String>>() // Removed (room, user ID).
 	private val mentionWatcher = object : android.text.SpanWatcher {
 		override fun onSpanAdded(t: Spannable, w: Any, s: Int, e: Int) = onMentionSpan(t, w)
 		override fun onSpanRemoved(t: Spannable, w: Any, s: Int, e: Int) = Unit
@@ -2398,7 +2399,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				return@runOnUiThread hideMentionSuggestions()
 			}
 			mentionFailed = null
-			mentionRoster = prepared to members
+			mentionRoster = prepared to members.filterNot { room to it.first.userId in unsynced }
 			updateMentionSuggestions(allowLoad = false)
 		}
 		runCatching {
@@ -2787,8 +2788,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		val prepared = active.prepareRoomMembers(room) ?: return
 		val preparedInvite = (owner as? ConnectorRoomInviter)?.prepareRoomInvite(room)
 		val preparedIgnore = (owner as? ConnectorUserIgnorer)?.prepareUserIgnore()
-		val preparedRemoval =
-			(owner as? ConnectorRoomMemberRemover)?.prepareMemberRemoval(room)
+		val removal = (owner as? ConnectorRoomMemberRemover)?.prepareMemberRemoval(room)
 		val cancelled = AtomicBoolean(false)
 		val requestId = AtomicLong(0)
 		val builder = AlertDialog.Builder(this)
@@ -2812,8 +2812,6 @@ class ConnectorConversationActivity : BriarActivity() {
 		var ignorePending = false
 		var removable = false
 		var removePending = false
-		// The SDK can list a removed member until sync delivers the leave.
-		val removed = mutableSetOf<String>()
 		var ownUserId: String? = null
 		fun directChatUserId(member: ConnectorRoomMembers.Member?): String? =
 			canonicalMemberUserId(member?.userId)?.takeIf { it != ownUserId }
@@ -2901,7 +2899,10 @@ class ConnectorConversationActivity : BriarActivity() {
 						dialog.dismiss()
 						return@runOnUiThread
 					}
-					val shown = page?.copy(members = page.members.filterNot { it.userId in removed })
+					val listed = page?.takeUnless { it.hasMore }?.members?.map { room to it.userId }
+					if (listed != null) unsynced.removeAll { it.first == room && it !in listed }
+					val shown =
+						page?.copy(members = page.members.filterNot { room to it.userId in unsynced })
 					loadedPage = shown
 					loadedIgnored = ignored
 					if (shown == null) {
@@ -2937,7 +2938,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 				val ignored = page?.let { preparedIgnore?.takeIf { it.isCurrent() } }
 					?.let { runCatching { it.ignoredUsers() }.getOrNull() }
-				removable = page != null && runCatching { preparedRemoval?.canRemove() }.getOrNull() == true
+				removable = page != null && runCatching { removal?.canRemove() }.getOrNull() == true
 				complete(page, ignored)
 			}
 			try {
@@ -3033,7 +3034,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				val inviter = preparedInvite?.takeUnless { invitePending } ?: return@onAction
 				openRoomInvite(inviter, loadedPage?.members.orEmpty(), ownUserId) { busy, invited ->
 					invitePending = busy
-					removed.removeAll { normalizeMatrixUserId(it) == invited?.let(::normalizeMatrixUserId) }
+					val back = invited?.let(::normalizeMatrixUserId)
+					unsynced.removeAll { it.first == room && normalizeMatrixUserId(it.second) == back }
 					if (invited != null && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
 					if (dialog.isShowing) updateMemberActions(content.selectedMember)
 				}
@@ -3062,13 +3064,14 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		content.remove.setOnClickListener {
 			onAction {
-				val remover = preparedRemoval?.takeUnless { removePending } ?: return@onAction
+				val remover = removal?.takeUnless { removePending } ?: return@onAction
 				val member = content.selectedMember ?: return@onAction
 				if (ownUserId == null || ignoreTargetId(member) == null) return@onAction
 				openMemberRemoveConfirm(remover, member) { busy, result ->
 					removePending = busy
-					if (result == RemoveResult.REMOVED) removed.add(member.userId)
+					if (result == RemoveResult.REMOVED) unsynced.add(room to member.userId)
 					val stale = result == RemoveResult.REMOVED || result == RemoveResult.NOT_MEMBER
+					if (stale) resetMentionSuggest()
 					if (stale && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
 					if (!stale && dialog.isShowing) updateMemberActions(content.selectedMember)
 				}

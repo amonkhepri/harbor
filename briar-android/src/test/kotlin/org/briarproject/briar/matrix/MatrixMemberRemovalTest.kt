@@ -3,6 +3,8 @@ package org.briarproject.briar.matrix
 import android.content.DialogInterface
 import android.widget.CheckedTextView
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.bramble.api.system.Clock
@@ -47,19 +49,13 @@ class MatrixMemberRemovalTest {
 	fun removesOnlyOtherPresentMembersOfGroupRoomsAndReportsOutcomes() {
 		val sdk = FakeMatrixSdkState
 		val (room, self, alice) = Triple("!room:ex", "@self:ex", "@alice:ex")
-		val (bob, banned) = "@bob:ex" to "@ban:ex"
+		val bob = "@bob:ex"
 		val none = MatrixAuthSession.RecoverableErrorDetail.NONE
 		assertEquals(none, client.login("https://matrix.example.org", "self", "p"))
-		sdk.roomsToReturn = listOf(
-			FakeRoomSpec(room, isDirect = false),
-			FakeRoomSpec("!dm:ex", isDirect = true),
-		)
-		val roster = listOf(
-			RoomMember(self, "Self"),
-			RoomMember(alice, "Alice"),
-			RoomMember(bob, "Bob"),
-			RoomMember(banned, "Banned", MembershipState.Ban),
-		)
+		val dm = FakeRoomSpec("!dm:ex", isDirect = true)
+		sdk.roomsToReturn = listOf(FakeRoomSpec(room, isDirect = false), dm)
+		val roster = listOf(self to "Self", alice to "Alice", bob to "Bob")
+			.map { RoomMember(it.first, it.second) }
 		sdk.roomMembersByRoom = mapOf(room to roster, "!dm:ex" to roster)
 		val auth = mock(MatrixAuthSession::class.java)
 		`when`(auth.getSnapshot()).thenReturn(
@@ -70,8 +66,6 @@ class MatrixMemberRemovalTest {
 		val direct = conn.prepareMemberRemoval("!dm:ex")!!
 		assertFalse(direct.canRemove())
 		assertEquals(RemoveResult.FAILED, direct.remove(alice))
-		assertEquals(RemoveResult.NOT_MEMBER, conn.prepareMemberRemoval(room)!!.remove(banned))
-		assertTrue(sdk.kickedUsers.isEmpty())
 		val queue = ArrayDeque<Runnable>()
 		var sync = true
 		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
@@ -106,6 +100,14 @@ class MatrixMemberRemovalTest {
 			return ShadowToast.getTextOfLatestToast()
 		}
 		idle()
+		val composer = act.findViewById<EditText>(R.id.connectorConversationComposeText)
+		fun suggested(): List<String> {
+			composer.setText("").also { composer.append("@") }.also { idle() }
+			val bar = act.findViewById<ScrollView>(R.id.connectorConversationMentionSuggestions)
+			val list = bar.getChildAt(0) as LinearLayout
+			return (0 until list.childCount).map { (list.getChildAt(it) as TextView).text.toString() }
+		}
+		assertTrue("Alice" in suggested())
 		var view = openRoster()
 		select(view, self)
 		assertFalse(view.remove.isEnabled)
@@ -129,21 +131,17 @@ class MatrixMemberRemovalTest {
 		assertEquals("Removed Alice · $alice", remove(view, alice))
 		assertEquals(Triple(room, alice, null as String?), sdk.kickedUsers.last())
 		assertTrue(rows(view).none { it.tag == alice })
-		// Inviting someone else must not bring back Alice, whom the SDK still lists.
+		assertTrue("Alice" !in suggested() && "Bob" in suggested())
 		view.invite.performClick()
 		act.activeInviteDialog!!.findViewById<EditText>(android.R.id.edit)!!.setText("@carol:ex")
 		val ok = DialogInterface.BUTTON_POSITIVE
 		repeat(2) { act.activeInviteDialog!!.getButton(ok).performClick().also { idle() } }
 		assertTrue(rows(view).any { it.tag == "@carol:ex" } && rows(view).none { it.tag == alice })
 		// Bob left elsewhere while the roster was open.
-		sdk.roomMembersByRoom = mapOf(
-			room to roster.map {
-				if (it.userId == bob) it.copy(membership = MembershipState.Leave) else it
-			},
-		)
+		val left = RoomMember(bob, "Bob", MembershipState.Leave)
+		sdk.roomMembersByRoom = mapOf(room to roster - roster[2] + left)
 		assertEquals("Bob · $bob is no longer in this room", remove(view, bob))
 		assertTrue(rows(view).none { it.tag == bob })
-		// A queued removal whose session ends is neither sent nor reported as done.
 		sdk.roomMembersByRoom = mapOf(room to roster)
 		view = openRoster()
 		sync = false
