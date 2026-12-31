@@ -1,0 +1,7 @@
+<resources>
+	<string name="matrix_copy_several">Copy several</string>
+	<string name="matrix_copy_several_confirm">Copy</string>
+	<string name="matrix_copy_several_limit">That is too much to copy at once. Choose at most %1$d messages, or shorter ones.</string>
+	<string name="matrix_copy_several_gone">The chosen messages are no longer available</string>
+	<string name="matrix_copy_several_done">Messages copied: %1$d</string>
+</resources>

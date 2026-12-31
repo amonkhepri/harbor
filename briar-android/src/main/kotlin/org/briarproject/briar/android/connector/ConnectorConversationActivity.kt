@@ -359,6 +359,12 @@ internal fun canShareText(item: ConnectorConversationMessageItem): Boolean =
 		item.type == ConnectorMessageType.TEXT &&
 		item.text.isNotBlank()
 
+internal const val COPY_SEVERAL_MAX_MESSAGES = 50
+internal const val COPY_SEVERAL_MAX_CHARS = 100_000
+
+private fun canCopyInBatch(item: ConnectorConversationMessageItem, room: String): Boolean =
+	canShareText(item) && item.connectorThreadId == room && item.membershipChange == null
+
 internal fun formatPlainQuotation(item: ConnectorConversationMessageItem): String? {
 	if (!canCopyAsQuote(item)) return null
 	val author = ConnectorConversationActivity.normalizeHeaderText(item.sender)
@@ -649,6 +655,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_MEMBERS_FILTER = "membersFilter"
 		private const val STATE_MEMBERS_STATUS = "membersStatus"
 		private const val STATE_MEMBERS_SERVER = "membersServer"
+		private const val STATE_COPY_ROOM = "copySeveralRoom"
+		private const val STATE_COPY_IDS = "copySeveralIds"
 		private const val STATE_DOWNLOADS_ROOM = "downloadsRoom"
 		private const val STATE_ALIAS_ROOM = "aliasRoom"
 		private const val STATE_ROOM_ALIAS = "roomAlias"
@@ -862,6 +870,12 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal val ownedDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
 
 	private var pendingDownloads: DownloadsView? = null
+
+	// Selected row IDs of an open "Copy several" picker, and of one awaiting reload.
+	private var copySelection = linkedSetOf<String>()
+	private var pendingCopy: List<String>? = null
+	internal var activeCopyDialog: AlertDialog? = null
+	private var copySeveralItem: MenuItem? = null
 	private var restoredRows = emptyList<ConnectorConversationMessageItem>() // Until a load.
 	private val replyAuthors = HashMap<String?, String>()
 	private var ignoreObservation: AutoCloseable? = null
@@ -1435,6 +1449,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				it.getBoolean(STATE_DOWNLOADS_LARGEST),
 			)
 		}
+		pendingCopy = state?.takeIf { it.getString(STATE_COPY_ROOM) == threadId }
+			?.getStringArrayList(STATE_COPY_IDS)
 		loadMessages(isInitialOpen = true)
 		refreshRoomMutedState()
 		if (state?.getString(STATE_MEMBERS_ROOM) == threadId) {
@@ -1550,6 +1566,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeDownloadedFilesDialog?.dismiss()
 			activeDownloadedFilesDialog = null
 			pendingDownloads = null
+			dismissCopySeveral()
 			restoredRows = emptyList()
 			replyAuthors.clear()
 			activeDiscardDraftDialog?.dismiss()
@@ -1674,6 +1691,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			jumpToNextMention()
 			true
 		}
+		copySeveralItem = menu.add(R.string.matrix_copy_several)
+			.setOnMenuItemClickListener {
+				showCopySeveral()
+				true
+			}
 		downloadedFilesItem = menu.add(R.string.connector_downloaded_files)
 			.setOnMenuItemClickListener {
 				showDownloadedFiles()
@@ -1821,6 +1843,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			outState.putString(STATE_DOWNLOADS_FILTER, it.filter)
 			outState.putString(STATE_DOWNLOADS_KIND, it.kind.name)
 			outState.putBoolean(STATE_DOWNLOADS_LARGEST, it.largestFirst)
+		}
+		val copying = if (activeCopyDialog?.isShowing == true) copySelection else pendingCopy
+		copying?.let {
+			outState.putString(STATE_COPY_ROOM, threadId)
+			outState.putStringArrayList(STATE_COPY_IDS, ArrayList(it))
 		}
 		// Only the source message and filters survive, never a chosen target or confirmation.
 		val openForward = activeForwardDialog?.takeIf { it.isShowing }
@@ -2019,6 +2046,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			messageState.messages.any { it.stableId == unreadAnchorId }
 		jumpToMentionItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
 			messageState.messages.any(::isLoadedMention)
+		copySeveralItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			messageState.messages.any { canCopyInBatch(it, threadId) }
 		downloadedFilesItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
 			connector?.isEnabled() == true &&
 			hasValidThreadId(threadId) &&
@@ -3775,6 +3804,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeDownloadedFilesDialog = null
 		activeDiscardDraftDialog?.dismiss()
 		activeDiscardDraftDialog = null
+		dismissCopySeveral()
 		activeImageSourceDialog?.dismiss()
 		activeImageSourceDialog = null
 		if (isFinishing && ::imageUpload.isInitialized) imageUpload.clearCaptures()
@@ -4317,6 +4347,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (availabilityState != LOAD_FAILED) restoreForwardPicker(messageState.messages)
 				if (availabilityState == EMPTY) {
 					if (state.messages.isNotEmpty()) restoreDownloadedFiles()
+					if (state.messages.isNotEmpty()) pendingCopy?.let { showCopySeveral(it) }
 				} else if (availabilityState != LOAD_FAILED) {
 					// The session ended, so no history may return with a later one.
 					olderRows = emptyList()
@@ -4331,6 +4362,7 @@ class ConnectorConversationActivity : BriarActivity() {
 						.forEach { clearMissingCachedDownload(it.stableId) }
 					restoredRows = emptyList()
 					pendingDownloads = null
+					dismissCopySeveral()
 				}
 				if (availabilityState == SESSION_EXPIRED) {
 					lastLoadFailed = false
@@ -6175,6 +6207,92 @@ class ConnectorConversationActivity : BriarActivity() {
 			Toast.makeText(
 				this,
 				R.string.connector_conversation_text_copied_toast,
+				Toast.LENGTH_SHORT,
+			).show()
+		}
+	}
+
+	private fun dismissCopySeveral() {
+		pendingCopy = null
+		activeCopyDialog?.dismiss()
+		activeCopyDialog = null
+	}
+
+	private fun showCopySeveral(restored: List<String> = emptyList()) {
+		if (isFinishing || isDestroyed || connector?.source?.id != ConnectorSources.MATRIX_ID) {
+			return
+		}
+		val room = threadId
+		val choices = messageState.messages.filter { canCopyInBatch(it, room) }
+		if (choices.isEmpty()) return
+		dismissCopySeveral()
+		val selected = choices.map { it.stableId }.filterTo(linkedSetOf()) { it in restored }
+		copySelection = selected
+		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.matrix_copy_several)
+			.setMultiChoiceItems(
+				choices.map(::formatFindResultLabel).toTypedArray(),
+				BooleanArray(choices.size) { choices[it].stableId in selected },
+			) { dialog, index, checked ->
+				val picker = dialog as AlertDialog
+				val id = choices[index].stableId
+				if (!checked) {
+					selected.remove(id)
+				} else if (selected.size < COPY_SEVERAL_MAX_MESSAGES &&
+					formatCopySeveral(choices.filter { it.stableId in selected + id }).length <=
+					COPY_SEVERAL_MAX_CHARS
+				) {
+					selected.add(id)
+				} else {
+					picker.listView.setItemChecked(index, false)
+					showCopySeveralLimit()
+				}
+				picker.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = selected.isNotEmpty()
+			}
+			.setNegativeButton(android.R.string.cancel, null)
+			.setPositiveButton(R.string.matrix_copy_several_confirm) { _, _ ->
+				copyMessages(room, selected)
+			}
+			.show()
+		activeCopyDialog = dialog
+		dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = selected.isNotEmpty()
+		dialog.listView.setSelection(choices.lastIndex) // The latest are the likeliest choice.
+	}
+
+	private fun formatCopySeveral(items: List<ConnectorConversationMessageItem>): String =
+		items.joinToString("\n") { item ->
+			val sender = normalizeHeaderText(item.sender)
+				?: if (item.isOutgoing) getString(R.string.you) else item.senderId.orEmpty()
+			val line = if (item.isEmote) "* $sender ${item.text}" else "$sender: ${item.text}"
+			if (item.dateMillis <= 0L) return@joinToString line
+			"[${ConnectorTimestampFormatter.format(item.dateMillis, Locale.getDefault())}] $line"
+		}
+
+	private fun showCopySeveralLimit() {
+		Toast.makeText(
+			this,
+			getString(R.string.matrix_copy_several_limit, COPY_SEVERAL_MAX_MESSAGES),
+			Toast.LENGTH_LONG,
+		).show()
+	}
+
+	/** Copies what is still loaded, so rows deleted while choosing are left out. */
+	private fun copyMessages(room: String, ids: Set<String>) {
+		if (isFinishing || isDestroyed || threadId != room) return
+		val items = messageState.messages.filter { it.stableId in ids && canCopyInBatch(it, room) }
+		if (items.isEmpty()) {
+			Toast.makeText(this, R.string.matrix_copy_several_gone, Toast.LENGTH_SHORT).show()
+			return
+		}
+		val text = formatCopySeveral(items)
+		// An edit made while choosing can push the text over the bound.
+		if (text.length > COPY_SEVERAL_MAX_CHARS) return showCopySeveralLimit()
+		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+		clipboard.copySensitiveText(text)
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+			Toast.makeText(
+				this,
+				getString(R.string.matrix_copy_several_done, items.size),
 				Toast.LENGTH_SHORT,
 			).show()
 		}
