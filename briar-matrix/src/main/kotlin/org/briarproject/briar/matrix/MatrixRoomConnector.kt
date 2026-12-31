@@ -2,6 +2,8 @@ package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
+import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
+import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomFavouriter
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer
@@ -86,6 +88,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	private val maxInvitations: Int = DEFAULT_INVITATION_LIMIT,
 ) : MatrixConnector,
 	ConnectorRoomMembers,
+	ConnectorRoomMemberRemover,
 	ConnectorRoomInviter,
 	ConnectorRoomRenamer,
 	ConnectorRoomTopicEditor,
@@ -145,6 +148,18 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
 			override fun loadMembers(limit: Int) =
 				if (isCurrent()) prepared.loadMembers(limit)?.takeIf { isCurrent() } else null
+		}
+	}
+
+	override fun prepareMemberRemoval(threadId: String): ConnectorRoomMemberRemover.PreparedRemoval? {
+		val remover = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorRoomMemberRemover
+		val prepared = remover?.prepareMemberRemoval(threadId) ?: return null
+		return object : ConnectorRoomMemberRemover.PreparedRemoval {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun canRemove() = isCurrent() && prepared.canRemove()
+			override fun remove(userId: String) =
+				prepared.takeIf { isCurrent() }?.remove(userId)?.takeIf { isCurrent() }
+					?: RemoveResult.SESSION_LOST
 		}
 	}
 

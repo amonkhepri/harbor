@@ -156,6 +156,8 @@ import org.briarproject.briar.api.connector.ConnectorRoomRenamer
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer.RenameResult
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomTopicEditor
+import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
+import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership
@@ -1058,6 +1060,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal var activeTopicDialog: AlertDialog? = null
 	private var editableTopic: Pair<String, String>? = null // Room ID and stored topic.
 	internal var activeIgnoreDialog: AlertDialog? = null
+	internal var activeRemoveDialog: AlertDialog? = null
 	private var activeReactionSendersDialog: AlertDialog? = null
 	private var membersSessionValid: (() -> Boolean)? = null
 	private var lastLoadFailed = false
@@ -2557,6 +2560,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			visibility = View.GONE
 		}
 		val ignore = Button(context).apply { visibility = View.GONE }
+		val remove = Button(context).apply {
+			setText(R.string.matrix_member_remove_action)
+			visibility = View.GONE
+		}
 		val scroll = ScrollView(context)
 		private val scrollContent = LinearLayout(context).apply { orientation = VERTICAL }
 		private var filterWatcher: TextWatcher? = null
@@ -2607,6 +2614,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				addView(mentionSeveral)
 				addView(directChat)
 				addView(ignore)
+				addView(remove)
 			}
 			addView(
 				HorizontalScrollView(context).apply { addView(actions) },
@@ -2779,6 +2787,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		val prepared = active.prepareRoomMembers(room) ?: return
 		val preparedInvite = (owner as? ConnectorRoomInviter)?.prepareRoomInvite(room)
 		val preparedIgnore = (owner as? ConnectorUserIgnorer)?.prepareUserIgnore()
+		val preparedRemoval =
+			(owner as? ConnectorRoomMemberRemover)?.prepareMemberRemoval(room)
 		val cancelled = AtomicBoolean(false)
 		val requestId = AtomicLong(0)
 		val builder = AlertDialog.Builder(this)
@@ -2800,6 +2810,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		var loadedIgnored: Set<String>? = null
 		var invitePending = false
 		var ignorePending = false
+		var removable = false
+		var removePending = false
+		// The SDK can list a removed member until sync delivers the leave.
+		val removed = mutableSetOf<String>()
 		var ownUserId: String? = null
 		fun directChatUserId(member: ConnectorRoomMembers.Member?): String? =
 			canonicalMemberUserId(member?.userId)?.takeIf { it != ownUserId }
@@ -2834,6 +2848,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 			content.ignore.visibility = if (hasIgnore) View.VISIBLE else View.GONE
 			content.ignore.isEnabled = hasIgnore && loadedIgnored != null && !ignorePending && target != null
+			content.remove.visibility = if (loadedMembers && removable) View.VISIBLE else View.GONE
+			content.remove.isEnabled = !removePending &&
+				ownUserId != null &&
+				ignoreTargetId(selected) != null
 			content.copyLink.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			content.copyLink.isEnabled = loadedMembers && memberLink(selected) != null
 			content.shareLink.visibility = content.copyLink.visibility
@@ -2851,6 +2869,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			mentionPicker?.dismiss()
 			activeInviteDialog?.dismiss()
 			activeIgnoreDialog?.dismiss()
+			activeRemoveDialog?.dismiss()
 			if (activeMembersDialog === dialog) activeMembersDialog = null
 		}
 		fun isSessionValid() = connector === owner &&
@@ -2881,14 +2900,15 @@ class ConnectorConversationActivity : BriarActivity() {
 						dialog.dismiss()
 						return@runOnUiThread
 					}
-					loadedPage = page
+					val shown = page?.copy(members = page.members.filterNot { it.userId in removed })
+					loadedPage = shown
 					loadedIgnored = ignored
-					if (page == null) {
+					if (shown == null) {
 						content.showStatus(getString(R.string.connector_room_members_failed))
 						retryButton?.visibility = View.VISIBLE
 						retryButton?.isEnabled = true
 					} else {
-						bindMemberFilter(content, page, ownUserId, ignored.orEmpty())
+						bindMemberFilter(content, shown, ownUserId, ignored.orEmpty())
 						retryButton?.visibility = View.GONE
 						retryButton?.isEnabled = false
 					}
@@ -2916,6 +2936,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 				val ignored = page?.let { preparedIgnore?.takeIf { it.isCurrent() } }
 					?.let { runCatching { it.ignoredUsers() }.getOrNull() }
+				removable = page != null && runCatching { preparedRemoval?.canRemove() }.getOrNull() == true
 				complete(page, ignored)
 			}
 			try {
@@ -3011,6 +3032,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				val inviter = preparedInvite?.takeUnless { invitePending } ?: return@onAction
 				openRoomInvite(inviter, loadedPage?.members.orEmpty(), ownUserId) { busy, ok ->
 					invitePending = busy
+					if (ok) removed.clear()
 					if (ok && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
 					if (dialog.isShowing) updateMemberActions(content.selectedMember)
 				}
@@ -3037,7 +3059,68 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 			}
 		}
+		content.remove.setOnClickListener {
+			onAction {
+				val remover = preparedRemoval?.takeUnless { removePending } ?: return@onAction
+				val member = content.selectedMember ?: return@onAction
+				if (ownUserId == null || ignoreTargetId(member) == null) return@onAction
+				openMemberRemoveConfirm(remover, member) { busy, result ->
+					removePending = busy
+					if (result == RemoveResult.REMOVED) removed.add(member.userId)
+					val stale = result == RemoveResult.REMOVED || result == RemoveResult.NOT_MEMBER
+					if (stale && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
+					if (!stale && dialog.isShowing) updateMemberActions(content.selectedMember)
+				}
+			}
+		}
 		load()
+	}
+
+	private fun openMemberRemoveConfirm(
+		remover: ConnectorRoomMemberRemover.PreparedRemoval,
+		member: Member,
+		onState: (Boolean, RemoveResult?) -> Unit,
+	) {
+		val (room, owner) = threadId to connector
+		val name = listOf(member.label, member.userId).distinct().joinToString(" · ")
+		fun active() = !isFinishing && !isDestroyed && connector === owner && threadId == room
+		fun toast(res: Int) = Toast.makeText(this, getString(res, name), Toast.LENGTH_LONG).show()
+		fun onSessionLost() {
+			activeMembersDialog?.dismiss()
+			if (active()) toast(R.string.matrix_member_remove_session_lost)
+		}
+		fun finish(result: RemoveResult) = runOnUiThread {
+			if (!active()) return@runOnUiThread
+			if (result == RemoveResult.SESSION_LOST || !remover.isCurrent()) {
+				return@runOnUiThread onSessionLost()
+			}
+			toast(
+				when (result) {
+					RemoveResult.REMOVED -> R.string.matrix_member_removed
+					RemoveResult.NOT_MEMBER -> R.string.matrix_member_remove_not_member
+					RemoveResult.FORBIDDEN -> R.string.matrix_member_remove_forbidden
+					RemoveResult.OFFLINE -> R.string.matrix_member_remove_offline
+					else -> R.string.matrix_member_remove_failed
+				},
+			)
+			onState(false, result)
+		}
+		val confirm = AlertDialog.Builder(this)
+			.setTitle(R.string.matrix_member_remove_action)
+			.setMessage(getString(R.string.matrix_member_remove_confirm, name))
+			.setPositiveButton(R.string.matrix_member_remove_action, null)
+			.setNegativeButton(android.R.string.cancel, null)
+			.create()
+		activeRemoveDialog?.dismiss()
+		activeRemoveDialog = confirm
+		confirm.show()
+		confirm.getButton(DialogInterface.BUTTON_POSITIVE)?.setOnClickListener {
+			confirm.dismiss()
+			if (!active() || membersSessionValid?.invoke() != true) return@setOnClickListener onSessionLost()
+			onState(true, null)
+			fun run() = runCatching { remover.remove(member.userId) }.getOrDefault(RemoveResult.FAILED)
+			if (runCatching { ioExecutor.execute { finish(run()) } }.isFailure) finish(RemoveResult.FAILED)
+		}
 	}
 
 	private fun confirmedIgnored() = (connector as? ConnectorUserIgnorer)?.confirmedIgnored().orEmpty()

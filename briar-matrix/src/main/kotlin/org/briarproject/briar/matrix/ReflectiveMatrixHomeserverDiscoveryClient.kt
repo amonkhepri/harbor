@@ -5,6 +5,8 @@ import org.briarproject.briar.api.connector.ConnectorMessageReporter
 import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResult
 import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
+import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
+import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer.RenameResult
@@ -120,6 +122,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	MatrixProfileClient,
 	ConnectorRoomInviter,
 	ConnectorRoomRenamer,
+	ConnectorRoomMemberRemover,
 	ConnectorRoomTopicEditor,
 	ConnectorMessageReporter,
 	ConnectorUserIgnorer {
@@ -352,7 +355,11 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	override fun prepareTopicEdit(threadId: String): ConnectorRoomTopicEditor.PreparedTopicEdit? =
 		prepareRoomWrite(threadId)
 
+	override fun prepareMemberRemoval(threadId: String): ConnectorRoomMemberRemover.PreparedRemoval? =
+		prepareRoomWrite(threadId)
+
 	private interface PreparedRoomWrite :
+		ConnectorRoomMemberRemover.PreparedRemoval,
 		ConnectorRoomRenamer.PreparedRename,
 		ConnectorRoomTopicEditor.PreparedTopicEdit
 
@@ -376,6 +383,40 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				null
 			} catch (_: LinkageError) {
 				null
+			}
+
+			override fun canRemove(): Boolean = runCatching { withGroupRoom { true } == true }
+				.onFailure { if (it is Exception) mapInviteError(it, ::isCurrent) }
+				.getOrDefault(false)
+
+			override fun remove(userId: String): RemoveResult {
+				val value = normalizeUserId(userId) ?: return RemoveResult.FAILED
+				return try {
+					val result = withGroupRoom { room ->
+						val string = String::class.java
+						val member = invokeValue(room, "member", arrayOf(string), arrayOf(value))
+						// Kicking a banned user would lift the ban, so require a present member.
+						if (member?.let(::mapRoomMember) == null) {
+							RemoveResult.NOT_MEMBER
+						} else if (!isCurrent()) {
+							RemoveResult.SESSION_LOST
+						} else {
+							// suspend Room.kickUser(userId: String, reason: String?) (26.08.05)
+							invokeUnit(room, "kickUser", arrayOf(string, string), arrayOf(value, null))
+							RemoveResult.REMOVED
+						}
+					}
+					if (isCurrent()) result ?: RemoveResult.FAILED else RemoveResult.SESSION_LOST
+				} catch (e: Exception) {
+					when (mapInviteError(e, ::isCurrent)) {
+						InviteResult.FORBIDDEN -> RemoveResult.FORBIDDEN
+						InviteResult.OFFLINE -> RemoveResult.OFFLINE
+						InviteResult.SESSION_LOST -> RemoveResult.SESSION_LOST
+						else -> RemoveResult.FAILED
+					}
+				} catch (_: LinkageError) {
+					RemoveResult.FAILED
+				}
 			}
 
 			override fun rename(name: String): RenameResult =
