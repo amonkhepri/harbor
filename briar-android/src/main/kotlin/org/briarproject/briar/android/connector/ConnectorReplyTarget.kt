@@ -30,6 +30,12 @@ internal data class ConnectorReplyTarget(val messageId: String, val preview: Str
 				}
 				ConnectorMessageType.UNDECRYPTABLE ->
 					res.getString(R.string.connector_message_undecryptable)
+				ConnectorMessageType.STICKER -> res.getString(R.string.connector_message_sticker)
+				ConnectorMessageType.POLL -> if (item.text.isBlank()) {
+					res.getString(R.string.connector_message_poll)
+				} else {
+					res.getString(R.string.connector_message_poll_preview, item.text)
+				}
 				ConnectorMessageType.FILE -> ConnectorFileMetadataFormatter.sanitizeFileName(
 					item.attachment?.fileName,
 					res.getString(fileLabel(item.attachment)),

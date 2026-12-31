@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_show_linked_message">Show message</string>
+	<string name="connector_linked_message_not_loaded">That message is not loaded</string>
+</resources>

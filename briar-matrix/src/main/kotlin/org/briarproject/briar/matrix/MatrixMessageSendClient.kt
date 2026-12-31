@@ -51,6 +51,13 @@ interface MatrixMessageSendClient {
 	fun sendReplyMessage(roomId: String, inReplyToEventId: String, text: String): Boolean = false
 
 	/**
+	 * Sends [text] into [roomId] as an emote (MX-466), as a reply when [inReplyToEventId] is set.
+	 * Returns false -- never throwing -- under the same conditions as [sendTextMessage];
+	 * unsupported clients fail closed.
+	 */
+	fun sendEmoteMessage(roomId: String, inReplyToEventId: String?, text: String): Boolean = false
+
+	/**
 	 * Sends [imageBytes] as a single image attachment into [roomId] as [fileName] with content
 	 * type [mimeType]. Returns true on success, false -- never throwing -- when no session is
 	 * retained, [roomId] cannot be found, or the SDK send call fails.

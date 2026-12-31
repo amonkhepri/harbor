@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_rename_room">Rename room</string>
+	<string name="connector_rename_room_invalid">Enter a single-line name that is not too long.</string>
+	<string name="connector_rename_room_done">Room renamed</string>
+	<string name="connector_rename_room_forbidden">You do not have permission to rename this room.</string>
+	<string name="connector_rename_room_failed">Could not rename the room. Try again.</string>
+</resources>

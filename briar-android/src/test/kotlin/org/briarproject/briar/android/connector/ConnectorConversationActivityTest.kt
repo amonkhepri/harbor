@@ -740,13 +740,16 @@ class ConnectorConversationActivityTest {
 
 		content.filter.setText(" aLeX ")
 		assertEquals(
-			"Loaded members only\nAlex (@a:one.example)\nAlex (@b:two.example)",
+			"Loaded members only\nAlex (@a:one.example) · Duplicate name\nAlex (@b:two.example) · Duplicate name",
 			content.renderedText(),
 		)
 		assertEquals("2 of 3 loaded", content.count.text.toString())
 		content.filter.setText("@b:two.example")
 		assertEquals("1 of 3 loaded", content.count.text.toString())
-		assertEquals("Loaded members only\nAlex (@b:two.example)", content.renderedText())
+		assertEquals(
+			"Loaded members only\nAlex (@b:two.example) · Duplicate name",
+			content.renderedText(),
+		)
 		content.filter.setText("nobody")
 		assertEquals("No matching loaded members.", content.renderedText())
 		assertEquals("0 of 3 loaded", content.count.text.toString())

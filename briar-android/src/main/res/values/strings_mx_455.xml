@@ -1,0 +1,5 @@
+<resources>
+	<string name="matrix_gps_present">EXIF GPS: Present</string>
+	<string name="matrix_gps_absent">EXIF GPS: Absent</string>
+	<string name="matrix_gps_unreadable">EXIF GPS: Unreadable</string>
+</resources>

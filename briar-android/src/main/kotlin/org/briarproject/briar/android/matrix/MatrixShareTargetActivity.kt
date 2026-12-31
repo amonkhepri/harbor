@@ -52,6 +52,7 @@ import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.connector.ConnectorFileMetadataFormatter
 import org.briarproject.briar.android.connector.ConnectorImageViewerActivity
+import org.briarproject.briar.android.connector.ConnectorRoomShortcut
 import org.briarproject.briar.android.connector.ConnectorThumbnailManager
 import org.briarproject.briar.android.connector.sendConnectorFile
 import org.briarproject.briar.android.connector.sendConnectorImage
@@ -165,9 +166,11 @@ class MatrixShareTargetActivity : BriarActivity() {
 			finish()
 			return
 		}
-		selectedRoomId = savedInstanceState
-			?.getString(STATE_SELECTED_ROOM_ID)
-			?.takeIf { it.isNotBlank() }
+		selectedRoomId = if (savedInstanceState == null) {
+			ConnectorRoomShortcut.sharedRoom(this, intent)
+		} else {
+			savedInstanceState.getString(STATE_SELECTED_ROOM_ID)?.takeIf { it.isNotBlank() }
+		}
 		editedText = selectedRoomId?.let { savedInstanceState?.getString(STATE_EDITED_TEXT) }
 		selectedServer = savedInstanceState?.getString(STATE_SELECTED_SERVER)
 		selectedDirect = savedInstanceState

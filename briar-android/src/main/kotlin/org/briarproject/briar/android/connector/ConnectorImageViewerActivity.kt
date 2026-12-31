@@ -1,11 +1,13 @@
 package org.briarproject.briar.android.connector
 
+import android.app.WallpaperManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
@@ -16,6 +18,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.KeyboardShortcutGroup
+import android.view.KeyboardShortcutInfo
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -26,6 +30,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
@@ -33,6 +38,7 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.preference.PreferenceManager
+import androidx.print.PrintHelper
 import com.github.chrisbanes.photoview.PhotoView
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.BuildConfig
@@ -41,10 +47,28 @@ import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executor
+import java.util.zip.CRC32
 import javax.inject.Inject
+
+private const val WALLPAPER_EXTENSION = "wallpaperExtension"
+
+// WallpaperManager checks the provider MIME type. Keep the grant tied to the original
+// download so removing it also removes the bytes available to the cropper.
+class ConnectorFileProvider : FileProvider() {
+	override fun getType(uri: Uri): String {
+		val original = super.getType(uri) ?: "application/octet-stream"
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED || original.startsWith("image/")) return original
+		val extension = uri.getQueryParameter(WALLPAPER_EXTENSION) ?: return original
+		return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+			?.takeIf { it.startsWith("image/") } ?: original
+	}
+}
 
 /**
  * Shows a downloaded connector image full screen (MX-056). The image file is owned by the
@@ -56,6 +80,7 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	companion object {
 		internal const val EXTRA_IMAGE_PATH = "connector.IMAGE_PATH"
 		internal const val MAX_IMAGE_DIMENSION = 2048
+		internal const val ROTATED_DIR_NAME = "rotated"
 		private const val STATE_QUARTER_TURNS = "connector.QUARTER_TURNS"
 		private const val PREF_FOLLOW_SYSTEM = "connector.FOLLOW_SYSTEM_BACKDROP"
 		private const val PREF_LIGHT_BACKDROP = "connector.LIGHT_BACKDROP"
@@ -87,21 +112,152 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			return sample
 		}
 
-		/** Returns the EXIF orientation of the file, or normal if absent or unreadable. */
-		internal fun readOrientation(file: File): Int = try {
-			val value = ExifInterface(file.path).getAttributeInt(
-				ExifInterface.TAG_ORIENTATION,
-				ExifInterface.ORIENTATION_NORMAL,
-			)
-			if (value in ExifInterface.ORIENTATION_NORMAL..ExifInterface.ORIENTATION_ROTATE_270) {
-				value
-			} else {
-				ExifInterface.ORIENTATION_NORMAL
+		private val pngTextTypes = setOf(0x74455874, 0x7A545874, 0x69545874) // tEXt, zTXt, iTXt
+		private val gpsTags = listOf(
+			ExifInterface.TAG_GPS_LATITUDE,
+			ExifInterface.TAG_GPS_LONGITUDE,
+			ExifInterface.TAG_GPS_LATITUDE_REF,
+			ExifInterface.TAG_GPS_LONGITUDE_REF,
+			ExifInterface.TAG_GPS_ALTITUDE,
+			ExifInterface.TAG_GPS_ALTITUDE_REF,
+			ExifInterface.TAG_GPS_DEST_LATITUDE,
+			ExifInterface.TAG_GPS_DEST_LONGITUDE,
+			ExifInterface.TAG_GPS_DEST_LATITUDE_REF,
+			ExifInterface.TAG_GPS_DEST_LONGITUDE_REF,
+			ExifInterface.TAG_GPS_TIMESTAMP,
+			ExifInterface.TAG_GPS_DATESTAMP,
+			ExifInterface.TAG_GPS_VERSION_ID,
+			ExifInterface.TAG_GPS_SATELLITES,
+			ExifInterface.TAG_GPS_STATUS,
+			ExifInterface.TAG_GPS_MEASURE_MODE,
+			ExifInterface.TAG_GPS_DOP,
+			ExifInterface.TAG_GPS_SPEED_REF,
+			ExifInterface.TAG_GPS_SPEED,
+			ExifInterface.TAG_GPS_TRACK_REF,
+			ExifInterface.TAG_GPS_TRACK,
+			ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
+			ExifInterface.TAG_GPS_IMG_DIRECTION,
+			ExifInterface.TAG_GPS_MAP_DATUM,
+			ExifInterface.TAG_GPS_DEST_BEARING_REF,
+			ExifInterface.TAG_GPS_DEST_BEARING,
+			ExifInterface.TAG_GPS_DEST_DISTANCE_REF,
+			ExifInterface.TAG_GPS_DEST_DISTANCE,
+			ExifInterface.TAG_GPS_PROCESSING_METHOD,
+			ExifInterface.TAG_GPS_AREA_INFORMATION,
+			ExifInterface.TAG_GPS_DIFFERENTIAL,
+			ExifInterface.TAG_GPS_H_POSITIONING_ERROR,
+		)
+
+		private fun readExif(file: File): ExifInterface? = try {
+			ExifInterface(file.path)
+		} catch (e: IOException) {
+			null
+		} catch (e: RuntimeException) {
+			null
+		}
+
+		internal fun readOrientation(file: File) = orientation(readExif(file))
+
+		private fun orientation(exif: ExifInterface?): Int {
+			val normal = ExifInterface.ORIENTATION_NORMAL
+			val value = exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, normal)
+			return value?.takeIf { it in normal..ExifInterface.ORIENTATION_ROTATE_270 } ?: normal
+		}
+
+		internal fun gpsStatus(exif: ExifInterface?, mimeType: String?, file: File): Int {
+			if (exif == null) return R.string.matrix_gps_unreadable
+			// Even a partial GPS record matters. Never convert tag values to coordinates.
+			if (gpsTags.any(exif::hasAttribute)) return R.string.matrix_gps_present
+			val readable = mimeType != null && confirmsNoGps(file, mimeType)
+			return if (readable) R.string.matrix_gps_absent else R.string.matrix_gps_unreadable
+		}
+
+		// AndroidX can silently skip a broken EXIF chunk. Walk chunk boundaries without
+		// reading pixels, and only trust an EXIF directory with no GPS pointer.
+		private fun confirmsNoGps(file: File, mime: String): Boolean = try {
+			RandomAccessFile(file, "r").use { input ->
+				if (mime == "image/jpeg") return jpegExcludesGps(input)
+				val png = mime == "image/png"
+				if (!png && mime != "image/webp") return false
+				val end = input.length()
+				if (png) {
+					if (input.readLong() != 0x89504E470D0A1A0AuL.toLong()) return false
+				} else {
+					if (input.readInt() != 0x52494646) return false // RIFF
+					if (Integer.reverseBytes(input.readInt()) + 8L != end) return false
+					if (input.readInt() != 0x57454250) return false // WEBP
+				}
+				var chunks = 0
+				while (input.filePointer < end) {
+					if (++chunks > 16384) return false
+					val first = input.readInt()
+					val second = input.readInt()
+					val size = if (png) first else Integer.reverseBytes(second)
+					val type = if (png) second else first
+					val next = input.filePointer + size + (if (png) 4 else size % 2)
+					if (size < 0 || next > end) return false
+					if (png && type == 0x49454E44) return size == 0 && next == end // IEND
+					// PNG text keywords are uncompressed even for zTXt and iTXt.
+					if (png && type in pngTextTypes) {
+						val prefix = ByteArray(minOf(size, 21))
+						input.readFully(prefix)
+						val key = String(prefix, Charsets.US_ASCII).lowercase()
+						if (key == "raw profile type exif" || key == "raw profile type app1") return false
+					}
+					if (type == (if (png) 0x65584966 else 0x45584946)) { // eXIf or EXIF
+						if (size !in 14..1048576) return false
+						val data = ByteArray(size)
+						input.readFully(data)
+						if (png) {
+							val crc = CRC32()
+							crc.update("eXIf".toByteArray())
+							crc.update(data)
+							if (crc.value.toInt() != input.readInt()) return false
+						}
+						if (!directoryExcludesGps(ByteBuffer.wrap(data))) return false
+					}
+					input.seek(next)
+				}
+				!png
 			}
 		} catch (e: IOException) {
-			ExifInterface.ORIENTATION_NORMAL
-		} catch (e: RuntimeException) {
-			ExifInterface.ORIENTATION_NORMAL
+			false
+		}
+
+		private fun jpegExcludesGps(input: RandomAccessFile): Boolean {
+			if (input.readUnsignedShort() != 0xffd8) return false
+			repeat(16384) {
+				val marker = input.readUnsignedShort()
+				if (marker == 0xffda) return true // Start of compressed scan
+				if (marker !in 0xffc0..0xfffe || marker in 0xffd0..0xffd9) return false
+				val size = input.readUnsignedShort() - 2
+				if (size < 0) return false
+				val next = input.filePointer + size
+				if (marker == 0xffe1 && size >= 4 && input.readInt() == 0x45786966) { // Exif
+					if (size < 20 || input.readUnsignedShort() != 0) return false
+					val data = ByteArray(size - 6)
+					input.readFully(data)
+					if (!directoryExcludesGps(ByteBuffer.wrap(data))) return false
+				}
+				input.seek(next)
+			}
+			return false
+		}
+
+		private fun directoryExcludesGps(tiff: ByteBuffer): Boolean {
+			when (tiff.short.toInt()) {
+				0x4949 -> tiff.order(ByteOrder.LITTLE_ENDIAN)
+				0x4D4D -> tiff.order(ByteOrder.BIG_ENDIAN)
+				else -> return false
+			}
+			if (tiff.short.toInt() != 42) return false
+			val offset = tiff.int
+			if (offset !in 8..tiff.limit() - 6) return false
+			val entries = tiff.getShort(offset).toInt() and 0xffff
+			if (offset + 6 + entries * 12 > tiff.limit()) return false
+			return (0 until entries).none {
+				(tiff.getShort(offset + 2 + it * 12).toInt() and 0xffff) == 0x8825
+			}
 		}
 
 		/** Rotates/flips the bitmap to upright for the EXIF orientation; unknown values are unchanged. */
@@ -149,11 +305,13 @@ class ConnectorImageViewerActivity : BriarActivity() {
 					inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
 				}
 				val decoded = BitmapFactory.decodeFile(file.path, options) ?: return null
+				val exif = readExif(file)
 				ImageState.Loaded(
-					orient(decoded, readOrientation(file)),
+					orient(decoded, orientation(exif)),
 					bounds.outWidth,
 					bounds.outHeight,
 					bounds.outMimeType,
+					gpsStatus = gpsStatus(exif, bounds.outMimeType, file),
 					fileSize = file.length().takeIf { it > 0 },
 				)
 			} catch (e: IOException) {
@@ -240,6 +398,36 @@ class ConnectorImageViewerActivity : BriarActivity() {
 		return super.onKeyDown(keyCode, event)
 	}
 
+	/** Mirrors the conditions in [onKeyDown], so only keys that would act are listed. */
+	@RequiresApi(Build.VERSION_CODES.N)
+	override fun onProvideKeyboardShortcuts(
+		data: MutableList<KeyboardShortcutGroup>,
+		menu: Menu?,
+		deviceId: Int,
+	) {
+		super.onProvideKeyboardShortcuts(data, menu, deviceId)
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return
+		val state = viewer.image.value
+		val items = mutableListOf<KeyboardShortcutInfo>()
+		fun add(label: Int, key: Int, modifiers: Int = 0) =
+			items.add(KeyboardShortcutInfo(getString(label), key, modifiers))
+		if (loaded != null) {
+			add(R.string.matrix_image_rotate, KeyEvent.KEYCODE_R)
+			add(R.string.matrix_image_fit, KeyEvent.KEYCODE_0)
+			add(R.string.matrix_image_zoom_in, KeyEvent.KEYCODE_PLUS)
+			add(R.string.matrix_image_zoom_out, KeyEvent.KEYCODE_MINUS)
+		}
+		if (state is ImageState.Loaded) {
+			add(R.string.matrix_image_copy, KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON)
+		}
+		if (offersImageSave(state, stagedSource())) {
+			add(R.string.connector_file_save_copy, KeyEvent.KEYCODE_S, KeyEvent.META_CTRL_ON)
+		}
+		if (items.isNotEmpty()) {
+			data.add(KeyboardShortcutGroup(getString(R.string.matrix_image_shortcuts), items))
+		}
+	}
+
 	override fun onCreateOptionsMenu(menu: Menu): Boolean {
 		super.onCreateOptionsMenu(menu)
 		if (BuildConfig.MATRIX_CONNECTOR_ENABLED) {
@@ -250,8 +438,17 @@ class ConnectorImageViewerActivity : BriarActivity() {
 			menu.addImageRotate(loaded) { viewer.rotateQuarterTurn() }
 			addBackdropOptions(menu, loaded)
 			menu.addImageDetails(this, loaded)
+			menu.addImagePrint(this) { loaded }
 			menu.addImageShare(viewer.image.value as? ImageState.Loaded, ::shareImage)
+			menu.addImageShareRotated(viewer.image.value as? ImageState.Loaded, ::shareRotatedCopy)
 			menu.addImageOpenWith(viewer.image.value as? ImageState.Loaded, ::openImageWith)
+			(viewer.image.value as? ImageState.Loaded)?.let { image ->
+				val label = R.string.matrix_image_wallpaper
+				menu.add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
+					withSharableImage(image.mimeType, action = ::cropWallpaper)
+					true
+				}
+			}
 			menu.addImageCopy(viewer.image.value as? ImageState.Loaded, ::copyImage)
 			menu.addImageSave(viewer.image.value, stagedSource(), ::saveCopy)
 		}
@@ -346,6 +543,34 @@ class ConnectorImageViewerActivity : BriarActivity() {
 	/** Shares the staged file as downloaded, without the viewer's rotation. */
 	internal fun shareImage(mimeType: String?) = withSharableImage(mimeType, action = ::sendImage)
 
+	/** Shares a PNG of the rotated image on screen, leaving the staged file as downloaded. */
+	private fun shareRotatedCopy(image: ImageState.Loaded) = withSharableImage(
+		image.mimeType,
+		prepare = { source, _ -> exportRotated(source, image.bitmap) },
+	) { copy, _ -> sendImage(copy, "image/png") }
+
+	/** The copy sits beside the staged file, so it is removed along with that download. */
+	private fun exportRotated(source: File, bitmap: Bitmap): File? {
+		var partial: File? = null
+		return try {
+			// Not mkdirs(): a download removed in the meantime must stay removed.
+			val dir = File(source.parentFile, ROTATED_DIR_NAME).apply { mkdir() }
+			val temp = File.createTempFile("export", null, dir).also { partial = it }
+			val written = temp.outputStream().use {
+				bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+			}
+			val name = attachmentName(source).substringBeforeLast('.')
+			val copy = File(dir, "$name-rotated.png")
+			copy.takeIf { written && temp.renameTo(it) }
+		} catch (e: IOException) {
+			null
+		} catch (e: RuntimeException) {
+			null
+		} finally {
+			partial?.delete()
+		}
+	}
+
 	/** Puts a copy of the staged file on the clipboard, without the viewer's rotation. */
 	internal fun copyImage(mimeType: String?, sdkInt: Int = Build.VERSION.SDK_INT) =
 		withSharableImage(mimeType, ::stageCopy) { copy, type -> clipImage(copy, type, sdkInt) }
@@ -375,6 +600,32 @@ class ConnectorImageViewerActivity : BriarActivity() {
 				}
 			}
 		}.onFailure { showShareError(R.string.error_start_activity) }
+	}
+
+	internal fun wallpaperUri(source: File, type: String): Uri {
+		val uri = providerUri(source)
+		val types = MimeTypeMap.getSingleton()
+		if (types.getMimeTypeFromExtension(source.extension)?.startsWith("image/") == true) {
+			return uri
+		}
+		val extension = types.getExtensionFromMimeType(type) ?: return uri
+		return uri.buildUpon().appendQueryParameter(WALLPAPER_EXTENSION, extension).build()
+	}
+
+	private fun cropWallpaper(source: File, type: String) {
+		try {
+			val uri = wallpaperUri(source, type)
+			val crop = WallpaperManager.getInstance(this).getCropAndSetWallpaperIntent(uri)
+			crop.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			crop.clipData = ClipData.newRawUri(null, uri)
+			startActivity(crop)
+		} catch (e: ActivityNotFoundException) {
+			showShareError(R.string.matrix_wallpaper_unavailable)
+		} catch (e: IllegalArgumentException) {
+			showShareError(R.string.matrix_wallpaper_unavailable)
+		} catch (e: SecurityException) {
+			showShareError(R.string.matrix_wallpaper_unavailable)
+		}
 	}
 
 	private fun viewImage(source: File, type: String) =
@@ -592,10 +843,41 @@ internal fun Menu.addImageOpenWith(image: ImageState.Loaded?, onOpenWith: (Strin
 	}
 }
 
+internal fun Menu.addImagePrint(context: Context, current: () -> ImageState.Loaded?) {
+	if (current() == null ||
+		!context.packageManager.hasSystemFeature(PackageManager.FEATURE_PRINTING)
+	) {
+		return
+	}
+	add(R.string.matrix_image_print).setOnMenuItemClickListener {
+		val bitmap = current()?.bitmap ?: return@setOnMenuItemClickListener false
+		try {
+			PrintHelper(context).apply {
+				scaleMode = PrintHelper.SCALE_MODE_FIT
+			}.printBitmap(context.getString(R.string.connector_message_photo), bitmap)
+		} catch (e: RuntimeException) {
+			Toast.makeText(context, R.string.matrix_image_print_failed, Toast.LENGTH_SHORT).show()
+		}
+		true
+	}
+}
+
 internal fun Menu.addImageShare(image: ImageState.Loaded?, onShare: (String?) -> Unit) {
 	if (image == null) return
 	add(R.string.share_button).setOnMenuItemClickListener {
 		onShare(image.mimeType)
+		true
+	}
+}
+
+private fun Menu.addImageShareRotated(
+	image: ImageState.Loaded?,
+	onShare: (ImageState.Loaded) -> Unit,
+) {
+	if (image == null || image.quarterTurns == 0) return
+	val label = R.string.matrix_image_share_rotated
+	add(Menu.NONE, label, Menu.NONE, label).setOnMenuItemClickListener {
+		onShare(image)
 		true
 	}
 }
@@ -643,6 +925,13 @@ internal fun Menu.addImageDetails(
 		AlertDialog.Builder(context)
 			.setTitle(R.string.matrix_image_details)
 			.setMessage(info)
+			.setView(
+				TextView(context).apply {
+					setText(image.gpsStatus)
+					val inset = (24 * resources.displayMetrics.density).toInt()
+					setPadding(inset, 0, inset, inset)
+				},
+			)
 			.setNeutralButton(android.R.string.copy) { _, _ -> copyImageInfo(context, info, sdkInt) }
 			.setPositiveButton(android.R.string.ok, null)
 			.show()
@@ -669,6 +958,7 @@ internal sealed class ImageState {
 		val mimeType: String?,
 		val quarterTurns: Int = 0,
 		val fileSize: Long? = null,
+		val gpsStatus: Int = R.string.matrix_gps_unreadable,
 	) : ImageState()
 }
 

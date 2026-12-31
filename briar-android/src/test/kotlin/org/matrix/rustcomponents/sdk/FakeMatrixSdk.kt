@@ -184,6 +184,7 @@ class Room(
 
 	suspend fun timeline(): Timeline {
 		FakeMatrixSdkState.timelineCallCount++
+		FakeMatrixSdkState.timelineFailureToThrow?.let { throw it }
 		val timeline = Timeline()
 		if (!FakeMatrixSdkState.timelineSuspendAsynchronously) return timeline
 		return suspendCoroutine { continuation ->
@@ -242,6 +243,16 @@ class Room(
 		FakeMatrixSdkState.leaveCalls++
 		if (FakeMatrixSdkState.leaveFails) throw ClientException.Generic("failed", "failed")
 		FakeMatrixSdkState.roomsToReturn = FakeMatrixSdkState.roomsToReturn.filter { it.roomId != roomId }
+	}
+
+	fun rawName(): String? {
+		FakeMatrixSdkState.rawNameFailureToThrow?.let { throw it }
+		return roomDisplayName
+	}
+
+	suspend fun setName(name: String) {
+		FakeMatrixSdkState.roomNameWrites.add(roomId to name)
+		FakeMatrixSdkState.setNameFailureToThrow?.let { throw it }
 	}
 
 	suspend fun inviteUserById(userId: String) = with(FakeMatrixSdkState) {
@@ -520,6 +531,8 @@ data class FakeTimelineEventSpec(
 	val readReceipts: Map<String, Receipt> = emptyMap(),
 	val senderProfile: ProfileDetails? = null,
 	val mentions: Mentions? = null,
+	val sticker: Boolean = false,
+	val poll: MsgLikeKind.Poll? = null,
 ) {
 	fun toEventTimelineItem(): EventTimelineItem {
 		val content = if (redacted) {
@@ -530,6 +543,18 @@ data class FakeTimelineEventSpec(
 					MsgLikeKind.UnableToDecrypt(
 						EncryptedMessage.MegolmV1AesSha2(decryptionSessionId),
 					),
+				),
+			)
+		} else if (poll != null) {
+			TimelineItemContent.MsgLike(
+				MsgLikeContent(poll, inReplyTo = null, reactions = reactions),
+			)
+		} else if (sticker) {
+			TimelineItemContent.MsgLike(
+				MsgLikeContent(
+					MsgLikeKind.Sticker(body.orEmpty()),
+					inReplyTo = if (isReply) InReplyToDetails() else null,
+					reactions = reactions,
 				),
 			)
 		} else if (body == null) {
@@ -664,6 +689,15 @@ sealed class MsgLikeKind {
 	abstract fun destroy()
 
 	object Redacted : MsgLikeKind() {
+		override fun destroy() = Unit
+	}
+
+	class Sticker(val body: String) : MsgLikeKind() {
+		override fun destroy() = Unit
+	}
+
+	class Poll(val question: String, val endTime: ULong? = null, val hasBeenEdited: Boolean = false) :
+		MsgLikeKind() {
 		override fun destroy() = Unit
 	}
 
@@ -1138,6 +1172,28 @@ class Client internal constructor(
 	}
 
 	fun userId(): String = session?.userId ?: throw ClientException.Generic("no session", "no session")
+
+	suspend fun ignoredUsers(): List<String> = FakeMatrixSdkState.ignoredUsersFailureToThrow
+		?.let { throw it } ?: FakeMatrixSdkState.ignoredUsers.toList()
+
+	// As upstream: these rebuild the list from the synced copy, which never catches up here.
+	suspend fun ignoreUser(userId: String) = writeIgnored(setOf(userId))
+	suspend fun unignoreUser(userId: String) = writeIgnored(emptySet())
+	suspend fun setAccountData(eventType: String, content: String) {
+		check(eventType == "m.ignored_user_list")
+		writeIgnored(Regex("\"(@[^\"]+)\":").findAll(content).map { it.groupValues[1] }.toSet())
+	}
+	private fun writeIgnored(ids: Set<String>) = with(FakeMatrixSdkState) {
+		ignoreActions.addAll((ids - ignoredUsers).map { true to it })
+		ignoreActions.addAll((ignoredUsers - ids).map { false to it })
+		ignoreUserFailureToThrow?.let {
+			ignoreActions.clear()
+			throw it
+		}
+		ignoredUsers.clear()
+		ignoredUsers.addAll(ids)
+		afterIgnoreWrite?.invoke()
+	}
 
 	suspend fun logout() {
 		FakeMatrixSdkState.onDispose?.invoke()
@@ -1689,8 +1745,17 @@ object FakeMatrixSdkState {
 	var roomMembersFailureToThrow: Exception? = null
 	val invitedUsers = mutableListOf<Pair<String, String>>()
 	var inviteUserFailureToThrow: Exception? = null
+	val roomNameWrites = mutableListOf<Pair<String, String>>()
+	var setNameFailureToThrow: Exception? = null
+	var rawNameFailureToThrow: Exception? = null
 	val reportedContent = mutableListOf<Triple<String, String, String?>>()
 	var reportContentFailureToThrow: Exception? = null
+	var afterIgnoreWrite: (() -> Unit)? = null
+	val ignoredUsers = linkedSetOf<String>()
+	val ignoreActions = mutableListOf<Pair<Boolean, String>>()
+	var ignoreUserFailureToThrow: Exception? = null
+	var ignoredUsersFailureToThrow: Exception? = null
+	var timelineFailureToThrow: Exception? = null
 	var onRoomMembersContinuation:
 		((kotlin.coroutines.Continuation<RoomMembersIterator>, RoomMembersIterator) -> Unit)? = null
 	var getMediaFileCallCount = 0
@@ -1776,8 +1841,17 @@ object FakeMatrixSdkState {
 		roomMembersFailureToThrow = null
 		invitedUsers.clear()
 		inviteUserFailureToThrow = null
+		roomNameWrites.clear()
+		setNameFailureToThrow = null
+		rawNameFailureToThrow = null
 		reportedContent.clear()
 		reportContentFailureToThrow = null
+		ignoredUsers.clear()
+		ignoreActions.clear()
+		afterIgnoreWrite = null
+		ignoreUserFailureToThrow = null
+		ignoredUsersFailureToThrow = null
+		timelineFailureToThrow = null
 		onRoomMembersContinuation = null
 		onSessionConstruct = null
 		onSessionRead = null

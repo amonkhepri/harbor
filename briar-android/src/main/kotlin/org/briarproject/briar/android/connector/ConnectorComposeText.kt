@@ -35,6 +35,9 @@ class ConnectorComposeText @JvmOverloads constructor(
 				)
 			}
 		}
+
+	/** Offered one pasted URI that is not an accepted image; true consumes the paste. */
+	internal var onDocumentPasted: ((Uri) -> Boolean)? = null
 	private var inputDepth = 0
 
 	override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {
@@ -75,6 +78,13 @@ class ConnectorComposeText @JvmOverloads constructor(
 		}
 		if (result == ImageInsertResult.ACCEPTED) return split.second
 		grant.release()
+		if (result == ImageInsertResult.NOT_IMAGE &&
+			uri != null &&
+			isBareClipboardUri(payload) &&
+			onDocumentPasted?.invoke(uri) == true
+		) {
+			return null
+		}
 		return if (result == ImageInsertResult.REJECTED_IMAGE &&
 			payload.source != ContentInfoCompat.SOURCE_INPUT_METHOD
 		) {
@@ -82,6 +92,13 @@ class ConnectorComposeText @JvmOverloads constructor(
 		} else {
 			payload
 		}
+	}
+
+	/** A single clipboard item without text of its own, so no text paste is taken over. */
+	private fun isBareClipboardUri(payload: ContentInfoCompat): Boolean {
+		if (payload.source != ContentInfoCompat.SOURCE_CLIPBOARD) return false
+		val item = payload.clip.takeIf { it.itemCount == 1 }?.getItemAt(0) ?: return false
+		return item.text == null && item.htmlText == null
 	}
 
 	override fun dispatchKeyEvent(event: KeyEvent) = input { super.dispatchKeyEvent(event) }

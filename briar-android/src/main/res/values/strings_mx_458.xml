@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_message_poll">Poll</string>
+	<string name="connector_message_poll_row">Poll\n%1$s</string>
+	<string name="connector_message_poll_preview">Poll: %1$s</string>
+</resources>

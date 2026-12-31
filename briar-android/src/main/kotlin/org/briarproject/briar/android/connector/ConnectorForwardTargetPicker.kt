@@ -21,6 +21,7 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.matrix.MatrixShareTargetActivity.Companion.roomServerDomain
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
+import java.text.Collator
 
 internal object ConnectorForwardTargetPicker {
 	const val ROOM_LIMIT = 100
@@ -35,6 +36,8 @@ internal object ConnectorForwardTargetPicker {
 		val server: String? = null,
 		val direct: Boolean? = null,
 		val encryptedOnly: Boolean = false,
+		/** Row order, not a filter: by name instead of the snapshot order. */
+		val sortByName: Boolean = false,
 	)
 
 	/** Reads the filters of an open picker, or null if [dialog] is not a picker. */
@@ -43,11 +46,13 @@ internal object ConnectorForwardTargetPicker {
 		val server = dialog.findViewById<Spinner>(R.id.connectorForwardServerFilter)
 		val kind = dialog.findViewById<Spinner>(R.id.connectorForwardKindFilter)
 		val encrypted = dialog.findViewById<CheckBox>(R.id.connectorForwardEncryptedOnly)
+		val byName = dialog.findViewById<CheckBox>(R.id.connectorForwardSortByName)
 		return ForwardFilters(
 			search.text.toString(),
 			server?.takeIf { it.selectedItemPosition > 0 }?.selectedItem as String?,
 			kind?.let { KINDS.getOrNull(it.selectedItemPosition) },
 			encrypted?.isChecked == true,
+			byName?.isChecked == true,
 		)
 	}
 
@@ -95,6 +100,16 @@ internal object ConnectorForwardTargetPicker {
 		}
 	}
 
+	/** Snapshot indices in displayed name order; equal names are ordered by room ID. */
+	private fun nameOrder(targets: List<ConnectorThread>): List<Int> {
+		val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
+		return targets.indices.sortedWith(
+			Comparator<Int> { a, b ->
+				collator.compare(displayName(targets[a]), displayName(targets[b]))
+			}.thenBy { targets[it].threadId },
+		)
+	}
+
 	private fun groupLabel(context: Context, name: String, count: Int?): String {
 		val group = context.getString(R.string.matrix_share_row_group, name)
 		if (count == null || count < 0) return group
@@ -133,6 +148,8 @@ internal object ConnectorForwardTargetPicker {
 			snapshot.any { it.isDirect == true } && snapshot.any { it.isDirect == false }
 		var selectedDirect = initialFilters.direct?.takeIf { hasBothKinds }
 		var encryptedOnly = initialFilters.encryptedOnly
+		val alphabetical = nameOrder(snapshot)
+		var sortByName = initialFilters.sortByName && snapshot.size > 1
 		val search = EditText(context).apply {
 			setSingleLine()
 			imeOptions = EditorInfo.IME_ACTION_DONE
@@ -160,7 +177,8 @@ internal object ConnectorForwardTargetPicker {
 		}
 		fun updateResults(query: String) {
 			updateClear(query)
-			val visible = snapshot.indices.filter {
+			val order = if (sortByName) alphabetical else snapshot.indices.toList()
+			val visible = order.filter {
 				(selectedServer == null || domains[it] == selectedServer) &&
 					(selectedDirect == null || snapshot[it].isDirect == selectedDirect) &&
 					(!encryptedOnly || snapshot[it].isEncrypted == true) &&
@@ -210,6 +228,16 @@ internal object ConnectorForwardTargetPicker {
 				}
 			}
 		}
+		val sortFilter = CheckBox(context).apply {
+			id = R.id.connectorForwardSortByName
+			setText(R.string.connector_forward_sort_by_name)
+			minimumHeight = (48 * resources.displayMetrics.density).toInt()
+			isChecked = sortByName
+			setOnCheckedChangeListener { _, checked ->
+				sortByName = checked
+				updateResults(search.text.toString())
+			}
+		}
 		val content = LinearLayout(context).apply {
 			orientation = LinearLayout.VERTICAL
 			val config = context.resources.configuration
@@ -223,11 +251,15 @@ internal object ConnectorForwardTargetPicker {
 						val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
 						addView(search, LinearLayout.LayoutParams(0, wrap, 1f))
 						addView(encryptedFilter, LinearLayout.LayoutParams(0, wrap, 1f))
+						if (snapshot.size > 1) {
+							addView(sortFilter, LinearLayout.LayoutParams(0, wrap, 1f))
+						}
 					},
 				)
 			} else {
 				addView(search)
 				addView(encryptedFilter)
+				if (snapshot.size > 1) addView(sortFilter)
 			}
 			if (servers.size > 1) {
 				addFilter(
@@ -380,9 +412,16 @@ internal object ConnectorForwardTargetPicker {
 	): AlertDialog {
 		var handled = false
 		val question = context.getString(R.string.connector_forward_confirm_message, confirmName(target))
+		// The warning precedes the preview so long messages cannot push it out of view.
+		val warning = when (target.isEncrypted) {
+			true -> null
+			false -> context.getString(R.string.connector_forward_warning_not_encrypted)
+			null -> context.getString(R.string.connector_forward_warning_encryption_unknown)
+		}
+		val message = listOfNotNull(question, warning, messageText?.let(::preview)).joinToString("\n\n")
 		return AlertDialog.Builder(context, R.style.BriarDialogTheme)
 			.setTitle(R.string.connector_conversation_forward)
-			.setMessage(if (messageText == null) question else "$question\n\n${preview(messageText)}")
+			.setMessage(message)
 			.setPositiveButton(R.string.connector_conversation_forward) { _, _ ->
 				if (!handled) {
 					handled = true

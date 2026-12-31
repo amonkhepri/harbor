@@ -11,6 +11,9 @@ import android.content.ComponentName
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
@@ -36,6 +39,12 @@ import org.mockito.Mockito.`when`
 import org.mockito.Mockito.verify
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
+import org.briarproject.briar.android.connector.ConnectorRoomShortcut
+import org.briarproject.briar.android.connector.RoomPinnedReceiver
+import org.mockito.ArgumentMatchers.any
+import org.mockito.ArgumentMatchers.argThat
+import org.mockito.Mockito.inOrder
+import org.mockito.Mockito.never
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.api.connector.ConnectorFileSender
 import org.briarproject.briar.api.connector.ConnectorImageSender
@@ -65,6 +74,9 @@ import org.robolectric.shadows.ShadowToast
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.Executor
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.RejectedExecutionException
 import java.util.function.Supplier
 
@@ -2517,5 +2529,142 @@ class MatrixShareTargetActivityTest {
 		assertNull(stale[1].drawable)
 		assertNull(stale[2].drawable)
 		assertTrue(connector.sentImages.isEmpty())
+	}
+
+	private val shortcuts get() = application.getSystemService(ShortcutManager::class.java)!!
+
+	private fun pinRoom() {
+		val pin = ShortcutInfo.Builder(application, "matrix-room:!garden:example.org")
+			.setShortLabel("Garden")
+			.setIntent(Intent(Intent.ACTION_VIEW))
+			.build()
+		shadowOf(shortcuts).setIsRequestPinShortcutSupported(true)
+		assertTrue(shortcuts.requestPinShortcut(pin, null))
+	}
+
+	private fun shortcutContext(manager: ShortcutManager) = object : ContextWrapper(application) {
+		override fun getSystemService(name: String): Any? =
+			if (name == SHORTCUT_SERVICE) manager else super.getSystemService(name)
+	}
+
+	@Test
+	@Config(sdk = [30])
+	fun signOutDuringRefreshRemovesTheNewlyPublishedRoom() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		pinRoom()
+		val pin = shortcuts.pinnedShortcuts.single()
+		val manager = mock(ShortcutManager::class.java)
+		val context = shortcutContext(manager)
+		val cleanup = FutureTask { ConnectorRoomShortcut.disableAll(context) }
+		`when`(manager.maxShortcutCountPerActivity).thenReturn(4)
+		`when`(manager.dynamicShortcuts).thenReturn(emptyList(), listOf(pin))
+		`when`(manager.pinnedShortcuts).thenAnswer {
+			// Start sign-out while refresh has an enabled pin and has yet to publish it.
+			Thread(cleanup).start()
+			try {
+				cleanup.get(500, TimeUnit.MILLISECONDS)
+			} catch (_: TimeoutException) {
+				// Cleanup waits for refresh to release the lock.
+			}
+			listOf(pin)
+		}.thenReturn(listOf(pin))
+
+		ConnectorRoomShortcut.refreshShareTargets(context)
+		cleanup.get(5, TimeUnit.SECONDS)
+		val order = inOrder(manager)
+		order.verify(manager).addDynamicShortcuts(argThat { it.single().id == pin.id })
+		order.verify(manager).removeDynamicShortcuts(listOf(pin.id))
+	}
+
+	@Test
+	@Config(sdk = [30])
+	fun onlyPinnedRoomsArePublishedUntilSignOut() {
+		// Robolectric 4.8 stores a pinned dynamic shortcut only in its pinned collection.
+		val manager = mock(ShortcutManager::class.java)
+		val context = shortcutContext(manager)
+		`when`(manager.maxShortcutCountPerActivity).thenReturn(4)
+		ConnectorRoomShortcut.refreshShareTargets(context)
+		verify(manager, never()).addDynamicShortcuts(argThat { true })
+		pinRoom()
+		val pin = shortcuts.pinnedShortcuts.single()
+		`when`(manager.pinnedShortcuts).thenReturn(listOf(pin))
+		ConnectorRoomShortcut.refreshShareTargets(context)
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			verify(manager, never()).addDynamicShortcuts(argThat { true })
+			return
+		}
+		verify(manager).addDynamicShortcuts(
+			argThat {
+				it.single().id == pin.id &&
+					it.single().categories == setOf("org.briarproject.briar.MATRIX_ROOM")
+			},
+		)
+		`when`(manager.dynamicShortcuts).thenReturn(listOf(pin))
+		ConnectorRoomShortcut.disableAll(context)
+		verify(manager).removeDynamicShortcuts(listOf(pin.id))
+	}
+
+	@Test
+	@Config(sdk = [30])
+	fun directShareRequiresAPinAndCurrentRoomAndStillAsksForConfirmation() {
+		val garden = room("!garden:example.org", "Garden")
+		val other = room("!other:example.org", "Other")
+		connector.threads = listOf(other, garden)
+		val direct = share().putExtra(Intent.EXTRA_SHORTCUT_ID, "matrix-room:" + garden.threadId)
+		assertNull(show(direct).getActiveConfirmDialog())
+		pinRoom()
+		val activity = show(direct)
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) {
+			assertNull(activity.getActiveConfirmDialog())
+			return
+		}
+		assertTrue(confirmMessage(activity).contains("Garden"))
+		assertEquals(1, rooms(activity).checkedItemPosition)
+		assertNull(show(direct, savedInstanceState = Bundle()).getActiveConfirmDialog())
+		connector.threads = listOf(other)
+		val left = show(direct)
+		assertNull(left.getActiveConfirmDialog())
+		assertEquals(left.getString(R.string.matrix_share_selected_room_unavailable), status(left))
+	}
+
+	@Test
+	@Config(sdk = [30])
+	fun pinConfirmedAfterSignOutIsNeverPublished() {
+		assumeTrue(BuildConfig.MATRIX_CONNECTOR_ENABLED)
+		val manager = mock(ShortcutManager::class.java)
+		val context = shortcutContext(manager)
+		`when`(manager.isRequestPinShortcutSupported).thenReturn(true)
+		`when`(manager.maxShortcutCountPerActivity).thenReturn(4)
+		val requested = mutableListOf<ShortcutInfo>()
+		`when`(manager.requestPinShortcut(any(), any())).thenAnswer {
+			requested.add(it.getArgument(0))
+		}
+		val threadId = "!garden:example.org"
+		ConnectorRoomShortcut.request(context, threadId, "Garden")
+		ConnectorRoomShortcut.disableAll(context)
+		// The launcher accepts the pin only now.
+		val late = requested.single()
+		`when`(manager.pinnedShortcuts).thenReturn(listOf(late))
+		RoomPinnedReceiver().onReceive(context, Intent())
+		verify(manager, never()).addDynamicShortcuts(argThat { true })
+		verify(manager).disableShortcuts(listOf(late.id), "Signed out of Matrix")
+		val direct = Intent().putExtra(Intent.EXTRA_SHORTCUT_ID, late.id)
+		assertNull(ConnectorRoomShortcut.sharedRoom(context, direct))
+
+		// Pinning again in a later session publishes the room.
+		ConnectorRoomShortcut.request(context, threadId, "Garden")
+		`when`(manager.pinnedShortcuts).thenReturn(listOf(requested.last()))
+		RoomPinnedReceiver().onReceive(context, Intent())
+		verify(manager).addDynamicShortcuts(argThat { it.single().id == late.id })
+		assertEquals(threadId, ConnectorRoomShortcut.sharedRoom(context, direct))
+	}
+
+	@Test fun beforeAndroidTenPinsStayOnTheLauncherOnly() {
+		pinRoom()
+		ConnectorRoomShortcut.refreshShareTargets(application)
+		assertTrue(shortcuts.dynamicShortcuts.isEmpty())
+		connector.threads = listOf(room("!garden:example.org", "Garden"))
+		val direct = share().putExtra(Intent.EXTRA_SHORTCUT_ID, "matrix-room:!garden:example.org")
+		assertNull(show(direct).getActiveConfirmDialog())
 	}
 }

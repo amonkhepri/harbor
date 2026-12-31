@@ -1,0 +1,17 @@
+<resources>
+	<string name="matrix_ignore_action">Ignore</string>
+	<string name="matrix_unignore_action">Stop ignoring</string>
+	<string name="matrix_member_ignored_tag">%1$s (Ignored)</string>
+	<string name="matrix_ignore_title">Ignore user?</string>
+	<string name="matrix_ignore_msg">Stop seeing messages and alerts from %1$s?</string>
+	<string name="matrix_unignore_title">Stop ignoring user?</string>
+	<string name="matrix_unignore_msg">Show messages and alerts from %1$s again?</string>
+	<string name="matrix_ignored_toast">Ignored %1$s</string>
+	<string name="matrix_unignored_toast">Stopped ignoring %1$s</string>
+	<string name="matrix_already_ignored_toast">%1$s is already ignored.</string>
+	<string name="matrix_not_ignored_toast">%1$s is not ignored.</string>
+	<string name="matrix_ignore_own_toast">You cannot ignore your own account.</string>
+	<string name="matrix_ignore_offline_toast">Offline. Check your connection and try again.</string>
+	<string name="matrix_ignore_lost_toast">Matrix session expired. Sign in again.</string>
+	<string name="matrix_ignore_failed_toast">Could not update ignore list. Try again.</string>
+</resources>

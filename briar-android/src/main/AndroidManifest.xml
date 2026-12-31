@@ -121,11 +121,18 @@
 			android:exported="false"
 			android:theme="@style/BriarTheme.NoActionBar" />
 
+		<receiver
+			android:name="org.briarproject.briar.android.connector.RoomPinnedReceiver"
+			android:enabled="@bool/matrix_connector_enabled"
+			android:exported="false" />
+
 		<activity
 			android:name="org.briarproject.briar.android.splash.SplashScreenActivity"
 			android:exported="true"
 			android:label="@string/app_name"
 			android:theme="@style/BriarTheme.NoActionBar">
+			<meta-data android:name="android.app.shortcuts"
+				android:resource="@xml/matrix_share_targets" />
 			<intent-filter>
 				<action android:name="android.intent.action.MAIN" />
 
@@ -587,7 +594,7 @@
 		</activity>
 
 		<provider
-			android:name="androidx.core.content.FileProvider"
+			android:name="org.briarproject.briar.android.connector.ConnectorFileProvider"
 			android:authorities="${applicationId}.connector.fileprovider"
 			android:exported="false"
 			android:grantUriPermissions="true">
@@ -599,6 +606,16 @@
 	</application>
 
 	<queries>
+		<!-- WallpaperManager checks the home app before the system cropper. -->
+		<intent>
+			<action android:name="android.intent.action.MAIN" />
+			<category android:name="android.intent.category.HOME" />
+		</intent>
+		<intent>
+			<action android:name="android.service.wallpaper.CROP_AND_SET_WALLPAPER" />
+			<data android:mimeType="image/*" />
+		</intent>
+
 		<package android:name="info.guardianproject.ripple" />
 
 		<intent>

@@ -58,19 +58,27 @@ class MatrixRosterStatusTest {
 		assertTrue(content.renderedText().contains("Showing first 4 members"))
 
 		content.pick(Status.JOINED)
-		assertFiltered(content, "2 of 4 loaded", "Alex (@a:ex)\nBob")
+		assertFiltered(content, "2 of 4 loaded", "Alex (@a:ex) · Duplicate name\nBob")
 
 		content.pick(Status.INVITED)
-		assertFiltered(content, "2 of 4 loaded", "Alex (@ai:ex) (Invited)\nCarol (Invited)")
+		assertFiltered(
+			content,
+			"2 of 4 loaded",
+			"Alex (@ai:ex) (Invited) · Duplicate name\nCarol (Invited)",
+		)
 
 		content.filter.setText("alex")
-		assertFiltered(content, "1 of 4 loaded", "Alex (@ai:ex) (Invited)")
+		assertFiltered(content, "1 of 4 loaded", "Alex (@ai:ex) (Invited) · Duplicate name")
 
 		content.pick(Status.JOINED)
-		assertFiltered(content, "1 of 4 loaded", "Alex (@a:ex)")
+		assertFiltered(content, "1 of 4 loaded", "Alex (@a:ex) · Duplicate name")
 
 		content.pick(Status.ALL)
-		assertFiltered(content, "2 of 4 loaded", "Alex (@a:ex)\nAlex (@ai:ex) (Invited)")
+		assertFiltered(
+			content,
+			"2 of 4 loaded",
+			"Alex (@a:ex) · Duplicate name\nAlex (@ai:ex) (Invited) · Duplicate name",
+		)
 
 		content.filter.setText("")
 		assertEquals("4 of 4 loaded", content.count.text.toString())
@@ -84,7 +92,7 @@ class MatrixRosterStatusTest {
 		val reopened = MemberListView.findIn(openActivity(connector, saved).get().activeMembersDialog!!)!!
 		assertEquals(Status.INVITED, reopened.statusFilter)
 		assertEquals("alex", reopened.filter.text.toString())
-		assertFiltered(reopened, "1 of 4 loaded", "Alex (@ai:ex) (Invited)")
+		assertFiltered(reopened, "1 of 4 loaded", "Alex (@ai:ex) (Invited) · Duplicate name")
 	}
 
 	@Test

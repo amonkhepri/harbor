@@ -6,6 +6,10 @@ import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResul
 import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorRoomRenamer
+import org.briarproject.briar.api.connector.ConnectorRoomRenamer.RenameResult
+import org.briarproject.briar.api.connector.ConnectorUserIgnorer
+import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.HOMESERVER_DISCOVERY_FAILED
@@ -112,7 +116,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	MatrixFileDownloadClient,
 	MatrixDeviceVerificationClient,
 	ConnectorRoomInviter,
-	ConnectorMessageReporter {
+	ConnectorRoomRenamer,
+	ConnectorMessageReporter,
+	ConnectorUserIgnorer {
 
 	private var loginClient: Any? = null
 	private val lifecycleLock = Any()
@@ -184,16 +190,119 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
+	private fun normalizeUserId(userId: String): String? = userId.trim()
+		.takeIf { it.matches(INVITE_ID_REGEX) }
+		?.let { "${it.substringBefore(':')}:${it.substringAfter(':').lowercase(java.util.Locale.ROOT)}" }
+
+	private var confirmed: Pair<Any, Set<String>>? = null // Guarded by lifecycleLock.
+
+	private val ignoreListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
+
+	override fun confirmedIgnored(): Set<String>? = synchronized(lifecycleLock) {
+		confirmed?.takeIf { it.first === activeGeneration }?.second
+	}
+
+	override fun observeIgnored(listener: () -> Unit) =
+		AutoCloseable { ignoreListeners.remove(listener) }.also { ignoreListeners.add(listener) }
+
+	private fun confirm(generation: Any, ids: Set<String>) {
+		val changed = synchronized(lifecycleLock) {
+			if (activeGeneration !== generation) return
+			val old = confirmedIgnored().orEmpty()
+			confirmed = generation to ids
+			ids != old
+		}
+		if (changed) ignoreListeners.forEach { it() }
+	}
+
+	private fun writeIgnored(client: Any, ids: List<String>) {
+		val users = ids.joinToString(",") {
+			"\"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\":{}"
+		}
+		invokeUnit(
+			client,
+			"setAccountData",
+			arrayOf(String::class.java, String::class.java),
+			arrayOf("m.ignored_user_list", "{\"ignored_users\":{$users}}"),
+		)
+	}
+
+	override fun prepareUserIgnore(): ConnectorUserIgnorer.PreparedUserIgnore? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : ConnectorUserIgnorer.PreparedUserIgnore {
+			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
+			private fun readRaw(client: Any) =
+				(invokeValue(client, "ignoredUsers", emptyArray(), emptyArray()) as? List<*>)
+					?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+			override fun ignoredUsers(): Set<String>? =
+				synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+					val client = loginClient?.takeIf { isCurrent() } ?: return@synchronized null
+					runCatching { readRaw(client)?.mapNotNullTo(LinkedHashSet(), ::normalizeUserId) }
+						.onFailure { e -> (e as? Exception)?.let { mapInviteError(it, ::isCurrent) } }
+						.getOrNull()?.takeIf { isCurrent() }?.also { confirm(generation, it) }
+				}
+			override fun ignoreUser(userId: String) = update(userId, true)
+			override fun unignoreUser(userId: String) = update(userId, false)
+			private fun update(userId: String, ignore: Boolean): IgnoreResult =
+				synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+					val client =
+						loginClient?.takeIf { isCurrent() } ?: return@synchronized IgnoreResult.SESSION_LOST
+					val id = normalizeUserId(userId) ?: return@synchronized IgnoreResult.FAILED
+					try {
+						val own = (client.javaClass.getMethod("userId").invoke(client) as? String)
+							?.let(::normalizeUserId) ?: return@synchronized IgnoreResult.FAILED
+						if (id == own) return@synchronized IgnoreResult.OWN_ACCOUNT
+						val current = readRaw(client)
+						if (!isCurrent()) return@synchronized IgnoreResult.SESSION_LOST
+						current ?: return@synchronized IgnoreResult.FAILED
+						val exact = current.firstOrNull { normalizeUserId(it) == id }
+						val all = current.mapNotNullTo(LinkedHashSet(), ::normalizeUserId)
+						confirm(generation, all)
+						if (ignore == (exact != null)) {
+							return@synchronized if (ignore) IgnoreResult.ALREADY_IGNORED else IgnoreResult.NOT_IGNORED
+						}
+						// Not ignoreUser/unignoreUser: they rebuild the list from the synced copy,
+						// which lags, so a second change could undo the first.
+						if (!isCurrent()) return@synchronized IgnoreResult.SESSION_LOST
+						writeIgnored(
+							client,
+							if (ignore) {
+								current + id
+							} else {
+								current.filterNot {
+									normalizeUserId(it) ==
+										id
+								}
+							},
+						)
+						val expected = if (ignore) all + id else all - id
+						val persisted = ignoredUsers()
+						if (!isCurrent()) return@synchronized IgnoreResult.SESSION_LOST
+						when {
+							persisted != expected -> IgnoreResult.FAILED
+							ignore -> IgnoreResult.IGNORED
+							else -> IgnoreResult.UNIGNORED
+						}
+					} catch (e: Exception) {
+						when (mapInviteError(e, ::isCurrent)) {
+							InviteResult.SESSION_LOST -> IgnoreResult.SESSION_LOST
+							InviteResult.OFFLINE -> IgnoreResult.OFFLINE
+							else -> IgnoreResult.FAILED
+						}
+					} catch (_: LinkageError) {
+						IgnoreResult.FAILED
+					}
+				}
+		}
+	}
+
 	override fun prepareRoomInvite(threadId: String): ConnectorRoomInviter.PreparedInvite? {
 		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
 		return object : ConnectorRoomInviter.PreparedInvite {
 			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
 			override fun invite(userId: String): InviteResult {
-				val trimmed = userId.trim()
 				if (!isCurrent()) return InviteResult.SESSION_LOST
-				if (!trimmed.matches(INVITE_ID_REGEX)) return InviteResult.FAILED
-				val value = "${trimmed.substringBefore(':')}:" +
-					trimmed.substringAfter(':').lowercase(java.util.Locale.ROOT)
+				val value = normalizeUserId(userId) ?: return InviteResult.FAILED
 				var room: Any? = null
 				return try {
 					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
@@ -220,6 +329,62 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					mapInviteError(e, ::isCurrent)
 				} catch (_: LinkageError) {
 					InviteResult.FAILED
+				} finally {
+					closeQuietly(room)
+				}
+			}
+		}
+	}
+
+	override fun prepareRoomRename(threadId: String): ConnectorRoomRenamer.PreparedRename? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : ConnectorRoomRenamer.PreparedRename {
+			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
+			override fun currentName(): String? = try {
+				withGroupRoom { it.javaClass.getMethod("rawName").invoke(it) as? String ?: "" }
+			} catch (e: Exception) {
+				mapInviteError(e, ::isCurrent)
+				null
+			} catch (_: LinkageError) {
+				null
+			}
+
+			override fun rename(name: String): RenameResult {
+				val value = ConnectorRoomRenamer.normalizeName(name) ?: return RenameResult.FAILED
+				return try {
+					val renamed = withGroupRoom { room ->
+						invokeUnit(room, "setName", arrayOf(String::class.java), arrayOf(value))
+						true
+					}
+					when {
+						!isCurrent() -> RenameResult.SESSION_LOST
+						renamed == true -> RenameResult.RENAMED
+						else -> RenameResult.FAILED
+					}
+				} catch (e: Exception) {
+					when (mapInviteError(e, ::isCurrent)) {
+						InviteResult.FORBIDDEN -> RenameResult.FORBIDDEN
+						InviteResult.OFFLINE -> RenameResult.OFFLINE
+						InviteResult.SESSION_LOST -> RenameResult.SESSION_LOST
+						else -> RenameResult.FAILED
+					}
+				} catch (_: LinkageError) {
+					RenameResult.FAILED
+				}
+			}
+
+			private fun <T> withGroupRoom(action: (Any) -> T): T? {
+				var room: Any? = null
+				try {
+					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+						loginClient?.takeIf { isCurrent() }?.let {
+							it.javaClass.getMethod("getRoom", String::class.java).invoke(it, threadId)
+						}
+					}
+					val target = room ?: return null
+					val state = target.javaClass.getMethod("membership").invoke(target) as? Enum<*>
+					if (state?.name != "JOINED" || readDirectFlag(target) != false) return null
+					return if (isCurrent()) action(target) else null
 				} finally {
 					closeQuietly(room)
 				}
@@ -1525,7 +1690,18 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	override fun sendReplyMessage(roomId: String, inReplyToEventId: String, text: String): Boolean =
 		inReplyToEventId.isNotBlank() && sendText(roomId, text, inReplyToEventId)
 
-	private fun sendText(roomId: String, text: String, inReplyToEventId: String?): Boolean {
+	/** MX-466: like [sendTextMessage] or [sendReplyMessage], with `MessageType.Emote` content. */
+	@Synchronized
+	override fun sendEmoteMessage(roomId: String, inReplyToEventId: String?, text: String): Boolean =
+		inReplyToEventId?.isBlank() != true &&
+			sendText(roomId, text, inReplyToEventId, emote = true)
+
+	private fun sendText(
+		roomId: String,
+		text: String,
+		inReplyToEventId: String?,
+		emote: Boolean = false,
+	): Boolean {
 		val client = loginClient ?: return false
 		var room: Any? = null
 		var timeline: Any? = null
@@ -1541,7 +1717,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			val loadedTimeline =
 				invokeCloseableValue(room, "timeline", emptyArray(), emptyArray(), ::closeQuietly)
 			timeline = loadedTimeline
-			val createdContent = createTextContent(loadedTimeline, text)
+			val createdContent = createTextContent(loadedTimeline, text, emote)
 			content = createdContent
 			val contentClass = Class.forName(ROOM_MESSAGE_EVENT_CONTENT_CLASS_NAME)
 			if (inReplyToEventId == null) {
@@ -1577,12 +1753,15 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
-	private fun createTextContent(timeline: Any, text: String): Any {
+	private fun createTextContent(timeline: Any, text: String, emote: Boolean = false): Any {
 		val formattedBodyClass = Class.forName(FORMATTED_BODY_CLASS_NAME)
-		val textContent = Class.forName(TEXT_MESSAGE_CONTENT_CLASS_NAME)
+		val contentName =
+			if (emote) EMOTE_MESSAGE_CONTENT_CLASS_NAME else TEXT_MESSAGE_CONTENT_CLASS_NAME
+		val typeName = if (emote) MESSAGE_TYPE_EMOTE_CLASS_NAME else MESSAGE_TYPE_TEXT_CLASS_NAME
+		val textContent = Class.forName(contentName)
 			.getConstructor(String::class.java, formattedBodyClass)
 			.newInstance(text, null)
-		val messageType = Class.forName(MESSAGE_TYPE_TEXT_CLASS_NAME)
+		val messageType = Class.forName(typeName)
 			.getConstructor(textContent.javaClass)
 			.newInstance(textContent)
 		return timeline.javaClass
@@ -3683,6 +3862,32 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					isEmote = false,
 				)
 			}
+			// A sticker's body, info and media source are left untouched; of a poll only the
+			// question and edit flag are read, never its answers or votes.
+			if (kind.javaClass.simpleName in setOf("Sticker", "Poll")) {
+				val isPoll = kind.javaClass.simpleName == "Poll"
+				val timestamp = eventClass.getMethod(TIMESTAMP_GETTER_NAME).invoke(event) as Long
+				val inReplyTo = msgLike.javaClass.getMethod("getInReplyTo").invoke(msgLike)
+				return MatrixMessageSnapshot(
+					eventId = identifier.javaClass.getMethod("getEventId").invoke(identifier) as String,
+					senderId = eventClass.getMethod("getSender").invoke(event) as String,
+					bodyText = if (isPoll) {
+						kind.javaClass.getMethod("getQuestion").invoke(kind) as String
+					} else {
+						""
+					},
+					originServerTimestampSeconds = (timestamp.toULong() / 1_000uL).toLong(),
+					isOutgoing = eventClass.getMethod("isOwn").invoke(event) as Boolean,
+					type = if (isPoll) ConnectorMessageType.POLL else ConnectorMessageType.STICKER,
+					isEdited = isPoll &&
+						kind.javaClass.getMethod("getHasBeenEdited").invoke(kind) as Boolean,
+					isReply = inReplyTo != null,
+					replyReference = readReplyReference(inReplyTo),
+					reactions = readReactionSummaries(msgLike, currentUserId),
+					hasPeerReceipt = hasPeerReceipt,
+					senderDisplayName = senderDisplayName,
+				)
+			}
 			if (kind.javaClass.simpleName != "Message") return null
 			val message = kind.javaClass.getMethod("getContent").invoke(kind)
 			val messageType = message.javaClass.getMethod("getMsgType").invoke(message)
@@ -4393,6 +4598,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		const val TEXT_MESSAGE_CONTENT_CLASS_NAME = "org.matrix.rustcomponents.sdk.TextMessageContent"
 		const val MESSAGE_TYPE_CLASS_NAME = "org.matrix.rustcomponents.sdk.MessageType"
 		const val MESSAGE_TYPE_TEXT_CLASS_NAME = "org.matrix.rustcomponents.sdk.MessageType\$Text"
+		const val EMOTE_MESSAGE_CONTENT_CLASS_NAME =
+			"org.matrix.rustcomponents.sdk.EmoteMessageContent"
+		const val MESSAGE_TYPE_EMOTE_CLASS_NAME = "org.matrix.rustcomponents.sdk.MessageType\$Emote"
 		const val ROOM_MESSAGE_EVENT_CONTENT_CLASS_NAME =
 			"org.matrix.rustcomponents.sdk.RoomMessageEventContentWithoutRelation"
 		const val UPLOAD_SOURCE_CLASS_NAME = "org.matrix.rustcomponents.sdk.UploadSource"

@@ -1,0 +1,4 @@
+<resources>
+	<string name="connector_dial_confirm">Open %1$s in the dialer?</string>
+	<string name="connector_dial_open">Open dialer</string>
+</resources>

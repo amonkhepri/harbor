@@ -1,0 +1,5 @@
+<resources>
+	<string name="matrix_mention_several">Mention several</string>
+	<string name="matrix_mention_limit">Choose up to five joined members</string>
+	<string name="matrix_insert_mentions">Insert mentions</string>
+</resources>

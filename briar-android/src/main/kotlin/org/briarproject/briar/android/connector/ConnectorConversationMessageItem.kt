@@ -73,6 +73,8 @@ data class ConnectorConversationMessageItem(
 						it.type == ConnectorMessageType.FILE ||
 						it.type == ConnectorMessageType.DELETED ||
 						it.type == ConnectorMessageType.UNDECRYPTABLE ||
+						it.type == ConnectorMessageType.STICKER ||
+						it.type == ConnectorMessageType.POLL ||
 						it.text.trim().isNotEmpty()
 				}
 				.map { from(it) }

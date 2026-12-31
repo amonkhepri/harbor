@@ -71,10 +71,14 @@ class MatrixRosterServerTest {
 		badIds.forEach { assertNull(activity.canonicalMemberServer(it)) }
 
 		pick(activity, content, "ex.org")
-		assertFiltered(content, "2 of 12 loaded", "Alice (@a:ex.org)\nAlicia (Invited)")
+		assertFiltered(content, "2 of 12 loaded", "Alice (@a:ex.org) · Duplicate name\nAlicia (Invited)")
 
 		content.filter.setText("alic")
-		assertFiltered(content, "2 of 12 loaded", "Alice (@a:ex.org)\nAlicia (@ai:EX.ORG) (Invited)")
+		assertFiltered(
+			content,
+			"2 of 12 loaded",
+			"Alice (@a:ex.org) · Duplicate name\nAlicia (@ai:EX.ORG) (Invited)",
+		)
 		content.statusButtons.getValue(Status.INVITED).performClick()
 		assertFiltered(content, "1 of 12 loaded", "Alicia (@ai:EX.ORG) (Invited)")
 
@@ -82,7 +86,7 @@ class MatrixRosterServerTest {
 		assertEquals("0 of 12 loaded", content.count.text.toString())
 		assertEquals("No matching loaded members.", content.renderedText())
 		content.statusButtons.getValue(Status.ALL).performClick()
-		assertFiltered(content, "1 of 12 loaded", "Alice (@p:ex.org:8448)")
+		assertFiltered(content, "1 of 12 loaded", "Alice (@p:ex.org:8448) · Duplicate name")
 
 		content.filter.setText("")
 		pick(activity, content, "[::1]:8448")
@@ -104,7 +108,7 @@ class MatrixRosterServerTest {
 		assertEquals("ex.org", reopened.serverFilter)
 		assertEquals("ali", reopened.filter.text.toString())
 		assertEquals(Status.JOINED, reopened.statusFilter)
-		assertFiltered(reopened, "1 of 12 loaded", "Alice (@a:ex.org)")
+		assertFiltered(reopened, "1 of 12 loaded", "Alice (@a:ex.org) · Duplicate name")
 	}
 
 	@Test

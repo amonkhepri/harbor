@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_downloaded_remove_shown">Remove shown</string>
+	<string name="matrix_downloaded_remove_shown_title">Remove shown downloaded copies?</string>
+	<string name="matrix_downloaded_remove_shown_message">Shown downloaded copies to remove from this device: %1$d. Hidden files and messages are not deleted.</string>
+	<string name="matrix_downloaded_remove_shown_done">Removed shown downloaded copies</string>
+	<string name="matrix_downloaded_remove_shown_failed">Shown copies that could not be removed: %1$d</string>
+	<string name="matrix_downloaded_remove_shown_kept">Copies kept because hidden files use them: %1$d</string>
+</resources>

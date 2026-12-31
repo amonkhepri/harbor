@@ -3,6 +3,8 @@ package org.briarproject.briar.android.contact
 import android.app.Activity
 import android.app.Application
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -13,6 +15,7 @@ import org.briarproject.briar.api.connector.ConnectorTextSender
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.TaskStackBuilder
+import androidx.core.content.ContextCompat
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState.RUNNING
@@ -21,7 +24,6 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity
 import org.briarproject.briar.android.util.BriarNotificationBuilder
-import org.briarproject.briar.api.android.AndroidNotificationManager.CONTACT_CHANNEL_ID
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult.Success
 import org.briarproject.briar.api.connector.ConnectorMessageType
@@ -32,7 +34,9 @@ import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorThread
+import org.briarproject.briar.api.connector.ConnectorUserIgnorer
 import org.briarproject.briar.api.connector.ReadOnlyConnector
+import java.util.Locale
 
 /** Initial snapshots and repeated callbacks never alert. Failed reads leave the baseline intact. */
 internal class MatrixNotificationBaseline {
@@ -151,6 +155,9 @@ internal class MatrixActiveNotifications(
 			if (closed || !isCurrent()) return
 			baseline.retain(rooms.mapTo(HashSet()) { it.threadId })
 		}
+		(connector as? ConnectorUserIgnorer)?.prepareUserIgnore()?.let {
+			it.takeIf { it.isCurrent() }?.ignoredUsers() ?: return // Reconciles the set.
+		}
 		rooms.forEach { room ->
 			if (closed || !isCurrent()) return
 			val result = connector.getRecentMessageReadResult(room.threadId, 50) as? Success
@@ -177,7 +184,9 @@ internal class MatrixActiveNotifications(
 			}
 			val mute = muteWrite(preferences)
 			onUiThread {
-				if (!closed && isCurrent() && preferences.isCurrent()) {
+				val hidden = (connector as? ConnectorUserIgnorer)?.confirmedIgnored().orEmpty()
+				val count = incoming.count { it.senderId?.let(::normalizeMatrixUserId) !in hidden }
+				if (count > 0 && !closed && isCurrent() && preferences.isCurrent()) {
 					val reply = if (Build.VERSION.SDK_INT >= 24 &&
 						connector is ConnectorTextSender &&
 						app is BriarApplication
@@ -191,7 +200,7 @@ internal class MatrixActiveNotifications(
 					} else {
 						null
 					}
-					post(room, incoming.size, markRead, reply, mute)
+					post(room, count, markRead, reply, mute)
 				}
 			}
 		}
@@ -247,7 +256,7 @@ internal class MatrixActiveNotifications(
 		val manager = NotificationManagerCompat.from(app)
 		if (!shouldNotifyMatrixRoom(room.threadId, openRoom, manager.areNotificationsEnabled())) return
 		val pending = createMatrixRoomPendingIntent(app, room.threadId, room.title)
-		val builder = BriarNotificationBuilder(app, CONTACT_CHANNEL_ID)
+		val builder = matrixAlertBuilder(app)
 			.setSmallIcon(R.drawable.notification_private_message)
 			.setContentTitle(app.getString(R.string.app_name))
 			.setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -273,7 +282,7 @@ internal class MatrixActiveNotifications(
 		if (resumed == null) return
 		val manager = NotificationManagerCompat.from(app)
 		if (!manager.areNotificationsEnabled()) return
-		val builder = BriarNotificationBuilder(app, CONTACT_CHANNEL_ID)
+		val builder = matrixAlertBuilder(app)
 			.setSmallIcon(R.drawable.notification_private_message)
 			.setContentTitle(app.getString(R.string.app_name))
 			.setContentText(app.getString(R.string.matrix_room_invitation_notification_text))
@@ -576,6 +585,28 @@ internal object MatrixPostedNotifications : Application.ActivityLifecycleCallbac
 	override fun onActivityDestroyed(activity: Activity) = Unit
 }
 
+internal const val MATRIX_CHANNEL_ID = "matrix-messages"
+
+/**
+ * Every Matrix alert is built here, so its channel exists before it is posted. The channel is
+ * separate from Briar's and starts with default settings; nothing is copied from the contact one.
+ */
+internal fun matrixAlertBuilder(context: Context): BriarNotificationBuilder {
+	if (Build.VERSION.SDK_INT >= 26) {
+		val channel = NotificationChannel(
+			MATRIX_CHANNEL_ID,
+			context.getString(R.string.matrix_notification_channel_name),
+			NotificationManager.IMPORTANCE_DEFAULT,
+		)
+		channel.lockscreenVisibility = Notification.VISIBILITY_SECRET
+		channel.enableVibration(true)
+		channel.enableLights(true)
+		channel.lightColor = ContextCompat.getColor(context, R.color.briar_lime_400)
+		context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+	}
+	return BriarNotificationBuilder(context, MATRIX_CHANNEL_ID)
+}
+
 internal const val MATRIX_ROOM_ACTION_PREFIX = "matrix-room:"
 internal const val MATRIX_INVITATION_ACTION = "matrix-invite"
 internal const val MATRIX_MARK_READ_ACTION_PREFIX = "matrix-mark-read:"
@@ -675,3 +706,8 @@ private fun createMatrixActionPendingIntent(
 
 internal fun shouldNotifyMatrixRoom(room: String, openRoom: String?, permitted: Boolean): Boolean =
 	permitted && room != openRoom
+
+internal fun normalizeMatrixUserId(userId: String): String = userId.trim().let { id ->
+	val i = id.indexOf(':')
+	if (i > 0) "${id.substring(0, i)}:${id.substring(i + 1).lowercase(Locale.ROOT)}" else id
+}

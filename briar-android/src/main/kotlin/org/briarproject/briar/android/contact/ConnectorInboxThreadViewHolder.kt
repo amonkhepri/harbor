@@ -273,6 +273,21 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 				previewText(preview.resources, item, R.string.connector_message_file)
 			item.previewType == ConnectorMessageType.UNDECRYPTABLE ->
 				previewText(preview.resources, item, R.string.connector_message_undecryptable)
+			item.previewType == ConnectorMessageType.STICKER ->
+				previewText(preview.resources, item, R.string.connector_message_sticker)
+			item.previewType == ConnectorMessageType.POLL &&
+				item.hasPreviewText() &&
+				item.previewText.isNotBlank() ->
+				previewText(
+					preview.resources,
+					item,
+					preview.resources.getString(
+						R.string.connector_message_poll_preview,
+						item.previewText,
+					),
+				)
+			item.previewType == ConnectorMessageType.POLL ->
+				previewText(preview.resources, item, R.string.connector_message_poll)
 			item.previewType == ConnectorMessageType.DELETED ->
 				previewText(preview.resources, item, R.string.connector_message_deleted)
 			item.hasPreviewText() -> previewText(preview.resources, item)

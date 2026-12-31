@@ -13,8 +13,6 @@ import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState.RU
 import org.briarproject.briar.R
 import org.briarproject.briar.android.AndroidComponent
 import org.briarproject.briar.android.connector.ConnectorDraftStore
-import org.briarproject.briar.android.util.BriarNotificationBuilder
-import org.briarproject.briar.api.android.AndroidNotificationManager.CONTACT_CHANNEL_ID
 import org.briarproject.briar.api.connector.ConnectorSources.MATRIX_ID
 import org.briarproject.briar.api.connector.ConnectorTextSender
 
@@ -53,14 +51,13 @@ internal class MatrixNotificationReply(
 			.build()
 	}
 
-	fun failedAlert(context: Context): Notification =
-		BriarNotificationBuilder(context, CONTACT_CHANNEL_ID)
-			.setSmallIcon(R.drawable.notification_private_message)
-			.setContentTitle(context.getString(R.string.app_name))
-			.setContentText(context.getString(R.string.matrix_alert_reply_failed))
-			.setContentIntent(open)
-			.setOnlyAlertOnce(true)
-			.build()
+	fun failedAlert(context: Context): Notification = matrixAlertBuilder(context)
+		.setSmallIcon(R.drawable.notification_private_message)
+		.setContentTitle(context.getString(R.string.app_name))
+		.setContentText(context.getString(R.string.matrix_alert_reply_failed))
+		.setContentIntent(open)
+		.setOnlyAlertOnce(true)
+		.build()
 
 	// An expired Matrix session may not send, but its text is still kept.
 	private fun signedIn() = component.lifecycleManager().lifecycleState == RUNNING &&

@@ -19,17 +19,20 @@ import java.io.InputStream
 internal class ConnectorImageGrant(
 	@Volatile private var retained: ContentInfoCompat? = null,
 	@Volatile internal var captureDir: File? = null,
+	@Volatile private var onRelease: (() -> Unit)? = null,
 ) {
 	internal val isActive: Boolean
-		get() = retained != null || captureDir != null
+		get() = retained != null || captureDir != null || onRelease != null
 
 	fun release(deleteCapture: Boolean = true) {
-		val (current, dir) = synchronized(this) {
-			(retained to captureDir).also {
+		val (current, dir, released) = synchronized(this) {
+			Triple(retained, captureDir, onRelease).also {
 				retained = null
 				captureDir = null
+				onRelease = null
 			}
 		}
+		released?.invoke()
 		if (current != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
 			Api25.releasePermission(current.extras)
 		}

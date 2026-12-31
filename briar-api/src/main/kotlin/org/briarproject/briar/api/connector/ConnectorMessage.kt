@@ -47,6 +47,8 @@ enum class ConnectorMessageType {
 	FILE,
 	DELETED,
 	UNDECRYPTABLE,
+	STICKER,
+	POLL,
 }
 
 enum class ConnectorMessageReceiptState {

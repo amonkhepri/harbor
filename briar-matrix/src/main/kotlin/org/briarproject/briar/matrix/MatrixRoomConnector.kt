@@ -3,6 +3,8 @@ package org.briarproject.briar.matrix
 import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorUserIgnorer
+import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
 import org.briarproject.bramble.api.system.Clock
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
@@ -33,10 +35,11 @@ import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomObserver
+import org.briarproject.briar.api.connector.ConnectorRoomRenamer
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorReplySender
-import org.briarproject.briar.api.connector.ConnectorTextSender
+import org.briarproject.briar.api.connector.ConnectorEmoteSender
 import org.briarproject.briar.api.connector.ConnectorThread
 import org.briarproject.briar.api.connector.ConnectorThumbnailLoader
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker
@@ -82,9 +85,11 @@ class MatrixRoomConnector @JvmOverloads constructor(
 ) : MatrixConnector,
 	ConnectorRoomMembers,
 	ConnectorRoomInviter,
+	ConnectorRoomRenamer,
 	ConnectorMessageReporter,
+	ConnectorUserIgnorer,
 	org.briarproject.briar.api.connector.ConnectorRoomNotifications,
-	ConnectorTextSender,
+	ConnectorEmoteSender,
 	ConnectorReplySender,
 	ConnectorImageSender,
 	ConnectorFileSender,
@@ -152,6 +157,19 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		}
 	}
 
+	override fun prepareRoomRename(threadId: String): ConnectorRoomRenamer.PreparedRename? {
+		if (!isAuthorized()) return null
+		val renamer = roomSnapshotClient as? ConnectorRoomRenamer ?: return null
+		val prepared = renamer.prepareRoomRename(threadId) ?: return null
+		return object : ConnectorRoomRenamer.PreparedRename {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun currentName() = if (isCurrent()) prepared.currentName() else null
+			override fun rename(name: String) =
+				prepared.takeIf { isCurrent() }?.rename(name)?.takeIf { isCurrent() }
+					?: ConnectorRoomRenamer.RenameResult.SESSION_LOST
+		}
+	}
+
 	override fun prepareReport(threadId: String): ConnectorMessageReporter.PreparedReport? {
 		if (!isAuthorized()) return null
 		val reporter = (roomSnapshotClient as? ConnectorMessageReporter)
@@ -162,6 +180,27 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override fun report(messageId: String, reason: String?) =
 				prepared.takeIf { isCurrent() }?.report(messageId, reason)?.takeIf { isCurrent() }
 					?: ReportResult.SESSION_LOST
+		}
+	}
+
+	override fun confirmedIgnored() = (roomSnapshotClient as? ConnectorUserIgnorer)
+		.let { if (it == null) emptySet() else it.confirmedIgnored() }
+
+	override fun observeIgnored(listener: () -> Unit) =
+		(roomSnapshotClient as? ConnectorUserIgnorer)?.observeIgnored(listener) ?: AutoCloseable {}
+
+	override fun prepareUserIgnore(): ConnectorUserIgnorer.PreparedUserIgnore? {
+		if (!isAuthorized()) return null
+		val prepared = (roomSnapshotClient as? ConnectorUserIgnorer)?.prepareUserIgnore() ?: return null
+		return object : ConnectorUserIgnorer.PreparedUserIgnore {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			private fun call(fn: () -> IgnoreResult) =
+				prepared.takeIf { isCurrent() }?.let { fn() }?.takeIf { isCurrent() }
+					?: IgnoreResult.SESSION_LOST
+			override fun ignoredUsers() =
+				prepared.takeIf { isCurrent() }?.ignoredUsers()?.takeIf { isCurrent() }
+			override fun ignoreUser(userId: String) = call { prepared.ignoreUser(userId) }
+			override fun unignoreUser(userId: String) = call { prepared.unignoreUser(userId) }
 		}
 	}
 
@@ -220,9 +259,17 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			emptyList()
 		}
 
+		// Previews obey the ignore list. While it has never been read, none is shown.
+		prepareUserIgnore()?.ignoredUsers()
+		val ignored = confirmedIgnored()
 		val joinedThreads = joinedSnapshots.map { snapshot ->
-			val latest = if (clock.currentTimeMillis() < deadlineMs) {
-				messageSnapshotClient.getRecentMessages(snapshot.roomId, 1)?.lastOrNull()
+			val latest = if (ignored != null && clock.currentTimeMillis() < deadlineMs) {
+				val window = if (ignored.isEmpty()) 1 else IGNORED_PREVIEW_WINDOW
+				messageSnapshotClient.getRecentMessages(snapshot.roomId, window)?.lastOrNull {
+					val id = it.senderId.trim()
+					val server = id.substringAfter(':', "")
+					id.removeSuffix(server) + server.lowercase(java.util.Locale.ROOT) !in ignored
+				}
 			} else {
 				null
 			}
@@ -351,6 +398,11 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	override fun sendText(threadId: String, text: String): Boolean {
 		if (!isAuthorized()) return false
 		return messageSendClient.sendTextMessage(threadId, text)
+	}
+
+	override fun sendEmote(threadId: String, replyToMessageId: String?, text: String): Boolean {
+		if (!isAuthorized() || replyToMessageId?.isBlank() == true) return false
+		return messageSendClient.sendEmoteMessage(threadId, replyToMessageId, text)
 	}
 
 	override fun sendReply(threadId: String, replyToMessageId: String, text: String): Boolean {
@@ -514,6 +566,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	}
 
 	companion object {
+		private const val IGNORED_PREVIEW_WINDOW = 50
 		private val MIME_TYPE_REGEX = Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+")
 
 		/** Overall wall-clock budget for [getRecentThreads]'s per-room preview loop (MX-034). */

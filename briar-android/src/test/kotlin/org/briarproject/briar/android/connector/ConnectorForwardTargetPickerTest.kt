@@ -400,7 +400,14 @@ class ConnectorForwardTargetPickerTest {
 		list.performItemClick(list.adapter.getView(0, null, null), 0, 0L)
 		assertEquals(spacesB, selected)
 		for (target in listOf(spacesA, nbsp, formatOnly, controlAndSurrogate)) {
-			val confirm = ConnectorForwardTargetPicker.showConfirmDialog(activity, target, {})
+			val confirm = ConnectorForwardTargetPicker.showConfirmDialog(
+				activity,
+				target.copy(
+					isEncrypted = true,
+				),
+				{
+				},
+			)
 			val message = confirm.findViewById<android.widget.TextView>(android.R.id.message)!!
 			assertEquals(
 				activity.getString(R.string.connector_forward_confirm_message, target.threadId),
@@ -428,7 +435,14 @@ class ConnectorForwardTargetPickerTest {
 		assertEquals("\u200BCafé 東京", list.adapter.getItem(1))
 		assertEquals("\uD83D\uDD25 (!fire1:example.org)", list.adapter.getItem(2))
 		assertEquals("\uD83D\uDD25 (!fire2:example.org)", list.adapter.getItem(3))
-		val confirm = ConnectorForwardTargetPicker.showConfirmDialog(activity, emoji, {})
+		val confirm = ConnectorForwardTargetPicker.showConfirmDialog(
+			activity,
+			emoji.copy(
+				isEncrypted = true,
+			),
+			{
+			},
+		)
 		val message = confirm.findViewById<android.widget.TextView>(android.R.id.message)!!
 		assertEquals(
 			activity.getString(
