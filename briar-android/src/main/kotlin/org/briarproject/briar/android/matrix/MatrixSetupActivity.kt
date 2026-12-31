@@ -356,11 +356,11 @@ class MatrixSetupActivity : BriarActivity() {
 			state.groupFailed && step == MatrixSetupStep.READY -> R.string.matrix_group_failed
 			state.directChatFailed && step == MatrixSetupStep.READY ->
 				R.string.matrix_direct_chat_failed
-			state.actionFailed && step == MatrixSetupStep.READY -> R.string.matrix_join_failed
 			state.displayNameChanged == true && step == MatrixSetupStep.READY ->
 				R.string.matrix_display_name_changed
 			state.displayNameChanged == false && step == MatrixSetupStep.READY ->
 				R.string.matrix_display_name_failed
+			state.actionFailed && step == MatrixSetupStep.READY -> R.string.matrix_join_failed
 			state.roomJoined -> R.string.matrix_room_joined
 			step == MatrixSetupStep.READY -> R.string.matrix_ready
 			error == RecoverableErrorDetail.UNSUPPORTED_AUTH_STEP -> R.string.matrix_unsupported

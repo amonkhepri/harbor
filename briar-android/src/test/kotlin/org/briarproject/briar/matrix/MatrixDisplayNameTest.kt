@@ -30,6 +30,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 import org.robolectric.util.ReflectionHelpers.callInstanceMethod
+import java.util.concurrent.RejectedExecutionException
 import java.util.logging.Handler
 import java.util.logging.LogRecord
 import java.util.logging.Logger
@@ -89,7 +90,12 @@ class MatrixDisplayNameTest {
 		app.setTheme(R.style.BriarTheme)
 		Localizer.initialize(app.getSharedPreferences("test", 0))
 		val queue = ArrayDeque<Runnable>()
-		val model = MatrixSetupViewModel(session, { queue.add(it) }, enabled = true)
+		var reject = false
+		val model = MatrixSetupViewModel(
+			session,
+			{ if (reject) throw RejectedExecutionException() else queue.add(it) },
+			enabled = true,
+		)
 		fun screen(): MatrixSetupActivity {
 			val activity = Robolectric.buildActivity(MatrixSetupActivity::class.java).get()
 			activity.setTheme(R.style.BriarTheme)
@@ -122,6 +128,12 @@ class MatrixDisplayNameTest {
 		fun status(activity: MatrixSetupActivity) =
 			activity.findViewById<TextView>(R.id.matrixStatus).text.toString()
 		assertEquals(app.getString(R.string.matrix_display_name_changed), status(rotated))
+
+		reject = true
+		model.changeDisplayName("Secret Name")
+		shadowOf(Looper.getMainLooper()).idle()
+		assertEquals(app.getString(R.string.matrix_display_name_failed), status(rotated))
+		reject = false
 
 		FakeMatrixSdkState.setDisplayNameFailureToThrow =
 			ClientException.Generic("Secret Name refused", "Secret Name")
