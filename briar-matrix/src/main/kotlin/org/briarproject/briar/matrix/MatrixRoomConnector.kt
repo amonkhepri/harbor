@@ -525,6 +525,14 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		return messageSendClient.markRead(threadId)
 	}
 
+	override fun prepareMarkAllRead(): ConnectorReadMarker.PreparedMarkAllRead? {
+		if (!isAuthorized()) return null
+		val prepared = messageSendClient.prepareMarkAllRead() ?: return null
+		return ConnectorReadMarker.PreparedMarkAllRead { onRead ->
+			isAuthorized() && prepared.markAllRead(onRead)
+		}
+	}
+
 	override fun prepareMarkUnread(threadId: String): ConnectorUnreadMarker.PreparedMarkUnread? {
 		if (!isAuthorized()) return null
 		val prepared = messageSendClient.prepareMarkUnread(threadId) ?: return null

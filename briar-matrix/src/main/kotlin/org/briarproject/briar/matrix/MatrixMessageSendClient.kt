@@ -1,6 +1,7 @@
 package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.connector.ConnectorFileSender.PreparedFileSend
+import org.briarproject.briar.api.connector.ConnectorReadMarker.PreparedMarkAllRead
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver.PreparedLeave
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker.PreparedMarkUnread
 
@@ -76,6 +77,9 @@ interface MatrixMessageSendClient {
 	 * throwing -- when no session is retained, [roomId] cannot be found, or the SDK call fails.
 	 */
 	fun markRead(roomId: String): Boolean
+
+	/** Session-bound [markRead] of every unread joined room. */
+	fun prepareMarkAllRead(): PreparedMarkAllRead? = null
 
 	/**
 	 * Deletes [eventId] from [roomId]. Returns true on success, false -- never

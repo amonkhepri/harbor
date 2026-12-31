@@ -217,6 +217,9 @@ class Room(
 		FakeMatrixSdkState.lastMarkAsReadRoomId = roomId
 		FakeMatrixSdkState.lastMarkAsReadReceiptType = receiptType
 		FakeMatrixSdkState.markAsReadFailureToThrow?.let { throw it }
+		if (roomId in FakeMatrixSdkState.markAsReadFailingRooms) {
+			throw ClientException.Generic("failed", "failed")
+		}
 	}
 
 	suspend fun typingNotice(typing: Boolean) {
@@ -1819,6 +1822,7 @@ object FakeMatrixSdkState {
 	var joinDelayMs = 0L
 	var sendAttachmentJoinHandleCloseCount = 0
 	var markAsReadCallCount = 0
+	val markAsReadFailingRooms = mutableSetOf<String>()
 	val typingCalls = mutableListOf<Boolean>()
 	var typingOperation: suspend (Boolean) -> Unit = {}
 	val markedUnreadRooms = mutableMapOf<String, Boolean>()
@@ -2088,6 +2092,7 @@ object FakeMatrixSdkState {
 		typingCalls.clear()
 		typingOperation = {}
 		markedUnreadRooms.clear()
+		markAsReadFailingRooms.clear()
 		favouriteRooms.clear()
 		favouriteWrites.clear()
 		favouriteFailureToThrow = null

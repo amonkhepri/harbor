@@ -38,6 +38,7 @@ import org.briarproject.briar.api.connector.ConnectorFileDownloader.FailureCause
 import org.briarproject.briar.api.connector.ConnectorFileSender
 import org.briarproject.briar.api.connector.ConnectorImageSender
 import org.briarproject.briar.api.connector.ConnectorMembershipChange
+import org.briarproject.briar.api.connector.ConnectorReadMarker.PreparedMarkAllRead
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
@@ -2164,6 +2165,52 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	 */
 	@Synchronized
 	override fun markRead(roomId: String): Boolean = updateReadState(roomId, false)
+
+	override fun prepareMarkAllRead(): PreparedMarkAllRead? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		val isCurrent = { synchronized(lifecycleLock) { activeGeneration === generation } }
+		return PreparedMarkAllRead { onRead ->
+			val rooms = synchronized(this) { if (isCurrent()) joinedReadStates() else null }
+			var complete = rooms != null
+			// Locked per room, so a long run does not stall sign-out or other room work.
+			rooms?.forEach { (roomId, unread) ->
+				val read = synchronized(this) {
+					isCurrent() && (!unread || updateReadState(roomId, false)) && isCurrent()
+				}
+				if (read) onRead(roomId) else complete = false
+			}
+			complete
+		}
+	}
+
+	/**
+	 * Every joined room's id, paired with whether it may still be unread (an unknown state counts).
+	 * Null if the rooms cannot be listed, which must not pass for having none.
+	 */
+	private fun joinedReadStates(): List<Pair<String, Boolean>>? {
+		val client = loginClient ?: return null
+		var rooms = emptyList<Any>()
+		return try {
+			@Suppress("UNCHECKED_CAST")
+			rooms = client.javaClass.getMethod("rooms").invoke(client) as List<Any>
+			rooms.filter { room ->
+				val membership = room.javaClass.getMethod("membership").invoke(room) as? Enum<*>
+				membership?.name == "JOINED" &&
+					!(room.javaClass.getMethod("isSpace").invoke(room) as Boolean)
+			}.map { room ->
+				val info = readJoinedInfo(room)
+				val id = room.javaClass.getMethod("id").invoke(room) as String
+				id to (info.unreadCount != 0 || info.isMarkedUnread != false)
+			}
+		} catch (e: Exception) {
+			if (isUnauthorized(e)) handleSessionExpired()
+			null
+		} catch (e: LinkageError) {
+			null
+		} finally {
+			rooms.forEach(::closeQuietly)
+		}
+	}
 
 	override fun prepareMarkUnread(roomId: String): PreparedMarkUnread? {
 		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null

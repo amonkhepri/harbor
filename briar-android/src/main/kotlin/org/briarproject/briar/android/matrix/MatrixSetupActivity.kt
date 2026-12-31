@@ -37,6 +37,8 @@ import org.briarproject.briar.android.activity.BriarActivity
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.connector.ConnectorRoomShortcut
+import org.briarproject.briar.api.connector.ConnectorReadMarker
+import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -68,6 +70,8 @@ class MatrixSetupActivity : BriarActivity() {
 
 	@Inject lateinit var matrixAuthSession: MatrixAuthSession
 
+	@Inject lateinit var connectorRegistry: ConnectorRegistry
+
 	@Inject @IoExecutor
 	lateinit var ioExecutor: Executor
 
@@ -86,6 +90,7 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var connectedHomeserver: TextView
 	private lateinit var copyHomeserver: Button
 	private lateinit var signOut: Button
+	private lateinit var markAllRead: Button
 	private lateinit var displayName: EditText
 	private lateinit var changeDisplayName: Button
 	private lateinit var roomIdentifier: EditText
@@ -113,6 +118,7 @@ class MatrixSetupActivity : BriarActivity() {
 		}
 		// Not the activity: the model outlives it across configuration changes.
 		val appContext = applicationContext
+		val registry = connectorRegistry
 		val setupModel = ViewModelProvider(
 			this,
 			object : ViewModelProvider.Factory {
@@ -122,6 +128,10 @@ class MatrixSetupActivity : BriarActivity() {
 					PoliteExecutor("MatrixAuth", ioExecutor, 1),
 					BuildConfig.MATRIX_CONNECTOR_ENABLED,
 					onSignOut = { ConnectorRoomShortcut.disableAll(appContext) },
+					prepareMarkAllRead = {
+						val matrix = registry.connectors.firstOrNull { it.source == ConnectorSources.MATRIX }
+						(matrix as? ConnectorReadMarker)?.prepareMarkAllRead()
+					},
 				) as T
 			},
 		)[MatrixSetupViewModel::class.java]
@@ -153,6 +163,8 @@ class MatrixSetupActivity : BriarActivity() {
 		connectedHomeserver = findViewById(R.id.matrixConnectedHomeserver)
 		copyHomeserver = findViewById(R.id.matrixCopyHomeserver)
 		signOut = findViewById(R.id.matrixSignOut)
+		markAllRead = findViewById(R.id.matrixMarkAllRead)
+		markAllRead.setOnClickListener { showMarkAllReadConfirmation() }
 		displayName = findViewById(R.id.matrixDisplayName)
 		changeDisplayName = findViewById(R.id.matrixChangeDisplayName)
 		changeDisplayName.setOnClickListener {
@@ -244,6 +256,17 @@ class MatrixSetupActivity : BriarActivity() {
 		if (start >= 0 && end >= 0) password.setSelection(start, end)
 	}
 
+	private fun showMarkAllReadConfirmation() {
+		if (model.state.value?.busy == true || supportFragmentManager.isStateSaved) return
+		val tag = MatrixMarkAllReadDialogFragment.TAG
+		if (supportFragmentManager.findFragmentByTag(tag) != null) return
+		MatrixMarkAllReadDialogFragment().showNow(supportFragmentManager, tag)
+	}
+
+	internal fun confirmMarkAllRead() {
+		if (::model.isInitialized) model.markAllRead()
+	}
+
 	private fun handleJoinRoomClick() {
 		val current = model.state.value ?: return
 		if (current.busy || current.snapshot?.let(::setupStep) != MatrixSetupStep.READY) return
@@ -296,6 +319,10 @@ class MatrixSetupActivity : BriarActivity() {
 				supportFragmentManager.findFragmentByTag(MatrixDirectChatDialogFragment.TAG)
 					as? DialogFragment
 				)?.dismissAllowingStateLoss()
+			(
+				supportFragmentManager.findFragmentByTag(MatrixMarkAllReadDialogFragment.TAG)
+					as? DialogFragment
+				)?.dismissAllowingStateLoss()
 		}
 		homeserver.visibility = if (step == MatrixSetupStep.HOMESERVER) View.VISIBLE else View.GONE
 		val credentialsVisible = step == MatrixSetupStep.CREDENTIALS
@@ -309,6 +336,8 @@ class MatrixSetupActivity : BriarActivity() {
 		}
 		signOut.visibility = if (step == MatrixSetupStep.READY) View.VISIBLE else View.GONE
 		signOut.isEnabled = !state.busy
+		markAllRead.visibility = signOut.visibility
+		markAllRead.isEnabled = !state.busy
 		displayName.visibility = signOut.visibility
 		changeDisplayName.visibility = signOut.visibility
 		displayName.isEnabled = !state.busy
@@ -351,11 +380,16 @@ class MatrixSetupActivity : BriarActivity() {
 		submit.setText(if (credentialsVisible) R.string.matrix_sign_in else R.string.matrix_continue)
 		val error = state.snapshot?.errorDetail
 		val message = when {
+			state.busy && state.markingAllRead -> R.string.matrix_marking_all_read
 			state.busy -> R.string.matrix_working
 			state.logoutFailed -> R.string.matrix_sign_out_failed
 			state.groupFailed && step == MatrixSetupStep.READY -> R.string.matrix_group_failed
 			state.directChatFailed && step == MatrixSetupStep.READY ->
 				R.string.matrix_direct_chat_failed
+			state.markedAllRead == true && step == MatrixSetupStep.READY ->
+				R.string.matrix_all_read
+			state.markedAllRead == false && step == MatrixSetupStep.READY ->
+				R.string.matrix_mark_all_read_failed
 			state.displayNameChanged == true && step == MatrixSetupStep.READY ->
 				R.string.matrix_display_name_changed
 			state.displayNameChanged == false && step == MatrixSetupStep.READY ->
@@ -513,6 +547,22 @@ class MatrixJoinRoomDialogFragment : DialogFragment() {
 					activity.confirmJoinRoom(destination)
 				}
 			}
+			.create()
+	}
+}
+
+class MatrixMarkAllReadDialogFragment : DialogFragment() {
+	companion object {
+		const val TAG = "MatrixMarkAllReadDialogFragment"
+	}
+
+	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+		val activity = requireActivity() as MatrixSetupActivity
+		return AlertDialog.Builder(activity)
+			.setTitle(R.string.matrix_mark_all_read)
+			.setMessage(R.string.matrix_mark_all_read_confirmation)
+			.setNegativeButton(R.string.cancel, null)
+			.setPositiveButton(R.string.matrix_mark_all_read) { _, _ -> activity.confirmMarkAllRead() }
 			.create()
 	}
 }

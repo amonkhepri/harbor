@@ -186,6 +186,12 @@
 			android:text="@string/cancel"
 			android:visibility="gone" />
 		<Button
+			android:id="@+id/matrixMarkAllRead"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_mark_all_read"
+			android:visibility="gone" />
+		<Button
 			android:id="@+id/matrixSignOut"
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"

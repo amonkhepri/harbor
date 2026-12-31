@@ -5,6 +5,7 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.contact.MatrixPostedNotifications
+import org.briarproject.briar.api.connector.ConnectorReadMarker.PreparedMarkAllRead
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -51,6 +52,8 @@ internal data class MatrixSetupState(
 	val roomJoined: Boolean = false,
 	val openedRoomId: String? = null,
 	val displayNameChanged: Boolean? = null,
+	val markingAllRead: Boolean = false,
+	val markedAllRead: Boolean? = null,
 	val deviceTrustState: MatrixDeviceTrustState = MatrixDeviceTrustState.UNVERIFIED,
 	val verificationState: MatrixVerificationState = MatrixVerificationState.Idle,
 )
@@ -63,6 +66,7 @@ internal class MatrixSetupViewModel(
 		androidx.arch.core.executor.ArchTaskExecutor.getInstance().postToMainThread(command)
 	},
 	private val onSignOut: () -> Unit = {},
+	private val prepareMarkAllRead: () -> PreparedMarkAllRead? = { null },
 ) : ViewModel() {
 	private val mutableState = MutableLiveData(MatrixSetupState())
 	val state: LiveData<MatrixSetupState> = mutableState
@@ -140,6 +144,18 @@ internal class MatrixSetupViewModel(
 		var changed = false
 		// A refused change is not thrown, so the snapshot is re-read and shows an expired session.
 		runAction(displayName = { changed }) { changed = change?.invoke() == true }
+	}
+
+	fun markAllRead() {
+		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
+		val prepared = runCatching { prepareMarkAllRead() }.getOrNull()
+		var marked = false
+		runAction(markAllRead = { marked }) {
+			marked = prepared?.markAllRead { roomId ->
+				// On the main thread, so it cannot interleave with a pending alert post.
+				mainExecutor.execute { MatrixPostedNotifications.cancel(roomId) }
+			} == true
+		}
 	}
 
 	fun clearOpenedRoom() {
@@ -338,6 +354,7 @@ internal class MatrixSetupViewModel(
 		openingRoomId: (() -> String?)? = null,
 		creatingGroup: Boolean = false,
 		displayName: (() -> Boolean)? = null,
+		markAllRead: (() -> Boolean)? = null,
 		action: () -> Unit,
 	) {
 		if (!enabled || state.value?.busy == true) return
@@ -355,6 +372,8 @@ internal class MatrixSetupViewModel(
 				groupFailed = false,
 				openedRoomId = null,
 				displayNameChanged = null,
+				markingAllRead = markAllRead != null,
+				markedAllRead = null,
 			)
 		try {
 			executor.execute {
@@ -378,6 +397,7 @@ internal class MatrixSetupViewModel(
 						roomJoined = joiningRoom,
 						openedRoomId = openingRoomId?.invoke(),
 						displayNameChanged = displayName?.invoke(),
+						markedAllRead = markAllRead?.invoke(),
 						deviceTrustState = when {
 							!ready -> MatrixDeviceTrustState.UNVERIFIED
 							!keepVerification -> trust ?: MatrixDeviceTrustState.UNVERIFIED
@@ -420,6 +440,7 @@ internal class MatrixSetupViewModel(
 						).copy(
 							groupFailed = creatingGroup,
 							displayNameChanged = displayName?.let { false },
+							markedAllRead = markAllRead?.let { false },
 						)
 					}
 				}
@@ -446,6 +467,7 @@ internal class MatrixSetupViewModel(
 				logoutFailed = reconcileLogoutFailure,
 				groupFailed = creatingGroup,
 				displayNameChanged = displayName?.let { false },
+				markedAllRead = markAllRead?.let { false },
 			)
 		}
 	}
