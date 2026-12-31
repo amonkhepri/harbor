@@ -545,27 +545,32 @@ internal class ConnectorConversationAdapter(
 					item.text
 				}
 			}
-			val noticeText = if (item.isLocation && item.type == ConnectorMessageType.TEXT) {
-				if (item.text.isBlank()) {
-					text.resources.getString(R.string.connector_message_location)
+
+			// Row labels around the body; also used to find where the body starts.
+			fun decorate(body: String): String {
+				val noticeText = if (item.isLocation && item.type == ConnectorMessageType.TEXT) {
+					if (item.text.isBlank()) {
+						text.resources.getString(R.string.connector_message_location)
+					} else {
+						text.resources.getString(R.string.connector_message_location_row, body)
+					}
+				} else if (item.isNotice && item.type == ConnectorMessageType.TEXT) {
+					text.resources.getString(R.string.connector_message_notice, body)
 				} else {
-					text.resources.getString(R.string.connector_message_location_row, messageText)
+					body
 				}
-			} else if (item.isNotice && item.type == ConnectorMessageType.TEXT) {
-				text.resources.getString(R.string.connector_message_notice, messageText)
-			} else {
-				messageText
+				val replyText = if (item.isReply) {
+					text.resources.getString(R.string.connector_message_reply, noticeText)
+				} else {
+					noticeText
+				}
+				return if (item.isEdited) {
+					text.resources.getString(R.string.connector_message_edited, replyText)
+				} else {
+					replyText
+				}
 			}
-			val replyText = if (item.isReply) {
-				text.resources.getString(R.string.connector_message_reply, noticeText)
-			} else {
-				noticeText
-			}
-			val decoratedText = if (item.isEdited) {
-				text.resources.getString(R.string.connector_message_edited, replyText)
-			} else {
-				replyText
-			}
+			val decoratedText = decorate(messageText)
 			val showChips = item.connectorSource == ConnectorSources.MATRIX &&
 				item.reactions.any { it.senderIds.isNotEmpty() || it.isOwn }
 			clearReactionChips()
@@ -731,7 +736,8 @@ internal class ConnectorConversationAdapter(
 			} else {
 				defaultTypeface
 			}
-			val bodyStart = text.text.indexOf(messageText)
+			// Not the first occurrence of the body: a row label may contain the same letters.
+			val bodyStart = decorate("\u0000").indexOf('\u0000')
 			if (highlightRange != null && bodyStart >= 0 && highlightRange.last < item.text.length) {
 				// Emotes prefix the actor inside messageText; the other decorations wrap around it.
 				val offset = bodyStart + messageText.length - item.text.length

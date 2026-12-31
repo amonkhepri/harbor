@@ -6,6 +6,8 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Looper
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
@@ -13,6 +15,7 @@ import android.widget.TextView
 import androidx.fragment.app.FragmentActivity
 import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
+import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.widget.LinkDialogFragment
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageType
@@ -28,6 +31,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers.ClassParameter.from
@@ -81,9 +85,19 @@ class MatrixLocationMessageTest {
 		assertFalse(activity.getString(R.string.connector_conversation_copy_text) in actions())
 	}
 
+	@Test fun searchHighlightMarksTheBodyNotTheLabel() {
+		val found = item(message(body = "cat"))
+		holder.bind(found, false, false, 0..2)
+		val shown = holder.itemView.findViewById<TextView>(R.id.connectorMessageText).text as Spanned
+		val span = shown.getSpans(0, shown.length, BackgroundColorSpan::class.java).single()
+		assertEquals(shown.toString().lastIndexOf("cat"), shown.getSpanStart(span))
+		assertEquals(shown.length, shown.getSpanEnd(span))
+	}
+
 	@Test fun previewsAndResultListsLabelABlankLocation() {
 		val blank = item(message(body = " "))
 		val label = activity.getString(R.string.connector_message_location)
+		Localizer.initialize(RuntimeEnvironment.getApplication().getSharedPreferences("test", 0))
 		val room = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
 			.apply { setTheme(R.style.BriarTheme) }
 		setField(room, "connector", DisabledMatrixConnector())
