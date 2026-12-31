@@ -8,6 +8,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer.RenameResult
+import org.briarproject.briar.api.connector.ConnectorRoomTopicEditor
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
@@ -117,6 +118,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	MatrixDeviceVerificationClient,
 	ConnectorRoomInviter,
 	ConnectorRoomRenamer,
+	ConnectorRoomTopicEditor,
 	ConnectorMessageReporter,
 	ConnectorUserIgnorer {
 
@@ -336,9 +338,19 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
-	override fun prepareRoomRename(threadId: String): ConnectorRoomRenamer.PreparedRename? {
+	override fun prepareRoomRename(threadId: String): ConnectorRoomRenamer.PreparedRename? =
+		prepareRoomWrite(threadId)
+
+	override fun prepareTopicEdit(threadId: String): ConnectorRoomTopicEditor.PreparedTopicEdit? =
+		prepareRoomWrite(threadId)
+
+	private interface PreparedRoomWrite :
+		ConnectorRoomRenamer.PreparedRename,
+		ConnectorRoomTopicEditor.PreparedTopicEdit
+
+	private fun prepareRoomWrite(threadId: String): PreparedRoomWrite? {
 		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
-		return object : ConnectorRoomRenamer.PreparedRename {
+		return object : PreparedRoomWrite {
 			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
 			override fun currentName(): String? = try {
 				withGroupRoom { it.javaClass.getMethod("rawName").invoke(it) as? String ?: "" }
@@ -349,16 +361,31 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				null
 			}
 
-			override fun rename(name: String): RenameResult {
-				val value = ConnectorRoomRenamer.normalizeName(name) ?: return RenameResult.FAILED
+			override fun currentTopic(): String? = try {
+				withGroupRoom { readTopic(it) ?: "" }
+			} catch (e: Exception) {
+				mapInviteError(e, ::isCurrent)
+				null
+			} catch (_: LinkageError) {
+				null
+			}
+
+			override fun rename(name: String): RenameResult =
+				write("setName", ConnectorRoomRenamer.normalizeName(name))
+
+			override fun setTopic(topic: String): RenameResult =
+				write("setTopic", ConnectorRoomTopicEditor.normalizeTopic(topic))
+
+			private fun write(setter: String, value: String?): RenameResult {
+				if (value == null) return RenameResult.FAILED
 				return try {
-					val renamed = withGroupRoom { room ->
-						invokeUnit(room, "setName", arrayOf(String::class.java), arrayOf(value))
+					val written = withGroupRoom { room ->
+						invokeUnit(room, setter, arrayOf(String::class.java), arrayOf(value))
 						true
 					}
 					when {
 						!isCurrent() -> RenameResult.SESSION_LOST
-						renamed == true -> RenameResult.RENAMED
+						written == true -> RenameResult.RENAMED
 						else -> RenameResult.FAILED
 					}
 				} catch (e: Exception) {
