@@ -73,7 +73,10 @@ data class RoomMember(
 	val userId: String,
 	val displayName: String? = null,
 	val membership: MembershipState = MembershipState.Join,
+	val suggestedRoleForPowerLevel: RoomMemberRole? = null,
 )
+
+enum class RoomMemberRole { CREATOR, ADMINISTRATOR, MODERATOR, USER, UNRECOGNIZED }
 
 class RoomMembersIterator(private val members: List<RoomMember>) : AutoCloseable {
 	private var cursor = 0

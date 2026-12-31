@@ -636,7 +636,19 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 		val displayName = (cls.getMethod("getDisplayName").invoke(raw) as? String)
 			?.let(::sanitizeMemberDisplayName)
-		return ConnectorRoomMembers.Member(userId, displayName, membership)
+		return ConnectorRoomMembers.Member(userId, displayName, membership, mapMemberRole(raw))
+	}
+
+	/** A role that can't be read must not drop the member from the roster. */
+	private fun mapMemberRole(raw: Any): ConnectorRoomMembers.Role {
+		val suggested = runCatching {
+			raw.javaClass.getMethod("getSuggestedRoleForPowerLevel").invoke(raw) as? Enum<*>
+		}.getOrNull()
+		return when (suggested?.name) {
+			"CREATOR", "ADMINISTRATOR" -> ConnectorRoomMembers.Role.ADMIN
+			"MODERATOR" -> ConnectorRoomMembers.Role.MODERATOR
+			else -> ConnectorRoomMembers.Role.MEMBER
+		}
 	}
 
 	private fun sanitizeMemberDisplayName(raw: String): String? {

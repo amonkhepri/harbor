@@ -2567,10 +2567,17 @@ class ConnectorConversationActivity : BriarActivity() {
 			} else {
 				member.label
 			}
+			val withRole = when (member.role) {
+				ConnectorRoomMembers.Role.ADMIN ->
+					getString(R.string.matrix_member_role_admin, baseLabel)
+				ConnectorRoomMembers.Role.MODERATOR ->
+					getString(R.string.matrix_member_role_moderator, baseLabel)
+				ConnectorRoomMembers.Role.MEMBER -> baseLabel
+			}
 			val withStatus = when (member.membership) {
-				ConnectorRoomMembers.Membership.JOINED -> baseLabel
+				ConnectorRoomMembers.Membership.JOINED -> withRole
 				ConnectorRoomMembers.Membership.INVITED ->
-					getString(R.string.connector_room_member_invited, baseLabel)
+					getString(R.string.connector_room_member_invited, withRole)
 			}
 			val normalized = canonicalMemberUserId(member.userId)?.let(::normalizeMatrixUserId)
 			val withIgnored = normalized?.takeIf { it in ignoredUsers }
