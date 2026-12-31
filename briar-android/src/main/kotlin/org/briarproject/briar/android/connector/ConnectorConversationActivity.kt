@@ -4687,7 +4687,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			?.let { bidi.unicodeWrap(formatDateAbsolute(this, it)) }
 		val header = listOfNotNull(sender, time)
 			.reduceOrNull { a, b -> getString(R.string.connector_file_details, a, b) }
-		val rawBody = if (item.type == ConnectorMessageType.FILE) downloadedFileName(item) else item.text
+		val rawBody = if (item.type == ConnectorMessageType.FILE) {
+			downloadedFileName(item)
+		} else {
+			item.withLocationLabel(resources).text
+		}
 		val excerpt = bidi.unicodeWrap(boundFindExcerpt(rawBody, searchState.matchRangeIn(rawBody)))
 		return listOfNotNull(header, excerpt).joinToString("\n")
 	}
@@ -5388,7 +5392,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		} ?: item
 		if (!ConnectorReplyTarget.canReplyTo(resolved)) return
 		val previous = replyTarget
-		val next = ConnectorReplyTarget.from(resolved, resources)
+		val next = ConnectorReplyTarget.from(resolved.withLocationLabel(resources), resources)
 		val switched = previous != null && previous.messageId != next.messageId
 		val selectionStart = composeText.selectionStart
 		val selectionEnd = composeText.selectionEnd
@@ -5421,7 +5425,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (!ConnectorReplyTarget.canReplyTo(loaded)) {
 			setReplyTarget(null)
 		} else {
-			val updated = ConnectorReplyTarget.from(loaded, resources)
+			val updated = ConnectorReplyTarget.from(loaded.withLocationLabel(resources), resources)
 			if (updated != currentTarget) {
 				setReplyTarget(updated)
 			}
@@ -6880,7 +6884,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				it.connectorMessageId == connectorMessageId &&
 				it.localEchoStatus == null &&
 				it.type != ConnectorMessageType.DELETED
-		}?.let { ConnectorReplyTarget.from(it, resources).preview }
+		}?.let { ConnectorReplyTarget.from(it.withLocationLabel(resources), resources).preview }
 		ConnectorDeleteMessageDialogFragment
 			.newInstance(targetThreadId, connectorMessageId, preview)
 			.show(supportFragmentManager, ConnectorDeleteMessageDialogFragment.TAG)

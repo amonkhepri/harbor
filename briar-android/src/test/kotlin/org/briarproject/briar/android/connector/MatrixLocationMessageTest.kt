@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Looper
+import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -17,9 +18,11 @@ import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorSources.MATRIX
 import org.briarproject.briar.api.connector.ConnectorSources.TELEGRAM
+import org.briarproject.briar.matrix.DisabledMatrixConnector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +30,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers.ClassParameter.from
+import org.robolectric.util.ReflectionHelpers.callInstanceMethod
+import org.robolectric.util.ReflectionHelpers.getField
+import org.robolectric.util.ReflectionHelpers.setField
 import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowToast
 
@@ -72,6 +79,33 @@ class MatrixLocationMessageTest {
 		holder.bind(item(message(body = " ", uri = null)))
 		assertEquals(activity.getString(R.string.connector_message_location), shownText())
 		assertFalse(activity.getString(R.string.connector_conversation_copy_text) in actions())
+	}
+
+	@Test fun previewsAndResultListsLabelABlankLocation() {
+		val blank = item(message(body = " "))
+		val label = activity.getString(R.string.connector_message_location)
+		val room = Robolectric.buildActivity(ConnectorConversationActivity::class.java).get()
+			.apply { setTheme(R.style.BriarTheme) }
+		setField(room, "connector", DisabledMatrixConnector())
+		setField(room, "threadId", "room")
+		setField(room, "composeBar", View(room))
+		setField(room, "replyTarget", ConnectorReplyTarget(blank.connectorMessageId, "old"))
+
+		callInstanceMethod<Unit>(
+			room,
+			"reconcileReplyTarget",
+			from(List::class.java, listOf(blank)),
+		)
+		assertEquals(label, getField<ConnectorReplyTarget>(room, "replyTarget").preview)
+
+		val result = callInstanceMethod<String>(
+			room,
+			"formatFindResultLabel",
+			from(ConnectorConversationMessageItem::class.java, blank),
+		)
+		assertTrue(result, result.endsWith(label))
+		val named = item()
+		assertSame(named, named.withLocationLabel(activity.resources))
 	}
 
 	@Test fun offersMapsOnlyForValidBoundedMatrixUris() {

@@ -1,5 +1,7 @@
 package org.briarproject.briar.android.connector
 
+import android.content.res.Resources
+import org.briarproject.briar.R
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
 import org.briarproject.briar.api.connector.ConnectorMembershipChange
@@ -197,4 +199,13 @@ data class ConnectorConversationMessageItem(
 			)
 		}
 	}
+}
+
+/** For previews and result lists: a location without a body would otherwise show nothing. */
+internal fun ConnectorConversationMessageItem.withLocationLabel(
+	res: Resources,
+): ConnectorConversationMessageItem = if (isLocation && text.isBlank()) {
+	copy(text = res.getString(R.string.connector_message_location))
+} else {
+	this
 }
