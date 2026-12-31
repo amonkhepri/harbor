@@ -6,6 +6,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
 import org.briarproject.briar.api.connector.ConnectorPinnedMessages
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorRoomSuccessor
 import org.briarproject.briar.api.connector.ConnectorRoomFavouriter
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
@@ -90,6 +91,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 ) : MatrixConnector,
 	ConnectorRoomMembers,
 	ConnectorPinnedMessages,
+	ConnectorRoomSuccessor,
 	ConnectorRoomMemberRemover,
 	ConnectorRoomInviter,
 	ConnectorRoomRenamer,
@@ -166,6 +168,15 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			} else {
 				ConnectorPinnedMessages.PinResult.SESSION_LOST
 			}
+		}
+	}
+
+	override fun prepareRoomSuccessor(threadId: String): ConnectorRoomSuccessor.PreparedSuccessor? {
+		val reader = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorRoomSuccessor
+		val prepared = reader?.prepareRoomSuccessor(threadId) ?: return null
+		return object : ConnectorRoomSuccessor.PreparedSuccessor {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun successor() = prepared.takeIf { isCurrent() }?.successor()?.takeIf { isCurrent() }
 		}
 	}
 

@@ -1,0 +1,5 @@
+<resources>
+	<string name="matrix_room_replaced">This room was upgraded. Continue in its replacement.</string>
+	<string name="matrix_room_replaced_unavailable">This room was upgraded. Its replacement can\'t be opened from here.</string>
+	<string name="matrix_room_replaced_open">Open</string>
+</resources>

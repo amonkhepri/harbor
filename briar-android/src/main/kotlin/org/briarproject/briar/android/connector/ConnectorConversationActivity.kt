@@ -81,6 +81,7 @@ import androidx.core.text.BidiFormatter
 import androidx.core.widget.TextViewCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.fragment.app.DialogFragment
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -104,6 +105,8 @@ import org.briarproject.briar.android.connector.ConnectorForwardTargetPicker.For
 import org.briarproject.briar.android.contact.MATRIX_ROOM_ACTION_PREFIX
 import org.briarproject.briar.android.contact.normalizeMatrixUserId
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
+import org.briarproject.briar.android.matrix.isRoomJoinDestination
+import org.briarproject.briar.android.matrix.isSafeText
 import org.briarproject.briar.android.matrix.isDirectChatUserId
 import org.briarproject.briar.android.matrix.signedInUserId
 import org.briarproject.briar.android.widget.LinkDialogFragment
@@ -160,6 +163,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
 import org.briarproject.briar.api.connector.ConnectorPinnedMessages
 import org.briarproject.briar.api.connector.ConnectorPinnedMessages.PinResult
+import org.briarproject.briar.api.connector.ConnectorRoomSuccessor
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership
@@ -1552,6 +1556,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeMembersDialog = null
 			dismissPinnedMessages()
 			dropPinActions()
+			hideRoomSuccessor()
 			resetMentionSuggest()
 			activeReactionSendersDialog?.dismiss()
 			activeReactionSendersDialog = null
@@ -1690,6 +1695,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		Pair<ConnectorPinnedMessages.PreparedPinned, ConnectorPinnedMessages.PinState>? =
 		null
 	private var pinReadGeneration = 0
+	private var successorGeneration = 0
 	private val pinWrites = HashSet<String>()
 	internal var activePinMessageDialog: AlertDialog? = null
 	private var pinRoomItem: MenuItem? = null
@@ -2311,6 +2317,84 @@ class ConnectorConversationActivity : BriarActivity() {
 		} catch (_: RuntimeException) {
 			finish(null)
 		}
+	}
+
+	/** Reads the replacement off the main thread. [open] acts on what that fresh read says. */
+	private fun refreshRoomSuccessor(open: Boolean = false) {
+		val owner = connector
+		val room = threadId
+		val prepared = (owner as? ConnectorRoomSuccessor)?.prepareRoomSuccessor(room)
+			?: return hideRoomSuccessor()
+		val generation = ++successorGeneration
+		fun finish(successor: ConnectorRoomSuccessor.Successor?) = runOnUiThread {
+			if (generation != successorGeneration || isDestroyed) return@runOnUiThread
+			if (connector !== owner || threadId != room || !prepared.isCurrent()) {
+				return@runOnUiThread hideRoomSuccessor()
+			}
+			showRoomSuccessor(successor?.takeIf { it.roomId != room })
+			// A late result must not start an activity over whatever replaced this one.
+			if (open && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+				successor?.let(::openRoomSuccessor)
+			}
+		}
+		try {
+			ioExecutor.execute { finish(runCatching { prepared.successor() }.getOrNull()) }
+		} catch (_: RuntimeException) {
+			finish(null)
+		}
+	}
+
+	private fun showRoomSuccessor(successor: ConnectorRoomSuccessor.Successor?) {
+		if (successor == null) return hideRoomSuccessor()
+		val openable = isOpenableSuccessor(successor)
+		findViewById<View>(R.id.connectorConversationSuccessorBar).visibility = View.VISIBLE
+		findViewById<TextView>(R.id.connectorConversationSuccessorText).setText(
+			if (openable) {
+				R.string.matrix_room_replaced
+			} else {
+				R.string.matrix_room_replaced_unavailable
+			},
+		)
+		findViewById<Button>(R.id.connectorConversationSuccessorAction).apply {
+			visibility = if (openable) View.VISIBLE else View.GONE
+			setText(
+				if (successor.joined) {
+					R.string.matrix_room_replaced_open
+				} else {
+					R.string.matrix_join_room
+				},
+			)
+			setOnClickListener { refreshRoomSuccessor(open = true) }
+		}
+	}
+
+	/** Joining needs a server name, which newer room IDs lack. Opening a joined room does not. */
+	private fun isOpenableSuccessor(successor: ConnectorRoomSuccessor.Successor): Boolean {
+		val id = successor.roomId
+		return id.length <= 255 &&
+			id.length > 1 &&
+			id.startsWith('!') &&
+			isSafeText(id) &&
+			id.none(Char::isWhitespace) &&
+			(successor.joined || isRoomJoinDestination(id))
+	}
+
+	private fun openRoomSuccessor(successor: ConnectorRoomSuccessor.Successor) {
+		val sourceId = connector?.source?.id ?: return
+		if (!isOpenableSuccessor(successor)) return
+		startActivity(
+			if (successor.joined) {
+				ConnectorConversationActivity.intent(this, sourceId, successor.roomId)
+			} else {
+				// Setup only fills in the ID; joining still takes a tap and a confirmation.
+				MatrixSetupActivity.identifierIntent(this, successor.roomId)
+			},
+		)
+	}
+
+	private fun hideRoomSuccessor() {
+		successorGeneration++
+		findViewById<View>(R.id.connectorConversationSuccessorBar)?.visibility = View.GONE
 	}
 
 	private fun dropPinActions() {
@@ -4602,8 +4686,10 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (availabilityState == SESSION_EXPIRED) {
 					dismissPinnedMessages()
 					dropPinActions()
+					hideRoomSuccessor()
 				} else {
 					refreshPinAccess()
+					refreshRoomSuccessor()
 				}
 				if (availabilityState == EMPTY && pinnedRestore) {
 					pinnedRestore = false

@@ -140,11 +140,14 @@ class RoomInfo(
 	val isMarkedUnread: Boolean = false,
 	val joinedMembersCount: ULong = 0uL,
 	val isFavourite: Boolean = false,
+	val successorRoom: SuccessorRoom? = null,
 ) {
 	fun destroy() {
 		FakeMatrixSdkState.roomInfoDestroyCount++
 	}
 }
+
+class SuccessorRoom(val roomId: String)
 
 /** Mirrors the pinned AAR's real shape: synchronous `id()`/`displayName()`/`isSpace()`/`membership()`. */
 class Room(
@@ -182,6 +185,7 @@ class Room(
 			FakeMatrixSdkState.markedUnreadRooms[roomId] == true,
 			joinedMembersCount ?: 0uL,
 			roomId in FakeMatrixSdkState.favouriteRooms,
+			FakeMatrixSdkState.successorRooms[roomId]?.let(::SuccessorRoom),
 		)
 	}
 
@@ -1868,7 +1872,10 @@ object FakeMatrixSdkState {
 	var customVerificationRequestSenderId: String? = null
 	var failVerificationRequest = false
 
+	val successorRooms = mutableMapOf<String, String>()
+
 	fun reset() {
+		successorRooms.clear()
 		decryptionRetryCount = 0
 		awaitBuilds()
 		failVerificationRequest = false

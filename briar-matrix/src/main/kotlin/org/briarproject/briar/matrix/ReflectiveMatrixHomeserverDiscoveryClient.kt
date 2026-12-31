@@ -12,6 +12,7 @@ import org.briarproject.briar.api.connector.ConnectorPinnedMessages.PinResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer.RenameResult
+import org.briarproject.briar.api.connector.ConnectorRoomSuccessor
 import org.briarproject.briar.api.connector.ConnectorRoomTopicEditor
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
@@ -128,6 +129,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	ConnectorRoomMemberRemover,
 	ConnectorRoomTopicEditor,
 	ConnectorPinnedMessages,
+	ConnectorRoomSuccessor,
 	ConnectorMessageReporter,
 	ConnectorUserIgnorer {
 
@@ -753,6 +755,63 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					closeQuietly(room)
 				}
 			}
+		}
+	}
+
+	override fun prepareRoomSuccessor(threadId: String): ConnectorRoomSuccessor.PreparedSuccessor? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : ConnectorRoomSuccessor.PreparedSuccessor {
+			override fun isCurrent() = synchronized(lifecycleLock) {
+				activeGeneration === generation
+			}
+
+			override fun successor(): ConnectorRoomSuccessor.Successor? {
+				var room: Any? = null
+				var info: Any? = null
+				return try {
+					val client = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+						loginClient.takeIf { isCurrent() }
+					} ?: return null
+					val getRoom = client.javaClass.getMethod("getRoom", String::class.java)
+					room = getRoom.invoke(client, threadId) ?: return null
+					if (!isJoined(room) || !isCurrent()) return null
+					info = invokeCloseableValue(
+						room,
+						"roomInfo",
+						emptyArray(),
+						emptyArray(),
+						::destroyQuietly,
+					)
+					val successor = info.javaClass.getMethod("getSuccessorRoom").invoke(info)
+						?: return null
+					val id = successor.javaClass.getMethod("getRoomId").invoke(successor) as? String
+						?: return null
+					// A malformed or unknown ID only means the replacement is not joined.
+					val joined = runCatching {
+						val next = getRoom.invoke(client, id)
+						try {
+							next != null && isJoined(next)
+						} finally {
+							closeQuietly(next)
+						}
+					}.getOrDefault(false)
+					ConnectorRoomSuccessor.Successor(id, joined).takeIf { isCurrent() }
+				} catch (e: InterruptedException) {
+					Thread.currentThread().interrupt()
+					null
+				} catch (e: Exception) {
+					if (isCurrent() && isUnauthorized(e)) handleSessionExpired()
+					null
+				} catch (_: LinkageError) {
+					null
+				} finally {
+					destroyQuietly(info)
+					closeQuietly(room)
+				}
+			}
+
+			private fun isJoined(room: Any) =
+				(room.javaClass.getMethod("membership").invoke(room) as? Enum<*>)?.name == "JOINED"
 		}
 	}
 

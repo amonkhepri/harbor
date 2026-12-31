@@ -739,7 +739,7 @@ internal fun extractHomeserverHost(homeserverUrl: String?): String? {
 }
 
 /** True if [text] is non-empty without whitespace, control or other invisible characters. */
-private fun isSafeText(text: String): Boolean {
+internal fun isSafeText(text: String): Boolean {
 	if (text.isEmpty()) return false
 	var index = 0
 	while (index < text.length) {
