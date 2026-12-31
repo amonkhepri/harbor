@@ -50,6 +50,7 @@ internal data class MatrixSetupState(
 	val started: Boolean = false,
 	val roomJoined: Boolean = false,
 	val openedRoomId: String? = null,
+	val displayNameChanged: Boolean? = null,
 	val deviceTrustState: MatrixDeviceTrustState = MatrixDeviceTrustState.UNVERIFIED,
 	val verificationState: MatrixVerificationState = MatrixVerificationState.Idle,
 )
@@ -131,6 +132,14 @@ internal class MatrixSetupViewModel(
 		runAction(creatingGroup = true, openingRoomId = { createdRoomId }) {
 			createdRoomId = checkNotNull(create?.invoke())
 		}
+	}
+
+	fun changeDisplayName(name: String) {
+		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
+		val change = runCatching { session.prepareDisplayNameChange(name) }.getOrNull()
+		var changed = false
+		// A refused change is not thrown, so the snapshot is re-read and shows an expired session.
+		runAction(displayName = { changed }) { changed = change?.invoke() == true }
 	}
 
 	fun clearOpenedRoom() {
@@ -328,6 +337,7 @@ internal class MatrixSetupViewModel(
 		joiningRoom: Boolean = false,
 		openingRoomId: (() -> String?)? = null,
 		creatingGroup: Boolean = false,
+		displayName: (() -> Boolean)? = null,
 		action: () -> Unit,
 	) {
 		if (!enabled || state.value?.busy == true) return
@@ -344,6 +354,7 @@ internal class MatrixSetupViewModel(
 				roomJoined = false,
 				groupFailed = false,
 				openedRoomId = null,
+				displayNameChanged = null,
 			)
 		try {
 			executor.execute {
@@ -366,6 +377,7 @@ internal class MatrixSetupViewModel(
 						started = true,
 						roomJoined = joiningRoom,
 						openedRoomId = openingRoomId?.invoke(),
+						displayNameChanged = displayName?.invoke(),
 						deviceTrustState = when {
 							!ready -> MatrixDeviceTrustState.UNVERIFIED
 							!keepVerification -> trust ?: MatrixDeviceTrustState.UNVERIFIED
@@ -405,7 +417,10 @@ internal class MatrixSetupViewModel(
 						failureState(
 							current.copy(started = stillStarted),
 							directChatFailed = openingRoomId != null,
-						).copy(groupFailed = creatingGroup)
+						).copy(
+							groupFailed = creatingGroup,
+							displayNameChanged = displayName?.let { false },
+						)
 					}
 				}
 				mutableState.postValue(result)
@@ -427,7 +442,11 @@ internal class MatrixSetupViewModel(
 			mutableState.value = failureState(
 				stateToFail,
 				directChatFailed = openingRoomId != null,
-			).copy(logoutFailed = reconcileLogoutFailure, groupFailed = creatingGroup)
+			).copy(
+				logoutFailed = reconcileLogoutFailure,
+				groupFailed = creatingGroup,
+				displayNameChanged = displayName?.let { false },
+			)
 		}
 	}
 

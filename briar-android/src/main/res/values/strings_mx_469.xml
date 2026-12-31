@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_display_name">New display name</string>
+	<string name="matrix_change_display_name">Change display name</string>
+	<string name="matrix_display_name_invalid">Enter a name of 1 to %1$d characters on one line.</string>
+	<string name="matrix_display_name_changed">Display name changed</string>
+	<string name="matrix_display_name_failed">Could not change the display name. Try again.</string>
+</resources>

@@ -1181,6 +1181,11 @@ class Client internal constructor(
 
 	fun userId(): String = session?.userId ?: throw ClientException.Generic("no session", "no session")
 
+	suspend fun setDisplayName(name: String) {
+		FakeMatrixSdkState.displayNameWrites.add(name)
+		FakeMatrixSdkState.setDisplayNameFailureToThrow?.let { throw it }
+	}
+
 	suspend fun ignoredUsers(): List<String> = FakeMatrixSdkState.ignoredUsersFailureToThrow
 		?.let { throw it } ?: FakeMatrixSdkState.ignoredUsers.toList()
 
@@ -1758,6 +1763,8 @@ object FakeMatrixSdkState {
 	var rawNameFailureToThrow: Exception? = null
 	val roomTopicWrites = mutableListOf<Pair<String, String>>()
 	var setTopicFailureToThrow: Exception? = null
+	val displayNameWrites = mutableListOf<String>()
+	var setDisplayNameFailureToThrow: Exception? = null
 	val reportedContent = mutableListOf<Triple<String, String, String?>>()
 	var reportContentFailureToThrow: Exception? = null
 	var afterIgnoreWrite: (() -> Unit)? = null
@@ -1856,6 +1863,8 @@ object FakeMatrixSdkState {
 		rawNameFailureToThrow = null
 		roomTopicWrites.clear()
 		setTopicFailureToThrow = null
+		displayNameWrites.clear()
+		setDisplayNameFailureToThrow = null
 		reportedContent.clear()
 		reportContentFailureToThrow = null
 		ignoredUsers.clear()

@@ -86,6 +86,8 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var connectedHomeserver: TextView
 	private lateinit var copyHomeserver: Button
 	private lateinit var signOut: Button
+	private lateinit var displayName: EditText
+	private lateinit var changeDisplayName: Button
 	private lateinit var roomIdentifier: EditText
 	private lateinit var joinRoom: Button
 	private lateinit var groupName: EditText
@@ -151,6 +153,19 @@ class MatrixSetupActivity : BriarActivity() {
 		connectedHomeserver = findViewById(R.id.matrixConnectedHomeserver)
 		copyHomeserver = findViewById(R.id.matrixCopyHomeserver)
 		signOut = findViewById(R.id.matrixSignOut)
+		displayName = findViewById(R.id.matrixDisplayName)
+		changeDisplayName = findViewById(R.id.matrixChangeDisplayName)
+		changeDisplayName.setOnClickListener {
+			val name = MatrixAuthSession.normalizeDisplayName(displayName.text.toString())
+			if (name == null) {
+				displayName.error = getString(
+					R.string.matrix_display_name_invalid,
+					MatrixAuthSession.MAX_DISPLAY_NAME_LENGTH,
+				)
+			} else {
+				model.changeDisplayName(name)
+			}
+		}
 		roomIdentifier = findViewById(R.id.matrixRoomIdentifier)
 		roomIdentifier.addTextChangedListener(object : TextWatcher {
 			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -214,6 +229,7 @@ class MatrixSetupActivity : BriarActivity() {
 		homeserver.setOnEditorActionListener(clickFromKeyboard(submit))
 		password.setOnEditorActionListener(clickFromKeyboard(submit))
 		roomIdentifier.setOnEditorActionListener(clickFromKeyboard(joinRoom))
+		displayName.setOnEditorActionListener(clickFromKeyboard(changeDisplayName))
 		signOut.setOnClickListener {
 			if (model.state.value?.busy == true) return@setOnClickListener
 			MatrixSignOutDialogFragment().show(supportFragmentManager, MatrixSignOutDialogFragment.TAG)
@@ -293,6 +309,14 @@ class MatrixSetupActivity : BriarActivity() {
 		}
 		signOut.visibility = if (step == MatrixSetupStep.READY) View.VISIBLE else View.GONE
 		signOut.isEnabled = !state.busy
+		displayName.visibility = signOut.visibility
+		changeDisplayName.visibility = signOut.visibility
+		displayName.isEnabled = !state.busy
+		changeDisplayName.isEnabled = !state.busy
+		if (step != MatrixSetupStep.READY) {
+			displayName.text.clear()
+			displayName.error = null
+		}
 		roomIdentifier.visibility = signOut.visibility
 		joinRoom.visibility = signOut.visibility
 		roomIdentifier.isEnabled = !state.busy
@@ -333,6 +357,10 @@ class MatrixSetupActivity : BriarActivity() {
 			state.directChatFailed && step == MatrixSetupStep.READY ->
 				R.string.matrix_direct_chat_failed
 			state.actionFailed && step == MatrixSetupStep.READY -> R.string.matrix_join_failed
+			state.displayNameChanged == true && step == MatrixSetupStep.READY ->
+				R.string.matrix_display_name_changed
+			state.displayNameChanged == false && step == MatrixSetupStep.READY ->
+				R.string.matrix_display_name_failed
 			state.roomJoined -> R.string.matrix_room_joined
 			step == MatrixSetupStep.READY -> R.string.matrix_ready
 			error == RecoverableErrorDetail.UNSUPPORTED_AUTH_STEP -> R.string.matrix_unsupported

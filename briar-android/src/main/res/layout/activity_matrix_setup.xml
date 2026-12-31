@@ -42,6 +42,21 @@
 			android:text="@string/matrix_copy_homeserver"
 			android:visibility="gone" />
 		<EditText
+			android:id="@+id/matrixDisplayName"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:hint="@string/matrix_display_name"
+			android:inputType="textPersonName"
+			android:imeOptions="actionDone"
+			android:singleLine="true"
+			android:visibility="gone" />
+		<Button
+			android:id="@+id/matrixChangeDisplayName"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_change_display_name"
+			android:visibility="gone" />
+		<EditText
 			android:id="@+id/matrixHomeserver"
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"

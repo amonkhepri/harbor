@@ -13,6 +13,11 @@ import org.briarproject.briar.api.matrix.MatrixVerificationState
 import org.briarproject.briar.matrix.MatrixLoginClient.RestoreResult
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Account profile writes of a signed-in login client. */
+interface MatrixProfileClient {
+	fun prepareDisplayNameChange(name: String): (() -> Boolean)?
+}
+
 /**
  * Matrix password-auth state machine. When [storeConfigurationProvider] supplies a
  * [MatrixStoreConfiguration], a successful login persists to that store's directory so
@@ -154,6 +159,15 @@ class MatrixAuthSessionImpl(
 		val creator = (loginClient as? MatrixRoomSnapshotClient)?.prepareCreateGroup(name) ?: return null
 		val generation = sessionGeneration
 		return { if (isCurrentSession(generation) && creator.isCurrent()) creator.start() else null }
+	}
+
+	@Synchronized
+	override fun prepareDisplayNameChange(name: String): (() -> Boolean)? {
+		if (getSnapshot().authState != MatrixAuthState.READY) return null
+		val change = (loginClient as? MatrixProfileClient)?.prepareDisplayNameChange(name)
+			?: return null
+		val generation = sessionGeneration
+		return { isCurrentSession(generation) && change() }
 	}
 
 	@Synchronized

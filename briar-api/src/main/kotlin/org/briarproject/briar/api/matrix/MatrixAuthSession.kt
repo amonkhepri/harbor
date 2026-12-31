@@ -51,6 +51,12 @@ interface MatrixAuthSession {
 
 	fun prepareCreateGroup(name: String): (() -> String?)? = null
 
+	/**
+	 * Captures the current session before a queued account display name change. Blocking; true
+	 * means the server accepted the name. Null if signed out or [name] is not acceptable.
+	 */
+	fun prepareDisplayNameChange(name: String): (() -> Boolean)? = null
+
 	fun getDeviceTrustState(): MatrixDeviceTrustState = MatrixDeviceTrustState.UNVERIFIED
 	fun startDeviceVerification(
 		listener: (MatrixVerificationState) -> Unit,
@@ -60,4 +66,15 @@ interface MatrixAuthSession {
 	fun logout()
 	fun expireSession() {}
 	fun close()
+
+	companion object {
+		const val MAX_DISPLAY_NAME_LENGTH = 100
+
+		/** Trimmed [raw], or null if blank, longer than the bound or not a single line. */
+		fun normalizeDisplayName(raw: String): String? = raw.trim().takeIf { name ->
+			name.isNotEmpty() &&
+				name.codePointCount(0, name.length) <= MAX_DISPLAY_NAME_LENGTH &&
+				name.none { it.isISOControl() || it == '\u2028' || it == '\u2029' }
+		}
+	}
 }

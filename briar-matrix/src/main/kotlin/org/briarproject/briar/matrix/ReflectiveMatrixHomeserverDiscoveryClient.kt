@@ -12,6 +12,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomTopicEditor
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
+import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.HOMESERVER_DISCOVERY_FAILED
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.INVALID_CREDENTIALS
@@ -116,6 +117,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	MatrixMessageSendClient,
 	MatrixFileDownloadClient,
 	MatrixDeviceVerificationClient,
+	MatrixProfileClient,
 	ConnectorRoomInviter,
 	ConnectorRoomRenamer,
 	ConnectorRoomTopicEditor,
@@ -1906,6 +1908,28 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
 					isCurrent() && updateReadState(roomId, true) && isCurrent()
 				}
+		}
+	}
+
+	override fun prepareDisplayNameChange(name: String): (() -> Boolean)? {
+		val value = MatrixAuthSession.normalizeDisplayName(name) ?: return null
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
+		return {
+			try {
+				val client = synchronized(this) { loginClient?.takeIf { isCurrent() } }
+				client?.let {
+					// suspend Client.setDisplayName(name: String) (26.08.05)
+					invokeUnit(it, "setDisplayName", arrayOf(String::class.java), arrayOf(value))
+				}
+				client != null && isCurrent()
+			} catch (e: Exception) {
+				// Signals an expired token; the error text may echo the name, so it is dropped.
+				mapInviteError(e, ::isCurrent)
+				false
+			} catch (_: LinkageError) {
+				false
+			}
 		}
 	}
 
