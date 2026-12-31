@@ -1153,6 +1153,8 @@ class Client internal constructor(
 	fun encryption(): Encryption = clientEncryption
 
 	@Suppress("UNUSED_PARAMETER")
+	fun roomDirectorySearch() = RoomDirectorySearch()
+
 	suspend fun joinRoomByIdOrAlias(identifier: String, servers: List<String>): Room {
 		FakeMatrixSdkState.joinCalls++
 		if (FakeMatrixSdkState.joinFails) throw ClientException.Generic("denied", "private response")
@@ -1682,7 +1684,46 @@ class SyncSettingsV2(val timeoutMs: ULong? = null, val fullState: Boolean = fals
 
 class SyncResponseV2
 
+enum class PublicRoomJoinRule { PUBLIC, KNOCK, INVITE }
+
+data class RoomDescription(
+	val roomId: String,
+	val name: String? = null,
+	val topic: String? = null,
+	val alias: String? = null,
+	val joinRule: PublicRoomJoinRule? = PublicRoomJoinRule.PUBLIC,
+	val joinedMembers: ULong = 1uL,
+)
+
+sealed class RoomDirectorySearchEntryUpdate {
+	data class Reset(val values: List<RoomDescription>) : RoomDirectorySearchEntryUpdate()
+}
+
+interface RoomDirectorySearchEntriesListener {
+	fun onUpdate(roomEntriesUpdate: List<RoomDirectorySearchEntryUpdate>)
+}
+
+class RoomDirectorySearch {
+	private var loaded = emptyList<RoomDescription>()
+
+	suspend fun search(filter: String?, batchSize: UInt, viaServerName: String?) {
+		FakeMatrixSdkState.directorySearches.add(Triple(filter, batchSize.toInt(), viaServerName))
+		FakeMatrixSdkState.directoryError?.let { throw it }
+		loaded = FakeMatrixSdkState.directoryRooms
+	}
+
+	suspend fun results(listener: RoomDirectorySearchEntriesListener): TaskHandle {
+		listener.onUpdate(listOf(RoomDirectorySearchEntryUpdate.Reset(loaded)))
+		return TaskHandle { FakeMatrixSdkState.directoryCancelCount++ }
+	}
+}
+
 object FakeMatrixSdkState {
+	var directoryRooms: List<RoomDescription> = emptyList()
+	var directoryError: Exception? = null
+	val directorySearches = mutableListOf<Triple<String?, Int, String?>>()
+	var directoryCancelCount = 0
+
 	var decryptionRetryCount = 0
 	val builds = mutableListOf<Thread>()
 	fun awaitBuilds() {
@@ -1909,6 +1950,10 @@ object FakeMatrixSdkState {
 	val successorRooms = mutableMapOf<String, String>()
 
 	fun reset() {
+		directoryRooms = emptyList()
+		directoryError = null
+		directorySearches.clear()
+		directoryCancelCount = 0
 		successorRooms.clear()
 		decryptionRetryCount = 0
 		awaitBuilds()

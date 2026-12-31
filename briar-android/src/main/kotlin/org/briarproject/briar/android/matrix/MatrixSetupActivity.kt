@@ -21,6 +21,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.TextView.OnEditorActionListener
 import android.widget.Toast
@@ -39,6 +40,7 @@ import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.connector.ConnectorRoomShortcut
 import org.briarproject.briar.api.connector.ConnectorReadMarker
 import org.briarproject.briar.api.connector.ConnectorRegistry
+import org.briarproject.briar.api.connector.ConnectorRoomDirectory
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -95,6 +97,10 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var changeDisplayName: Button
 	private lateinit var roomIdentifier: EditText
 	private lateinit var joinRoom: Button
+	private lateinit var directoryQuery: EditText
+	private lateinit var directorySearch: Button
+	private lateinit var directoryStatus: TextView
+	private lateinit var directoryResults: LinearLayout
 	private lateinit var groupName: EditText
 	private lateinit var createGroup: Button
 	private lateinit var deviceTrust: TextView
@@ -131,6 +137,10 @@ class MatrixSetupActivity : BriarActivity() {
 					prepareMarkAllRead = {
 						val matrix = registry.connectors.firstOrNull { it.source == ConnectorSources.MATRIX }
 						(matrix as? ConnectorReadMarker)?.prepareMarkAllRead()
+					},
+					prepareDirectorySearch = {
+						val matrix = registry.connectors.firstOrNull { it.source == ConnectorSources.MATRIX }
+						(matrix as? ConnectorRoomDirectory)?.prepareDirectorySearch()
 					},
 				) as T
 			},
@@ -194,6 +204,19 @@ class MatrixSetupActivity : BriarActivity() {
 			?.let(roomIdentifier::setText)
 		joinRoom = findViewById(R.id.matrixJoinRoom)
 		joinRoom.setOnClickListener { handleJoinRoomClick() }
+		directoryQuery = findViewById(R.id.matrixDirectoryQuery)
+		directorySearch = findViewById(R.id.matrixDirectorySearch)
+		directoryStatus = findViewById(R.id.matrixDirectoryStatus)
+		directoryResults = findViewById(R.id.matrixDirectoryResults)
+		// Not saved in instance state; the model carries the query across rotation.
+		directoryQuery.setText(model.directory.value?.query.orEmpty())
+		directorySearch.setOnClickListener {
+			if (directoryQuery.text.isBlank()) {
+				directoryQuery.error = getString(R.string.matrix_directory_query_required)
+			} else {
+				model.searchDirectory(directoryQuery.text.toString())
+			}
+		}
 		groupName = findViewById(R.id.matrixGroupName)
 		createGroup = findViewById(R.id.matrixCreateGroup)
 		createGroup.setOnClickListener {
@@ -217,6 +240,7 @@ class MatrixSetupActivity : BriarActivity() {
 		declineVerification.setOnClickListener { model.declineVerification() }
 		cancelVerification.setOnClickListener { model.cancelVerification() }
 		model.state.observe(this, ::render)
+		model.directory.observe(this, ::renderDirectory)
 		submit.setOnClickListener {
 			val snapshot = model.state.value?.snapshot ?: return@setOnClickListener
 			when (setupStep(snapshot)) {
@@ -237,6 +261,11 @@ class MatrixSetupActivity : BriarActivity() {
 				button.performClick()
 			}
 			isSubmit
+		}
+		directoryQuery.setOnEditorActionListener { _, actionId, _ ->
+			val isSearch = actionId == EditorInfo.IME_ACTION_SEARCH
+			if (isSearch && directorySearch.isEnabled) directorySearch.performClick()
+			isSearch
 		}
 		homeserver.setOnEditorActionListener(clickFromKeyboard(submit))
 		password.setOnEditorActionListener(clickFromKeyboard(submit))
@@ -278,19 +307,66 @@ class MatrixSetupActivity : BriarActivity() {
 			roomIdentifier.requestFocus()
 			return
 		}
+		showJoinConfirmation(trimmed)
+	}
+
+	private fun showJoinConfirmation(destination: String) {
 		if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return
 		if (supportFragmentManager.findFragmentByTag(MatrixJoinRoomDialogFragment.TAG) != null ||
 			supportFragmentManager.findFragmentByTag(MatrixDirectChatDialogFragment.TAG) != null
 		) {
 			return
 		}
-		if (directChat) {
-			MatrixDirectChatDialogFragment.newInstance(trimmed)
+		if (isDirectChatUserId(destination)) {
+			MatrixDirectChatDialogFragment.newInstance(destination)
 				.showNow(supportFragmentManager, MatrixDirectChatDialogFragment.TAG)
 		} else {
-			MatrixJoinRoomDialogFragment.newInstance(trimmed)
+			MatrixJoinRoomDialogFragment.newInstance(destination)
 				.showNow(supportFragmentManager, MatrixJoinRoomDialogFragment.TAG)
 		}
+	}
+
+	private fun renderDirectory(directory: MatrixDirectoryState) {
+		val rooms = directory.rooms?.mapNotNull { room ->
+			directoryDestination(room)?.let { it to room }
+		}
+		directoryStatus.text = when {
+			directory.query.isEmpty() -> ""
+			directory.searching -> getString(R.string.matrix_directory_searching)
+			rooms == null -> getString(R.string.matrix_directory_failed)
+			rooms.isEmpty() -> getString(R.string.matrix_directory_no_results)
+			else -> resources.getQuantityString(
+				R.plurals.matrix_directory_results,
+				rooms.size,
+				rooms.size,
+			)
+		}
+		directoryResults.removeAllViews()
+		rooms?.forEach { (destination, room) ->
+			val button = Button(this)
+			button.isAllCaps = false
+			button.text = directoryLabel(destination, room)
+			button.setOnClickListener {
+				val current = model.state.value
+				if (current?.busy == false &&
+					current.snapshot?.let(::setupStep) == MatrixSetupStep.READY
+				) {
+					showJoinConfirmation(destination)
+				}
+			}
+			directoryResults.addView(button)
+		}
+	}
+
+	/** One line per field, so listed text cannot pose as another field or as the address. */
+	private fun directoryLabel(destination: String, room: ConnectorRoomDirectory.Entry): String {
+		val members = room.memberCount.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+		return listOfNotNull(
+			directoryText(room.name),
+			destination,
+			directoryText(room.topic),
+			resources.getQuantityString(R.plurals.matrix_directory_members, members, members),
+		).joinToString("\n")
 	}
 
 	internal fun confirmJoinRoom(destination: String) {
@@ -345,6 +421,18 @@ class MatrixSetupActivity : BriarActivity() {
 		if (step != MatrixSetupStep.READY) {
 			displayName.text.clear()
 			displayName.error = null
+		}
+		directoryQuery.visibility = signOut.visibility
+		directorySearch.visibility = signOut.visibility
+		directoryStatus.visibility = signOut.visibility
+		directoryResults.visibility = signOut.visibility
+		directoryQuery.isEnabled = !state.busy
+		directorySearch.isEnabled = !state.busy
+		// A null snapshot only means the session has not been read yet, as after rotation.
+		if (step != null && step != MatrixSetupStep.READY) {
+			directoryQuery.text.clear()
+			directoryQuery.error = null
+			model.clearDirectorySearch()
 		}
 		roomIdentifier.visibility = signOut.visibility
 		joinRoom.visibility = signOut.visibility
@@ -806,6 +894,25 @@ internal fun isSafeText(text: String): Boolean {
 		}
 	}
 	return true
+}
+
+private const val MAX_DIRECTORY_TEXT_LENGTH = 100
+
+/** What joining a listed room uses: its alias if usable, else its ID; null if neither is. */
+internal fun directoryDestination(room: ConnectorRoomDirectory.Entry): String? =
+	listOfNotNull(room.alias, room.roomId).firstOrNull {
+		it.length <= 255 && isSafeText(it) && '\uFFFD' !in it && isRoomJoinDestination(it)
+	}
+
+/** Listed text on one bounded line without control or bidirectional characters, or null. */
+internal fun directoryText(text: String?): String? {
+	val cleaned = text.orEmpty().take(MAX_DIRECTORY_TEXT_LENGTH * 4)
+		.replace(Regex("[\\p{Cf}\\p{Cs}\\p{Co}]"), "")
+		.replace(Regex("[\\s\\p{Z}\\p{Cc}]+"), " ")
+		.trim()
+	if (cleaned.length <= MAX_DIRECTORY_TEXT_LENGTH) return cleaned.ifEmpty { null }
+	val cut = cleaned.take(MAX_DIRECTORY_TEXT_LENGTH)
+	return (if (cut.last().isHighSurrogate()) cut.dropLast(1) else cut) + "…"
 }
 
 private const val MAX_RATE_LIMIT_WAIT_SECONDS = 300

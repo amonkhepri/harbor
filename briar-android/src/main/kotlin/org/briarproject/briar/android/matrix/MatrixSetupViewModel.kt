@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.contact.MatrixPostedNotifications
 import org.briarproject.briar.api.connector.ConnectorReadMarker.PreparedMarkAllRead
+import org.briarproject.briar.api.connector.ConnectorRoomDirectory
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -41,6 +42,13 @@ internal fun connectedHomeserverUrl(snapshot: MatrixAuthSession.Snapshot?): Stri
 internal fun signedInUserId(snapshot: MatrixAuthSession.Snapshot?): String? =
 	snapshot?.takeIf { setupStep(it) == MatrixSetupStep.READY }?.userId?.takeIf { it.isNotBlank() }
 
+/** The last submitted directory search. [rooms] is null while searching or after a failure. */
+internal data class MatrixDirectoryState(
+	val query: String = "",
+	val searching: Boolean = false,
+	val rooms: List<ConnectorRoomDirectory.Entry>? = null,
+)
+
 internal data class MatrixSetupState(
 	val snapshot: MatrixAuthSession.Snapshot? = null,
 	val busy: Boolean = false,
@@ -67,9 +75,13 @@ internal class MatrixSetupViewModel(
 	},
 	private val onSignOut: () -> Unit = {},
 	private val prepareMarkAllRead: () -> PreparedMarkAllRead? = { null },
+	private val prepareDirectorySearch: () -> ConnectorRoomDirectory.PreparedSearch? = { null },
 ) : ViewModel() {
 	private val mutableState = MutableLiveData(MatrixSetupState())
 	val state: LiveData<MatrixSetupState> = mutableState
+	private val mutableDirectory = MutableLiveData(MatrixDirectoryState())
+	val directory: LiveData<MatrixDirectoryState> = mutableDirectory
+	private val directoryAttempt = AtomicLong(0)
 
 	@Volatile
 	private var verificationHandle: MatrixVerificationSessionHandle? = null
@@ -127,6 +139,46 @@ internal class MatrixSetupViewModel(
 			return
 		}
 		runAction(joiningRoom = true) { check(join?.invoke() == true) }
+	}
+
+	/** Kept apart from [state] so that a newer query can replace one still in flight. */
+	fun searchDirectory(query: String) {
+		val trimmed = query.trim()
+		if (!enabled ||
+			trimmed.isEmpty() ||
+			state.value?.busy == true ||
+			currentStep() != MatrixSetupStep.READY
+		) {
+			return
+		}
+		val attempt = directoryAttempt.incrementAndGet()
+		val prepared = runCatching { prepareDirectorySearch() }.getOrNull()
+		mutableDirectory.value = MatrixDirectoryState(trimmed, searching = true)
+		try {
+			executor.execute {
+				if (directoryAttempt.get() != attempt) return@execute
+				// Failures are not logged: they may repeat the query.
+				val rooms = runCatching { prepared?.search(trimmed, DIRECTORY_LIMIT) }.getOrNull()
+				val snapshot = runCatching { session.getSnapshot() }.getOrNull()
+				mainExecutor.execute {
+					if (directoryAttempt.get() != attempt) return@execute
+					mutableDirectory.value = MatrixDirectoryState(trimmed, rooms = rooms)
+					// A search that found the session gone must leave the signed-in screen.
+					if (snapshot != null && setupStep(snapshot) != MatrixSetupStep.READY) {
+						mutableState.value = state.value?.copy(snapshot = snapshot)
+					}
+				}
+			}
+		} catch (_: RuntimeException) {
+			mutableDirectory.value = MatrixDirectoryState(trimmed)
+		}
+	}
+
+	fun clearDirectorySearch() {
+		directoryAttempt.incrementAndGet()
+		if (directory.value != MatrixDirectoryState()) {
+			mutableDirectory.value = MatrixDirectoryState()
+		}
 	}
 
 	fun createGroup(name: String) {
@@ -339,6 +391,7 @@ internal class MatrixSetupViewModel(
 	}
 
 	public override fun onCleared() {
+		directoryAttempt.incrementAndGet()
 		verificationAttempt.incrementAndGet()
 		verificationHandle?.cancel()
 		verificationHandle = null
@@ -494,6 +547,7 @@ internal class MatrixSetupViewModel(
 		)
 
 	private companion object {
+		const val DIRECTORY_LIMIT = 20
 		val LOG: Logger = Logger.getLogger(MatrixSetupViewModel::class.java.name)
 	}
 }

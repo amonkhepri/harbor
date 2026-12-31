@@ -9,6 +9,7 @@ import org.briarproject.briar.api.connector.ConnectorPinnedMessages
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomSuccessor
 import org.briarproject.briar.api.connector.ConnectorRoomFavouriter
+import org.briarproject.briar.api.connector.ConnectorRoomDirectory
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
@@ -93,6 +94,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorRoomMembers,
 	ConnectorPinnedMessages,
 	ConnectorRoomSuccessor,
+	ConnectorRoomDirectory,
 	ConnectorRoomMemberRemover,
 	ConnectorRoomMemberBanner,
 	ConnectorRoomInviter,
@@ -179,6 +181,16 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		return object : ConnectorRoomSuccessor.PreparedSuccessor {
 			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
 			override fun successor() = prepared.takeIf { isCurrent() }?.successor()?.takeIf { isCurrent() }
+		}
+	}
+
+	override fun prepareDirectorySearch(): ConnectorRoomDirectory.PreparedSearch? {
+		val directory = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorRoomDirectory
+		val prepared = directory?.prepareDirectorySearch() ?: return null
+		return object : ConnectorRoomDirectory.PreparedSearch {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun search(query: String, limit: Int) =
+				prepared.takeIf { isCurrent() }?.search(query, limit)?.takeIf { isCurrent() }
 		}
 	}
 

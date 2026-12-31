@@ -1,0 +1,208 @@
+package org.briarproject.briar.android.matrix
+
+import android.app.Application
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
+import androidx.fragment.app.FragmentController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.savedstate.SavedStateRegistryController
+import org.briarproject.bramble.api.system.Clock
+import org.briarproject.briar.R
+import org.briarproject.briar.android.Localizer
+import org.briarproject.briar.api.connector.ConnectorRoomDirectory.Entry
+import org.briarproject.briar.api.matrix.MatrixHomeserverDiscoveryClient
+import org.briarproject.briar.matrix.MatrixAuthSessionImpl
+import org.briarproject.briar.matrix.MatrixRoomConnector
+import org.briarproject.briar.matrix.ReflectiveMatrixHomeserverDiscoveryClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.matrix.rustcomponents.sdk.FakeMatrixSdkState
+import org.matrix.rustcomponents.sdk.PublicRoomJoinRule
+import org.matrix.rustcomponents.sdk.RoomDescription
+import org.mockito.Mockito.mock
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.util.concurrent.Executor
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class MatrixRoomDirectoryTest {
+	private val client = ReflectiveMatrixHomeserverDiscoveryClient()
+	private val session = MatrixAuthSessionImpl(
+		object : MatrixHomeserverDiscoveryClient {
+			override fun discover(serverName: String) =
+				MatrixHomeserverDiscoveryClient.DiscoveryResult.Resolved("https://matrix.example.org")
+		},
+		client,
+	)
+	private val connector =
+		MatrixRoomConnector(client, session, client, client, mock(Clock::class.java))
+
+	/** Runs at once unless [held], which keeps work queued as if still in flight. */
+	private var held = false
+	private val queue = mutableListOf<Runnable>()
+	private val direct = Executor { it.run() }
+	private val model = MatrixSetupViewModel(
+		session,
+		{ if (held) queue.add(it) else it.run() },
+		true,
+		direct,
+		prepareDirectorySearch = connector::prepareDirectorySearch,
+	)
+
+	@After fun reset() {
+		client.close()
+		FakeMatrixSdkState.reset()
+	}
+
+	private fun signIn() {
+		model.start()
+		idle()
+		model.submitHomeserver("example.org")
+		idle()
+		model.submitCredentials("alice", "password")
+		idle()
+	}
+
+	private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+	private fun rooms() = model.directory.value!!.rooms
+
+	private fun <T> getField(owner: Class<*>, target: Any, name: String): T {
+		val field = owner.getDeclaredField(name).apply { isAccessible = true }
+		@Suppress("UNCHECKED_CAST")
+		return field.get(target) as T
+	}
+
+	@Test fun `searches one bounded page of rooms that can be joined`() {
+		assertNull(connector.prepareDirectorySearch())
+		signIn()
+		FakeMatrixSdkState.directoryRooms = listOf(
+			RoomDescription("!knock:example.org", joinRule = PublicRoomJoinRule.KNOCK),
+			RoomDescription("!invite:example.org", joinRule = PublicRoomJoinRule.INVITE),
+		) + (1..30).map { RoomDescription("!$it:example.org", joinedMembers = 3uL) }
+
+		model.searchDirectory("  cats  ")
+
+		assertEquals(listOf(Triple("cats", 20, null)), FakeMatrixSdkState.directorySearches)
+		assertEquals((1..18).map { "!$it:example.org" }, rooms()!!.map { it.roomId })
+		assertEquals(3L, rooms()!!.first().memberCount)
+		assertTrue(FakeMatrixSdkState.directoryCancelCount > 0)
+	}
+
+	@Test fun `blank queries do not browse and no results differs from failure`() {
+		signIn()
+		model.searchDirectory("   ")
+		assertTrue(FakeMatrixSdkState.directorySearches.isEmpty())
+
+		model.searchDirectory("nothing")
+		assertEquals(emptyList<Entry>(), rooms())
+
+		FakeMatrixSdkState.directoryError = IllegalStateException("offline")
+		model.searchDirectory("nothing")
+		assertNull(rooms())
+		assertEquals(false, model.directory.value!!.searching)
+	}
+
+	@Test fun `a newer query replaces one still in flight`() {
+		signIn()
+		FakeMatrixSdkState.directoryRooms = listOf(RoomDescription("!a:example.org"))
+		held = true
+		model.searchDirectory("old")
+		model.searchDirectory("new")
+
+		queue.removeAt(0).run()
+		assertEquals(MatrixDirectoryState("new", searching = true), model.directory.value)
+		queue.removeAt(0).run()
+
+		assertEquals("new", model.directory.value!!.query)
+		assertEquals(listOf("new"), FakeMatrixSdkState.directorySearches.map { it.first })
+	}
+
+	@Test fun `session loss clears results and drops a search in flight`() {
+		signIn()
+		val prepared = connector.prepareDirectorySearch()!!
+		held = true
+		model.searchDirectory("cats")
+		model.clearDirectorySearch()
+		queue.removeAt(0).run()
+		assertEquals(MatrixDirectoryState(), model.directory.value)
+
+		session.logout()
+		assertNull(prepared.search("cats", 20))
+		assertTrue(FakeMatrixSdkState.directorySearches.isEmpty())
+	}
+
+	@Test fun `hostile listed text cannot add lines or hide the address`() {
+		assertEquals("Safe room @a:b", directoryText(" Safe\n\troom\u2028\u202E @a:b\u0007"))
+		assertNull(directoryText("\u200B\u202E "))
+		assertEquals("a".repeat(100) + "…", directoryText("a".repeat(10_000)))
+		val room = Entry("!id:example.org", "#ok:example.org", null, null, 1)
+		assertEquals("#ok:example.org", directoryDestination(room))
+		val spoofed = room.copy(alias = "#ok\u202E:example.org")
+		assertEquals("!id:example.org", directoryDestination(spoofed))
+		assertNull(directoryDestination(spoofed.copy(roomId = "not a room")))
+	}
+
+	@Test fun `results survive rotation and a tap asks before joining`() {
+		signIn()
+		FakeMatrixSdkState.directoryRooms = listOf(
+			RoomDescription("!a:example.org", name = "Cats\nAdmin", alias = "#cats:example.org"),
+		)
+		model.searchDirectory("cats")
+		val app = RuntimeEnvironment.getApplication()
+		app.setTheme(R.style.BriarTheme)
+		Localizer.initialize(app.getSharedPreferences("test", 0))
+		fun activity(): MatrixSetupActivity {
+			val activity = Robolectric.buildActivity(MatrixSetupActivity::class.java).get()
+			activity.setTheme(R.style.BriarTheme)
+			getField<SavedStateRegistryController>(
+				ComponentActivity::class.java,
+				activity,
+				"mSavedStateRegistryController",
+			).performRestore(null)
+			val fragments =
+				getField<FragmentController>(FragmentActivity::class.java, activity, "mFragments")
+			fragments.attachHost(null)
+			fragments.dispatchCreate()
+			fragments.dispatchActivityCreated()
+			fragments.dispatchStart()
+			fragments.dispatchResume()
+			val lifecycle = activity.lifecycle as LifecycleRegistry
+			lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+			activity.bindSetupUi(model)
+			idle()
+			return activity
+		}
+		activity()
+		val rotated = activity()
+
+		val query = rotated.findViewById<android.widget.EditText>(R.id.matrixDirectoryQuery)
+		assertEquals("cats", query.text.toString())
+		val results = rotated.findViewById<android.widget.LinearLayout>(R.id.matrixDirectoryResults)
+		assertEquals(1, results.childCount)
+		val button = results.getChildAt(0) as android.widget.Button
+		assertEquals("Cats Admin\n#cats:example.org\n1 member", button.text.toString())
+		button.performClick()
+		idle()
+		val dialog = rotated.supportFragmentManager
+			.findFragmentByTag(MatrixJoinRoomDialogFragment.TAG)
+		assertEquals("#cats:example.org", dialog!!.requireArguments().getString("destination"))
+		assertEquals(0, FakeMatrixSdkState.joinCalls)
+
+		session.logout()
+		model.searchDirectory("cats")
+		idle()
+		assertEquals(0, results.childCount)
+		assertEquals("", query.text.toString())
+	}
+}

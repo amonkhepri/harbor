@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_directory_query">Search public rooms</string>
+	<string name="matrix_directory_search">Search directory</string>
+	<string name="matrix_directory_query_required">Enter a search term</string>
+	<string name="matrix_directory_searching">Searching the room directory…</string>
+	<string name="matrix_directory_failed">Couldn\'t search the room directory. Try again.</string>
+	<string name="matrix_directory_no_results">No public rooms found</string>
+	<plurals name="matrix_directory_results">
+		<item quantity="one">%d room found. Tap it to join.</item>
+		<item quantity="other">%d rooms found. Tap one to join.</item>
+	</plurals>
+	<plurals name="matrix_directory_members">
+		<item quantity="one">%d member</item>
+		<item quantity="other">%d members</item>
+	</plurals>
+</resources>

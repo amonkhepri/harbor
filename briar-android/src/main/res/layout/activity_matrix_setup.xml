@@ -124,6 +124,36 @@
 			android:text="@string/matrix_join_room"
 			android:visibility="gone" />
 		<EditText
+			android:id="@+id/matrixDirectoryQuery"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:hint="@string/matrix_directory_query"
+			android:inputType="textNoSuggestions"
+			android:imeOptions="actionSearch|flagNoPersonalizedLearning"
+			android:importantForAutofill="no"
+			android:maxLength="100"
+			android:saveEnabled="false"
+			android:singleLine="true"
+			android:visibility="gone" />
+		<Button
+			android:id="@+id/matrixDirectorySearch"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_directory_search"
+			android:visibility="gone" />
+		<TextView
+			android:id="@+id/matrixDirectoryStatus"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:accessibilityLiveRegion="polite"
+			android:visibility="gone" />
+		<LinearLayout
+			android:id="@+id/matrixDirectoryResults"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:orientation="vertical"
+			android:visibility="gone" />
+		<EditText
 			android:id="@+id/matrixGroupName"
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"

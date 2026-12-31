@@ -1,5 +1,6 @@
 package org.briarproject.briar.matrix
 
+import org.briarproject.briar.api.connector.ConnectorRoomDirectory
 import org.briarproject.briar.api.connector.ConnectorReplyReference
 import org.briarproject.briar.api.connector.ConnectorMessageReporter
 import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResult
@@ -133,6 +134,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	ConnectorRoomTopicEditor,
 	ConnectorPinnedMessages,
 	ConnectorRoomSuccessor,
+	ConnectorRoomDirectory,
 	ConnectorMessageReporter,
 	ConnectorUserIgnorer {
 
@@ -2280,6 +2282,86 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				false
 			}
 		}
+	}
+
+	override fun prepareDirectorySearch(): ConnectorRoomDirectory.PreparedSearch? {
+		val (generation, client) = synchronized(this) {
+			val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+			generation to (loginClient ?: return null)
+		}
+		return object : ConnectorRoomDirectory.PreparedSearch {
+			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
+
+			// Not under the client monitor, so a slow directory cannot stall other calls.
+			override fun search(query: String, limit: Int) = if (isCurrent()) {
+				searchDirectory(client, query, limit)?.takeIf { isCurrent() }
+			} else {
+				null
+			}
+		}
+	}
+
+	private fun searchDirectory(
+		client: Any,
+		query: String,
+		limit: Int,
+	): List<ConnectorRoomDirectory.Entry>? {
+		var search: Any? = null
+		var task: Any? = null
+		return try {
+			val directory = client.javaClass.getMethod("roomDirectorySearch").invoke(client)
+			search = directory
+			// search(filter, batchSize: UInt, viaServerName) fetches the first page only.
+			invokeValue(
+				checkNotNull(directory),
+				"search-Yuhug_o",
+				arrayOf(String::class.java, Int::class.javaPrimitiveType!!, String::class.java),
+				arrayOf(query, limit, null),
+			)
+			// The listener is first called with a reset to everything loaded, even if nothing.
+			val loaded = AtomicReference<List<Any?>>()
+			val delivered = CountDownLatch(1)
+			val listenerClass = Class.forName(DIRECTORY_LISTENER_CLASS_NAME)
+			val listener = createTimelineListener(listenerClass) { updates ->
+				val first = (updates as? List<*>)?.firstOrNull() ?: return@createTimelineListener
+				val values = first.javaClass.getMethod("getValues").invoke(first) as List<*>
+				if (loaded.compareAndSet(null, values)) delivered.countDown()
+			}
+			task = invokeCloseableValue(
+				directory,
+				"results",
+				arrayOf(listenerClass),
+				arrayOf(listener),
+				::cancelAndCloseQuietly,
+			)
+			if (!delivered.await(discoveryTimeoutMs, TimeUnit.MILLISECONDS)) return null
+			loaded.get().take(limit).mapNotNull { it?.let(::directoryEntry) }
+		} catch (_: InterruptedException) {
+			Thread.currentThread().interrupt()
+			null
+		} catch (e: Exception) {
+			if (isUnauthorized(e)) handleSessionExpired()
+			null
+		} catch (_: LinkageError) {
+			null
+		} finally {
+			cancelAndCloseQuietly(task)
+			closeQuietly(search)
+		}
+	}
+
+	/** Null for rooms that joining directly cannot enter. */
+	private fun directoryEntry(room: Any): ConnectorRoomDirectory.Entry? {
+		fun read(getter: String) = room.javaClass.getMethod(getter).invoke(room)
+		val joinRule = (read("getJoinRule") as? Enum<*>)?.name
+		if (joinRule == "KNOCK" || joinRule == "INVITE") return null
+		return ConnectorRoomDirectory.Entry(
+			roomId = read("getRoomId") as String,
+			alias = read("getAlias") as? String,
+			name = read("getName") as? String,
+			topic = read("getTopic") as? String,
+			memberCount = read("getJoinedMembers-s-VKNKU") as Long,
+		)
 	}
 
 	override fun prepareJoinRoom(identifier: String): (() -> Boolean)? {
@@ -5057,6 +5139,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		const val SESSION_DELEGATE_FACTORY_CLASS_NAME =
 			"org.briarproject.briar.matrix.DirectMatrixClientSessionDelegateFactory"
 		const val TIMELINE_LISTENER_CLASS_NAME = "org.matrix.rustcomponents.sdk.TimelineListener"
+		const val DIRECTORY_LISTENER_CLASS_NAME =
+			"org.matrix.rustcomponents.sdk.RoomDirectorySearchEntriesListener"
 		const val CREATE_ROOM_PARAMETERS_CLASS_NAME =
 			"org.matrix.rustcomponents.sdk.CreateRoomParameters"
 		const val ROOM_VISIBILITY_CLASS_NAME =
