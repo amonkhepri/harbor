@@ -144,6 +144,7 @@ class RoomInfo(
 	val joinedMembersCount: ULong = 0uL,
 	val isFavourite: Boolean = false,
 	val successorRoom: SuccessorRoom? = null,
+	val numUnreadMentions: ULong = 0uL,
 ) {
 	fun destroy() {
 		FakeMatrixSdkState.roomInfoDestroyCount++
@@ -189,6 +190,7 @@ class Room(
 			joinedMembersCount ?: 0uL,
 			roomId in FakeMatrixSdkState.favouriteRooms,
 			FakeMatrixSdkState.successorRooms[roomId]?.let(::SuccessorRoom),
+			FakeMatrixSdkState.unreadMentions[roomId] ?: 0uL,
 		)
 	}
 
@@ -1827,6 +1829,7 @@ object FakeMatrixSdkState {
 	var typingOperation: suspend (Boolean) -> Unit = {}
 	val markedUnreadRooms = mutableMapOf<String, Boolean>()
 	val favouriteRooms = mutableSetOf<String>()
+	val unreadMentions = mutableMapOf<String, ULong>()
 	val favouriteWrites = mutableListOf<Triple<String, Boolean, Double?>>()
 	var favouriteFailureToThrow: Exception? = null
 	var favouriteSyncDelayed = false
@@ -2094,6 +2097,7 @@ object FakeMatrixSdkState {
 		markedUnreadRooms.clear()
 		markAsReadFailingRooms.clear()
 		favouriteRooms.clear()
+		unreadMentions.clear()
 		favouriteWrites.clear()
 		favouriteFailureToThrow = null
 		favouriteSyncDelayed = false

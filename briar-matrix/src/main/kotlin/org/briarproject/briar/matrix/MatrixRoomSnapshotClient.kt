@@ -75,4 +75,5 @@ data class MatrixRoomSnapshot(
 	val memberCount: Int? = null,
 	val canonicalAlias: String? = null,
 	val isFavourite: Boolean? = null,
+	val unreadMentionCount: Int? = null,
 )

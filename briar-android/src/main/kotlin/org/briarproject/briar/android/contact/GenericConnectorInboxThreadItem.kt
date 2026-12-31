@@ -27,6 +27,7 @@ data class GenericConnectorInboxThreadItem(
 	override val isMuted: Boolean? = null,
 	override val previewSenderLabel: String? = null,
 	override val isFavourite: Boolean? = null,
+	override val unreadMentionCount: Int? = null,
 ) : ConnectorInboxThreadItem {
 
 	constructor(thread: ConnectorThread, isMuted: Boolean? = null) : this(
@@ -45,6 +46,7 @@ data class GenericConnectorInboxThreadItem(
 		isMuted,
 		thread.latestSenderLabel,
 		thread.isFavourite,
+		thread.unreadMentionCount,
 	)
 }
 

@@ -120,6 +120,7 @@ class InboxThreadAdapter(private val listener: OnInboxThreadClickListener) :
 					i1.previewText == t2.previewText &&
 					i1.unreadCount == t2.unreadCount &&
 					i1.isMarkedUnread == t2.isMarkedUnread &&
+					i1.unreadMentionCount == t2.unreadMentionCount &&
 					i1.isInvited == t2.isInvited &&
 					i1.isDirect == t2.isDirect &&
 					i1.isMuted == t2.isMuted &&

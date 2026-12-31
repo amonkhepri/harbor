@@ -369,6 +369,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 				memberCount = snapshot.memberCount,
 				canonicalAlias = snapshot.canonicalAlias,
 				isFavourite = snapshot.isFavourite,
+				unreadMentionCount = snapshot.unreadMentionCount,
 			)
 		}
 

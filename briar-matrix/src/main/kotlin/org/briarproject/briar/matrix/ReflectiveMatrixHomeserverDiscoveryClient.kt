@@ -1735,6 +1735,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				memberCount = info.memberCount,
 				canonicalAlias = readCanonicalAlias(room),
 				isFavourite = info.isFavourite,
+				unreadMentionCount = info.unreadMentionCount,
 			)
 		}
 	} catch (e: InvocationTargetException) {
@@ -1814,11 +1815,22 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		null
 	}
 
+	/** Like the message count, an unsigned value with the sign bit set maps to null. */
+	private fun readUnreadMentionCount(info: Any): Int? = try {
+		val count = info.javaClass.getMethod("getNumUnreadMentions-s-VKNKU").invoke(info) as? Number
+		count?.toLong()?.takeIf { it >= 0 }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()
+	} catch (e: ReflectiveOperationException) {
+		null
+	} catch (e: LinkageError) {
+		null
+	}
+
 	private class JoinedInfo(
 		val unreadCount: Int? = null,
 		val isMarkedUnread: Boolean? = null,
 		val memberCount: Int? = null,
 		val isFavourite: Boolean? = null,
+		val unreadMentionCount: Int? = null,
 	)
 
 	private fun readJoinedInfo(room: Any): JoinedInfo {
@@ -1844,6 +1856,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				roomInfo.javaClass.getMethod("isMarkedUnread").invoke(roomInfo) as? Boolean,
 				readMemberCountFromInfo(roomInfo),
 				roomInfo.javaClass.getMethod("isFavourite").invoke(roomInfo) as? Boolean,
+				readUnreadMentionCount(roomInfo),
 			)
 		} catch (e: Exception) {
 			JoinedInfo()

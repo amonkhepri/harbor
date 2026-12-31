@@ -23,6 +23,8 @@ data class ConnectorThread(
 	val latestSenderLabel: String? = null,
 	/** Null when unknown. */
 	val isFavourite: Boolean? = null,
+	/** Unread messages mentioning the user, null when unknown. */
+	val unreadMentionCount: Int? = null,
 )
 
 enum class ConnectorMediaKind {

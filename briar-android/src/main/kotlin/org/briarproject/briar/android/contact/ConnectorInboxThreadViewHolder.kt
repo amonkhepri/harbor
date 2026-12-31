@@ -72,6 +72,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 	private val badge: TextView = view.findViewById(R.id.connectorThreadBadge)
 	private val preview: TextView = view.findViewById(R.id.connectorThreadPreview)
 	internal val unreadBadge: TextView = view.findViewById(R.id.connectorThreadUnreadBadge)
+	private val mentionMarker: TextView = view.findViewById(R.id.connectorThreadMentionMarker)
 	internal var copyMenu: PopupMenu? = null
 		private set
 	internal var discardDraftDialog: AlertDialog? = null
@@ -234,6 +235,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			unreadBadge.text = ""
 			unreadBadge.contentDescription = null
 		}
+		bindMentionMarker(item)
 		val previousRoomId = boundItem?.connectorThreadId
 		boundItem = item
 		val hasDraft = bindPreview(item)
@@ -253,6 +255,17 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			onToggleFavourite,
 			canToggleFavourite,
 		)
+	}
+
+	/** Shown for muted rooms too: muting does not make a mention less relevant to the reader. */
+	private fun bindMentionMarker(item: ConnectorInboxThreadItem) {
+		val count = item.unreadMentionCount?.takeIf {
+			!item.isInvited && item.connectorSource.id == ConnectorSources.MATRIX_ID && it > 0
+		}
+		mentionMarker.visibility = if (count == null) View.GONE else View.VISIBLE
+		mentionMarker.contentDescription = count?.let {
+			mentionMarker.resources.getQuantityString(R.plurals.matrix_inbox_unread_mentions, it, it)
+		}
 	}
 
 	private fun bindPreview(item: ConnectorInboxThreadItem): Boolean {

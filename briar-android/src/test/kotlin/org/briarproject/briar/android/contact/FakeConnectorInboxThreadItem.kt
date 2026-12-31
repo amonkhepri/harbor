@@ -18,4 +18,5 @@ internal data class FakeConnectorInboxThreadItem(
 	override val isDirect: Boolean? = null,
 	override val previewMediaKind: ConnectorMediaKind? = null,
 	override val isMuted: Boolean? = null,
+	override val unreadMentionCount: Int? = null,
 ) : ConnectorInboxThreadItem

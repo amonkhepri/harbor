@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_inbox_mention_marker" translatable="false">\@</string>
+	<plurals name="matrix_inbox_unread_mentions">
+		<item quantity="one">%d unread mention</item>
+		<item quantity="other">%d unread mentions</item>
+	</plurals>
+</resources>

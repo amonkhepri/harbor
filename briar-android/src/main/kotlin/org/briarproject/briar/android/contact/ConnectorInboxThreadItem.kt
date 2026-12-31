@@ -26,6 +26,9 @@ interface ConnectorInboxThreadItem : InboxThreadItem {
 	val isMarkedUnread: Boolean?
 		get() = null
 
+	val unreadMentionCount: Int?
+		get() = null
+
 	val isDirect: Boolean?
 		get() = null
 
