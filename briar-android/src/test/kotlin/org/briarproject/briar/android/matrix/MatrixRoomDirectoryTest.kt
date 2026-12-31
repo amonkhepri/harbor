@@ -21,6 +21,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.matrix.rustcomponents.sdk.ClientException
 import org.matrix.rustcomponents.sdk.FakeMatrixSdkState
 import org.matrix.rustcomponents.sdk.PublicRoomJoinRule
 import org.matrix.rustcomponents.sdk.RoomDescription
@@ -134,7 +135,7 @@ class MatrixRoomDirectoryTest {
 		}
 	}
 
-	@Test fun `a search still running delays no newer query, join or sign-out`() {
+	@Test fun `a slow search delays nothing and cannot expire a newer session`() {
 		signIn()
 		val finishOld = startSlowSearch()
 		model.searchDirectory("new")
@@ -149,7 +150,10 @@ class MatrixRoomDirectoryTest {
 		val finishLast = startSlowSearch()
 		model.logout(true)
 		idle()
+		signIn()
+		FakeMatrixSdkState.directoryError = ClientException.Generic("M_UNKNOWN_TOKEN", "expired")
 		finishLast()
+		assertEquals("READY", session.getSnapshot().authState.name)
 		assertEquals(MatrixDirectoryState(), model.directory.value)
 		assertNull(prepared.search("cats", 20))
 	}
@@ -167,9 +171,8 @@ class MatrixRoomDirectoryTest {
 
 	@Test fun `results survive rotation and a tap asks before joining`() {
 		signIn()
-		FakeMatrixSdkState.directoryRooms = listOf(
-			RoomDescription("!a:example.org", name = "Cats\nAdmin", alias = "#cats:example.org"),
-		)
+		val cats = RoomDescription("!a:example.org", "Cats\nAdmin", alias = "#cats:example.org")
+		FakeMatrixSdkState.directoryRooms = listOf(cats)
 		model.searchDirectory("cats")
 		val app = RuntimeEnvironment.getApplication()
 		app.setTheme(R.style.BriarTheme)

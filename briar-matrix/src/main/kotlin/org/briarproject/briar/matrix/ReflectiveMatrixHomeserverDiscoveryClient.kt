@@ -2293,11 +2293,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
 
 			// Not under the client monitor, so a slow directory cannot stall other calls.
-			override fun search(query: String, limit: Int) = if (isCurrent()) {
-				searchDirectory(client, query, limit)?.takeIf { isCurrent() }
-			} else {
-				null
-			}
+			override fun search(query: String, limit: Int) = takeIf { isCurrent() }
+				?.run { searchDirectory(client, query, limit, ::isCurrent)?.takeIf { isCurrent() } }
 		}
 	}
 
@@ -2305,6 +2302,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		client: Any,
 		query: String,
 		limit: Int,
+		isCurrent: () -> Boolean,
 	): List<ConnectorRoomDirectory.Entry>? {
 		var search: Any? = null
 		var task: Any? = null
@@ -2340,7 +2338,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			Thread.currentThread().interrupt()
 			null
 		} catch (e: Exception) {
-			if (isUnauthorized(e)) handleSessionExpired()
+			if (isCurrent() && isUnauthorized(e)) handleSessionExpired()
 			null
 		} catch (_: LinkageError) {
 			null

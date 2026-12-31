@@ -1152,9 +1152,9 @@ class Client internal constructor(
 
 	fun encryption(): Encryption = clientEncryption
 
-	@Suppress("UNUSED_PARAMETER")
 	fun roomDirectorySearch() = RoomDirectorySearch()
 
+	@Suppress("UNUSED_PARAMETER")
 	suspend fun joinRoomByIdOrAlias(identifier: String, servers: List<String>): Room {
 		FakeMatrixSdkState.joinCalls++
 		if (FakeMatrixSdkState.joinFails) throw ClientException.Generic("denied", "private response")
