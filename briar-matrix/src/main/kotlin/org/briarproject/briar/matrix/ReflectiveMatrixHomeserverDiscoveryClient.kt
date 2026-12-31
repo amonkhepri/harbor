@@ -2285,16 +2285,16 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	}
 
 	override fun prepareDirectorySearch(): ConnectorRoomDirectory.PreparedSearch? {
-		val (generation, client) = synchronized(this) {
-			val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
-			generation to (loginClient ?: return null)
-		}
+		// Called on the main thread: the client monitor, held across network calls, waits.
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		val monitor: Any = this
 		return object : ConnectorRoomDirectory.PreparedSearch {
 			override fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
 
-			// Not under the client monitor, so a slow directory cannot stall other calls.
-			override fun search(query: String, limit: Int) = takeIf { isCurrent() }
-				?.run { searchDirectory(client, query, limit, ::isCurrent)?.takeIf { isCurrent() } }
+			// The monitor only guards reading the client; a slow directory must not hold it.
+			override fun search(query: String, limit: Int) =
+				synchronized(monitor) { loginClient.takeIf { isCurrent() } }
+					?.let { searchDirectory(it, query, limit, ::isCurrent) }?.takeIf { isCurrent() }
 		}
 	}
 

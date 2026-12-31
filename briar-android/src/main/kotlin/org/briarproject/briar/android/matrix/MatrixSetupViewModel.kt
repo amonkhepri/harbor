@@ -145,13 +145,8 @@ internal class MatrixSetupViewModel(
 	/** Apart from [state] and its serial [executor]: a slow search must not delay anything. */
 	fun searchDirectory(query: String) {
 		val trimmed = query.trim()
-		if (!enabled ||
-			trimmed.isEmpty() ||
-			state.value?.busy == true ||
-			currentStep() != MatrixSetupStep.READY
-		) {
-			return
-		}
+		val ready = state.value?.busy != true && currentStep() == MatrixSetupStep.READY
+		if (!enabled || trimmed.isEmpty() || !ready) return
 		val attempt = directoryAttempt.incrementAndGet()
 		val prepared = runCatching { prepareDirectorySearch() }.getOrNull()
 		mutableDirectory.value = MatrixDirectoryState(trimmed, searching = true)
@@ -177,9 +172,8 @@ internal class MatrixSetupViewModel(
 
 	fun clearDirectorySearch() {
 		directoryAttempt.incrementAndGet()
-		if (directory.value != MatrixDirectoryState()) {
-			mutableDirectory.value = MatrixDirectoryState()
-		}
+		val none = MatrixDirectoryState()
+		if (directory.value != none) mutableDirectory.value = none
 	}
 
 	fun createGroup(name: String) {

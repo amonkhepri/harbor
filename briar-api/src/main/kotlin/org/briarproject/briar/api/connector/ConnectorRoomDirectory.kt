@@ -8,10 +8,7 @@ interface ConnectorRoomDirectory {
 	interface PreparedSearch {
 		fun isCurrent(): Boolean
 
-		/**
-		 * Returns the first page only, at most [limit] rooms; null on failure or session loss.
-		 * Blocks on the network. The [query] must never be logged.
-		 */
+		/** First page only, up to [limit]; null on failure. Blocks. Never log the [query]. */
 		fun search(query: String, limit: Int): List<Entry>?
 	}
 

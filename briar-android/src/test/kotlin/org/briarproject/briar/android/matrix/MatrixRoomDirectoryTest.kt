@@ -158,6 +158,20 @@ class MatrixRoomDirectoryTest {
 		assertNull(prepared.search("cats", 20))
 	}
 
+	@Test fun `a busy client does not block the thread that asks to search`() {
+		signIn()
+		inBackground = true
+		val release = CountDownLatch(1)
+		val holder = thread { synchronized(client) { release.await(10, TimeUnit.SECONDS) } }
+		while (holder.state != Thread.State.TIMED_WAITING) Thread.sleep(1)
+		model.searchDirectory("cats")
+		assertEquals("waited for the client", Thread.State.TIMED_WAITING, holder.state)
+		release.countDown()
+		worker!!.join(10_000)
+		idle()
+		assertEquals(emptyList<Entry>(), rooms())
+	}
+
 	@Test fun `hostile listed text cannot add lines or hide the address`() {
 		assertEquals("Safe room @a:b", directoryText(" Safe\n\troom\u2028\u202E @a:b\u0007"))
 		assertNull(directoryText("\u200B\u202E "))

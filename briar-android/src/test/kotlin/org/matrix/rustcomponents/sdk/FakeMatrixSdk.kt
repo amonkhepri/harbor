@@ -1687,11 +1687,8 @@ class SyncResponseV2
 enum class PublicRoomJoinRule { PUBLIC, KNOCK, INVITE }
 
 data class RoomDescription(
-	val roomId: String,
-	val name: String? = null,
-	val topic: String? = null,
-	val alias: String? = null,
-	val joinRule: PublicRoomJoinRule? = PublicRoomJoinRule.PUBLIC,
+	val roomId: String, val name: String? = null, val topic: String? = null,
+	val alias: String? = null, val joinRule: PublicRoomJoinRule? = PublicRoomJoinRule.PUBLIC,
 	val joinedMembers: ULong = 1uL,
 )
 

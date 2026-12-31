@@ -349,11 +349,8 @@ class MatrixSetupActivity : BriarActivity() {
 			button.text = directoryLabel(destination, room)
 			button.setOnClickListener {
 				val current = model.state.value
-				if (current?.busy == false &&
-					current.snapshot?.let(::setupStep) == MatrixSetupStep.READY
-				) {
-					showJoinConfirmation(destination)
-				}
+				val ready = current?.snapshot?.let(::setupStep) == MatrixSetupStep.READY
+				if (ready && current?.busy == false) showJoinConfirmation(destination)
 			}
 			directoryResults.addView(button)
 		}
