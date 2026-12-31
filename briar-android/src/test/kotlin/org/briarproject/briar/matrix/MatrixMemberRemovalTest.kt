@@ -137,13 +137,15 @@ class MatrixMemberRemovalTest {
 		val ok = DialogInterface.BUTTON_POSITIVE
 		repeat(2) { act.activeInviteDialog!!.getButton(ok).performClick().also { idle() } }
 		assertTrue(rows(view).any { it.tag == "@carol:ex" } && rows(view).none { it.tag == alice })
-		// Bob left elsewhere while the roster was open.
 		val left = RoomMember(bob, "Bob", MembershipState.Leave)
 		sdk.roomMembersByRoom = mapOf(room to roster - roster[2] + left)
 		assertEquals("Bob · $bob is no longer in this room", remove(view, bob))
 		assertTrue(rows(view).none { it.tag == bob })
-		sdk.roomMembersByRoom = mapOf(room to roster)
-		view = openRoster()
+		sdk.roomMembersByRoom = mapOf(room to roster + (1..50).map { RoomMember("@z$it:ex", "Z$it") })
+		assertTrue(rows(openRoster()).none { it.tag == alice } && "Alice" !in suggested())
+		org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(1))
+		view = openRoster() // Rejoined elsewhere: the filter has expired.
+		assertTrue(rows(view).any { it.tag == alice } && "Alice" in suggested())
 		sync = false
 		select(view, bob)
 		view.remove.performClick()
@@ -154,10 +156,8 @@ class MatrixMemberRemovalTest {
 		queue.removeLast().run()
 		idle()
 		assertEquals(4, sdk.kickedUsers.size) // Three failures and Alice; never Bob.
-		assertEquals(
-			act.getString(R.string.matrix_member_remove_session_lost, "Bob · $bob"),
-			ShadowToast.getTextOfLatestToast(),
-		)
+		val lost = act.getString(R.string.matrix_member_remove_session_lost, "Bob · $bob")
+		assertEquals(lost, ShadowToast.getTextOfLatestToast())
 		assertFalse(act.activeMembersDialog?.isShowing == true)
 	}
 }

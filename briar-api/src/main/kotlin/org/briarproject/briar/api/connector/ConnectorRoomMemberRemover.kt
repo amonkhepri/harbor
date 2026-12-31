@@ -6,9 +6,7 @@ interface ConnectorRoomMemberRemover {
 
 	interface PreparedRemoval {
 		fun isCurrent(): Boolean
-
 		fun canRemove(): Boolean
-
 		fun remove(userId: String): RemoveResult
 	}
 

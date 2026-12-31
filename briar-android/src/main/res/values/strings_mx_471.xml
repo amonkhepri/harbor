@@ -1,4 +1,3 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
 	<string name="matrix_member_remove_action">Remove from room</string>
 	<string name="matrix_member_remove_confirm">Remove %1$s from this room?</string>

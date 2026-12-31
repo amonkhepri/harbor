@@ -954,7 +954,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var mentionMembersLoading = false
 	private var mentionRoster: Pair<PreparedMembers, List<Pair<Member, String>>>? = null
 	private var mentionFailed: Pair<PreparedMembers, Int>? = null
-	private val unsynced = mutableSetOf<Pair<String, String>>() // Removed (room, user ID).
+	private val unsynced = mutableMapOf<Pair<String, String>, Long>() // Removed member to expiry.
 	private val mentionWatcher = object : android.text.SpanWatcher {
 		override fun onSpanAdded(t: Spannable, w: Any, s: Int, e: Int) = onMentionSpan(t, w)
 		override fun onSpanRemoved(t: Spannable, w: Any, s: Int, e: Int) = Unit
@@ -2366,9 +2366,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		return if (valid) start..end else null
 	}
 
+	private fun hidden(room: String, userId: String) =
+		(unsynced[room to userId] ?: 0) > android.os.SystemClock.elapsedRealtime()
+
 	private fun updateMentionSuggestions(allowLoad: Boolean = true) {
 		val range = activeMentionRange() ?: return hideMentionSuggestions(clearFailed = true)
-		mentionRoster?.let { (prepared, members) ->
+		mentionRoster?.let { (prepared, all) ->
+			val members = all.filterNot { hidden(threadId, it.first.userId) }
 			when {
 				!prepared.isCurrent() -> resetMentionSuggest()
 				members.isEmpty() -> return hideMentionSuggestions()
@@ -2399,7 +2403,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				return@runOnUiThread hideMentionSuggestions()
 			}
 			mentionFailed = null
-			mentionRoster = prepared to members.filterNot { room to it.first.userId in unsynced }
+			mentionRoster = prepared to members
 			updateMentionSuggestions(allowLoad = false)
 		}
 		runCatching {
@@ -2899,10 +2903,8 @@ class ConnectorConversationActivity : BriarActivity() {
 						dialog.dismiss()
 						return@runOnUiThread
 					}
-					val listed = page?.takeUnless { it.hasMore }?.members?.map { room to it.userId }
-					if (listed != null) unsynced.removeAll { it.first == room && it !in listed }
 					val shown =
-						page?.copy(members = page.members.filterNot { room to it.userId in unsynced })
+						page?.copy(members = page.members.filterNot { hidden(room, it.userId) })
 					loadedPage = shown
 					loadedIgnored = ignored
 					if (shown == null) {
@@ -3035,7 +3037,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				openRoomInvite(inviter, loadedPage?.members.orEmpty(), ownUserId) { busy, invited ->
 					invitePending = busy
 					val back = invited?.let(::normalizeMatrixUserId)
-					unsynced.removeAll { it.first == room && normalizeMatrixUserId(it.second) == back }
+					unsynced.keys.removeAll { it.first == room && normalizeMatrixUserId(it.second) == back }
 					if (invited != null && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
 					if (dialog.isShowing) updateMemberActions(content.selectedMember)
 				}
@@ -3069,7 +3071,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (ownUserId == null || ignoreTargetId(member) == null) return@onAction
 				openMemberRemoveConfirm(remover, member) { busy, result ->
 					removePending = busy
-					if (result == RemoveResult.REMOVED) unsynced.add(room to member.userId)
+					val expiry = android.os.SystemClock.elapsedRealtime() + 60_000 // Sync catch-up.
+					if (result == RemoveResult.REMOVED) unsynced[room to member.userId] = expiry
 					val stale = result == RemoveResult.REMOVED || result == RemoveResult.NOT_MEMBER
 					if (stale) resetMentionSuggest()
 					if (stale && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
