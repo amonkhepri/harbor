@@ -90,10 +90,8 @@ internal class ContactListViewModel @Inject constructor(
 	private class ConfirmedFavourite(
 		val value: Boolean,
 		val settlesOnMatch: Boolean,
-		val isCurrent: () -> Boolean,
-	) {
-		val expiresAt = SystemClock.elapsedRealtime() + CONFIRMED_FAVOURITE_MS
-	}
+		val isLive: () -> Boolean,
+	)
 
 	private val confirmedFavourites = ConcurrentHashMap<String, ConfirmedFavourite>()
 
@@ -191,23 +189,13 @@ internal class ContactListViewModel @Inject constructor(
 
 	private fun withConfirmedFavourites(items: List<ConnectorInboxThreadItem>) = items.map {
 		val item = it as? GenericConnectorInboxThreadItem
-		if (item == null || item.isInvited || item.connectorSource != ConnectorSources.MATRIX) {
-			return@map it
-		}
+		if (item?.isFavourite == null || item.connectorSource != ConnectorSources.MATRIX) return@map it
 		val confirmed = confirmedFavourites[item.connectorThreadId] ?: return@map it
-		if (SystemClock.elapsedRealtime() < confirmed.expiresAt && confirmed.isCurrent()) {
+		if (confirmed.isLive()) {
 			item.copy(isFavourite = confirmed.value)
 		} else {
 			confirmedFavourites.remove(item.connectorThreadId, confirmed)
 			it
-		}
-	}
-
-	/** Takes values as read from the SDK, never as published. */
-	private fun settleConfirmedFavourite(roomId: String, loaded: Boolean?) {
-		val confirmed = confirmedFavourites[roomId] ?: return
-		if (confirmed.settlesOnMatch && confirmed.value == loaded) {
-			confirmedFavourites.remove(roomId, confirmed)
 		}
 	}
 
@@ -224,7 +212,6 @@ internal class ContactListViewModel @Inject constructor(
 		ignoreObservations.forEach { it.close() }
 		pendingMarkUnread.clear()
 		pendingMuteToggle.clear()
-		pendingFavourite.clear()
 		roomObservers.close()
 		matrixNotifications.close()
 	}
@@ -238,10 +225,9 @@ internal class ContactListViewModel @Inject constructor(
 
 	private var acceptingInvitation = false
 
-	// Shared by Mark read, Mark unread and Leave, so one room never has two in flight.
+	// Shared by Mark read, Mark unread, Favourite and Leave, so one room never has two in flight.
 	private val pendingMarkUnread = HashMap<String, () -> Boolean>()
 	private val pendingMuteToggle = HashMap<String, () -> Boolean>()
-	private val pendingFavourite = HashMap<String, () -> Boolean>()
 
 	private fun isMatrixActive(c: ReadOnlyConnector): Boolean =
 		!roomObservers.isClosed && c.isEnabled() && !c.isSessionExpired() && c.isAuthorized()
@@ -451,22 +437,18 @@ internal class ContactListViewModel @Inject constructor(
 	}
 
 	@UiThread
-	private fun applyConfirmedMuteState(roomId: String, confirmed: Boolean): Boolean =
-		updateMatrixRow(roomId) { it.copy(isMuted = confirmed) }
-
-	/** Updates a joined Matrix row in place, keeping its position; false if nothing changed. */
-	@UiThread
-	private fun updateMatrixRow(
-		roomId: String,
-		change: (GenericConnectorInboxThreadItem) -> GenericConnectorInboxThreadItem,
-	): Boolean {
+	private fun applyConfirmedMuteState(roomId: String, confirmed: Boolean): Boolean {
 		val current = _connectorThreadItems.value.orEmpty()
 		val updated = current.map { item ->
-			val match = item is GenericConnectorInboxThreadItem &&
+			if (item is GenericConnectorInboxThreadItem &&
 				!item.isInvited &&
 				item.connectorSource == ConnectorSources.MATRIX &&
 				item.connectorThreadId == roomId
-			if (match) change(item as GenericConnectorInboxThreadItem) else item
+			) {
+				item.copy(isMuted = confirmed)
+			} else {
+				item
+			}
 		}
 		if (updated == current) return false
 		_connectorThreadItems.value = updated
@@ -477,11 +459,8 @@ internal class ContactListViewModel @Inject constructor(
 		it.source == ConnectorSources.MATRIX && it is ConnectorRoomFavouriter && isMatrixActive(it)
 	}
 
-	fun canToggleFavourite(item: ConnectorInboxThreadItem): Boolean = !item.isInvited &&
-		item.connectorSource == ConnectorSources.MATRIX &&
-		item.isFavourite != null &&
-		pendingFavourite[item.connectorThreadId]?.invoke() != true &&
-		matrixFavouriter() != null
+	fun canToggleFavourite(item: ConnectorInboxThreadItem): Boolean =
+		isMarkUnreadEligible(item) && item.isFavourite != null && matrixFavouriter() != null
 
 	fun toggleThreadFavourite(item: ConnectorInboxThreadItem) {
 		val connector = if (canToggleFavourite(item)) matrixFavouriter() else null
@@ -489,35 +468,34 @@ internal class ContactListViewModel @Inject constructor(
 		val target = !(item.isFavourite ?: return)
 		val roomId = item.connectorThreadId
 		val fence = sessionFence(ConnectorSources.MATRIX)
-		val sameSession = { isMatrixActive(connector) && sessionFence(ConnectorSources.MATRIX) === fence }
+		val isCurrent = { isMatrixActive(connector) && sessionFence(ConnectorSources.MATRIX) === fence }
 		fun fail() = _connectorMuteFeedback.setEvent(R.string.connector_favourite_failed)
-		val prepared = try {
-			(connector as ConnectorRoomFavouriter).prepareFavourite(roomId)
-		} catch (_: RuntimeException) {
-			null
-		} ?: return fail()
-		val isCurrent = { sameSession() && prepared.isCurrent() }
-		pendingFavourite[roomId] = isCurrent
+		val write = (connector as ConnectorRoomFavouriter).prepareFavourite(roomId) ?: return fail()
+		pendingMarkUnread[roomId] = isCurrent
 		try {
 			ioExecutor.execute {
 				val success = try {
-					isCurrent() && prepared.setFavourite(target)
+					isCurrent() && write(target)
 				} catch (_: RuntimeException) {
 					false
 				}
 				androidExecutor.runOnUiThread {
-					if (pendingFavourite[roomId] === isCurrent) pendingFavourite.remove(roomId)
+					if (pendingMarkUnread[roomId] === isCurrent) pendingMarkUnread.remove(roomId)
 					if (!isCurrent()) return@runOnUiThread
 					if (!success) return@runOnUiThread fail()
 					// The SDK learns the tag from a later sync, so hold the value over reloads.
 					// Replacing an unsynced write, a match may be the older value: let it expire.
 					val settlesOnMatch = !confirmedFavourites.containsKey(roomId)
-					confirmedFavourites[roomId] = ConfirmedFavourite(target, settlesOnMatch, isCurrent)
-					updateMatrixRow(roomId) { it.copy(isFavourite = target) }
+					val expiresAt = SystemClock.elapsedRealtime() + CONFIRMED_FAVOURITE_MS
+					confirmedFavourites[roomId] = ConfirmedFavourite(target, settlesOnMatch) {
+						isCurrent() && SystemClock.elapsedRealtime() < expiresAt
+					}
+					_connectorThreadItems.value =
+						withConfirmedFavourites(_connectorThreadItems.value.orEmpty())
 				}
 			}
 		} catch (_: RuntimeException) {
-			pendingFavourite.remove(roomId)
+			pendingMarkUnread.remove(roomId)
 			if (isCurrent()) fail()
 		}
 	}
@@ -701,9 +679,10 @@ internal class ContactListViewModel @Inject constructor(
 							emptyMap()
 						}
 						threads.mapTo(items) { t ->
-							if (connector.source == ConnectorSources.MATRIX) {
-								settleConfirmedFavourite(t.threadId, t.isFavourite)
-							}
+							// Settle on values as read from the SDK, never as published.
+							confirmedFavourites[t.threadId]
+								?.takeIf { it.settlesOnMatch && it.value == t.isFavourite }
+								?.let { confirmedFavourites.remove(t.threadId, it) }
 							GenericConnectorInboxThreadItem(t, if (t.isInvited) null else prevMuted[t.threadId])
 						}
 						roomObservers.update(connector, fence, threads)

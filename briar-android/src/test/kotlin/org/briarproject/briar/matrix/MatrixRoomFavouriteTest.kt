@@ -2,18 +2,12 @@ package org.briarproject.briar.matrix
 
 import android.app.Activity
 import android.app.Application
-import android.content.SharedPreferences
 import android.view.LayoutInflater
 import android.widget.TextView
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import androidx.test.core.app.ApplicationProvider
 import com.vanniktech.emoji.EmojiManager
 import com.vanniktech.emoji.google.GoogleEmojiProvider
-import org.briarproject.bramble.api.connection.ConnectionRegistry
-import org.briarproject.bramble.api.contact.ContactManager
-import org.briarproject.bramble.api.db.TransactionManager
-import org.briarproject.bramble.api.event.EventBus
-import org.briarproject.bramble.api.lifecycle.LifecycleManager
 import org.briarproject.bramble.test.ImmediateExecutor
 import org.briarproject.bramble.system.SystemClock
 import org.briarproject.briar.R
@@ -22,11 +16,8 @@ import org.briarproject.briar.android.contact.ConnectorInboxThreadItem
 import org.briarproject.briar.android.contact.ConnectorInboxThreadViewHolder
 import org.briarproject.briar.android.contact.ContactListViewModel
 import org.briarproject.briar.android.contact.GenericConnectorInboxThreadItem
-import org.briarproject.briar.api.android.AndroidNotificationManager
 import org.briarproject.briar.api.connector.ConnectorRegistry
 import org.briarproject.briar.api.connector.ConnectorSources
-import org.briarproject.briar.api.conversation.ConversationManager
-import org.briarproject.briar.api.identity.AuthorManager
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.NONE
 import org.briarproject.briar.api.matrix.MatrixAuthSession.Snapshot
@@ -80,21 +71,21 @@ class MatrixRoomFavouriteTest {
 		return ContactListViewModel(
 			ApplicationProvider.getApplicationContext(),
 			ImmediateExecutor(),
-			mock(LifecycleManager::class.java),
-			mock(TransactionManager::class.java),
+			mock(),
+			mock(),
 			AndroidExecutorTestImpl(ImmediateExecutor()),
-			mock(ContactManager::class.java),
-			mock(AuthorManager::class.java),
-			mock(ConversationManager::class.java),
-			mock(ConnectionRegistry::class.java),
-			mock(EventBus::class.java),
-			mock(AndroidNotificationManager::class.java),
+			mock(),
+			mock(),
+			mock(),
+			mock(),
+			mock(),
+			mock(),
 			object : ConnectorRegistry {
 				override val connectors = listOf(connector)
 			},
 			ImmediateExecutor(),
 			session,
-			mock(SharedPreferences::class.java),
+			mock(),
 		).apply { loadConnectorThreads() }
 	}
 
@@ -122,9 +113,13 @@ class MatrixRoomFavouriteTest {
 		listOf(vm.row(invite), other).forEach(vm::toggleThreadFavourite)
 		assertNull(vm.row(invite).isFavourite)
 		assertEquals(2, FakeMatrixSdkState.favouriteWrites.size)
-		vm.loadConnectorThreads()
-		assertEquals(true, vm.row(first).isFavourite)
+		assertEquals(true, vm.reloaded(first))
 		assertEquals(false, vm.row(second).isFavourite)
+		FakeMatrixSdkState.favouriteFailureToThrow = ClientException.Generic("failed", "failed")
+		vm.toggleThreadFavourite(vm.row(second)) // A failed write keeps the state and reports it.
+		assertEquals(false, vm.row(second).isFavourite)
+		assertEquals(R.string.connector_favourite_failed, vm.connectorMuteFeedback.lastValue)
+		assertEquals(true, vm.canToggleFavourite(vm.row(second)))
 	}
 
 	private fun ContactListViewModel.reloaded(roomId: String): Boolean? {
@@ -132,44 +127,24 @@ class MatrixRoomFavouriteTest {
 		return row(roomId).isFavourite
 	}
 
-	@Test fun `confirmed value survives reloads until sync, then other clients win`() {
+	@Test fun `confirmed value holds until sync or expiry, then other clients win`() {
 		val vm = viewModel()
 		FakeMatrixSdkState.favouriteSyncDelayed = true
 		vm.toggleThreadFavourite(vm.row(first))
 		assertEquals(true, vm.reloaded(first))
-
-		FakeMatrixSdkState.favouriteRooms.add(first)
+		FakeMatrixSdkState.favouriteRooms.add(first) // Sync arrives.
 		assertEquals(true, vm.reloaded(first))
-		FakeMatrixSdkState.favouriteRooms.remove(first)
-		assertEquals(false, vm.reloaded(first))
-	}
-
-	@Test fun `late sync of an older write does not undo a newer one`() {
-		val vm = viewModel()
-		FakeMatrixSdkState.favouriteSyncDelayed = true
-		vm.toggleThreadFavourite(vm.row(first))
-		vm.toggleThreadFavourite(vm.row(first))
+		FakeMatrixSdkState.favouriteRooms.remove(first) // Another client removes it.
 		assertEquals(false, vm.reloaded(first))
 
-		FakeMatrixSdkState.favouriteRooms.add(first)
-		assertEquals(false, vm.reloaded(first))
-	}
-
-	@Test fun `unsynced value expires`() {
-		val vm = viewModel()
-		FakeMatrixSdkState.favouriteSyncDelayed = true
-		vm.toggleThreadFavourite(vm.row(first))
+		vm.toggleThreadFavourite(vm.row(first)) // This write never syncs.
 		ShadowSystemClock.advanceBy(Duration.ofSeconds(61))
 		assertEquals(false, vm.reloaded(first))
-	}
 
-	@Test fun `failed write keeps the state and reports it`() {
-		val vm = viewModel()
-		FakeMatrixSdkState.favouriteFailureToThrow = ClientException.Generic("failed", "failed")
 		vm.toggleThreadFavourite(vm.row(first))
-		assertEquals(false, vm.row(first).isFavourite)
-		assertEquals(R.string.connector_favourite_failed, vm.connectorMuteFeedback.lastValue)
-		assertEquals(true, vm.canToggleFavourite(vm.row(first)))
+		vm.toggleThreadFavourite(vm.row(first)) // The older write's sync must not win.
+		FakeMatrixSdkState.favouriteRooms.add(first)
+		assertEquals(false, vm.reloaded(first))
 	}
 
 	@Test fun `row is marked and offers the matching action`() {
@@ -199,6 +174,5 @@ class MatrixRoomFavouriteTest {
 		val (badge, menu) = show(vm.row(second))
 		assertEquals(true, badge.endsWith("Favourite"))
 		assertEquals(listOf(remove), menu.filter { it == add || it == remove })
-		controller.pause().stop().destroy()
 	}
 }

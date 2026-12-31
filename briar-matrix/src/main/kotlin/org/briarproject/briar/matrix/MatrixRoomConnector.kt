@@ -469,14 +469,8 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		}
 	}
 
-	override fun prepareFavourite(threadId: String): ConnectorRoomFavouriter.PreparedFavourite? {
-		if (!isAuthorized()) return null
-		val prepared = messageSendClient.prepareFavourite(threadId) ?: return null
-		return object : ConnectorRoomFavouriter.PreparedFavourite {
-			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
-			override fun setFavourite(favourite: Boolean) = isCurrent() && prepared.setFavourite(favourite)
-		}
-	}
+	override fun prepareFavourite(threadId: String) =
+		if (isAuthorized()) messageSendClient.prepareFavourite(threadId) else null
 
 	override fun prepareAcceptInvitation(
 		threadId: String,

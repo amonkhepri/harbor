@@ -35,7 +35,6 @@ import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker.PreparedMarkUnread
-import org.briarproject.briar.api.connector.ConnectorRoomFavouriter.PreparedFavourite
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner.PreparedDecline
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter.PreparedAccept
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver.PreparedLeave
@@ -1927,45 +1926,20 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
-	override fun prepareFavourite(roomId: String): PreparedFavourite? {
+	override fun prepareFavourite(roomId: String): ((Boolean) -> Boolean)? {
 		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
-		return object : PreparedFavourite {
-			override fun isCurrent(): Boolean = synchronized(lifecycleLock) {
-				activeGeneration === generation
+		val isCurrent = { synchronized(lifecycleLock) { activeGeneration === generation } }
+		return { favourite ->
+			synchronized(this) {
+				isCurrent() &&
+					writeJoinedRoom(roomId) { room ->
+						// suspend Room.setIsFavourite(isFavourite: Boolean, tagOrder: Double?) (26.08.05)
+						val types =
+							arrayOf<Class<*>>(Boolean::class.javaPrimitiveType!!, Double::class.javaObjectType)
+						invokeUnit(room, "setIsFavourite", types, arrayOf(favourite, null))
+					} &&
+					isCurrent()
 			}
-			override fun setFavourite(favourite: Boolean): Boolean =
-				synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
-					isCurrent() && updateFavourite(roomId, favourite) && isCurrent()
-				}
-		}
-	}
-
-	private fun updateFavourite(roomId: String, favourite: Boolean): Boolean {
-		val client = loginClient ?: return false
-		var room: Any? = null
-		return try {
-			room = client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
-				?: return false
-			val membership = room.javaClass.getMethod("membership").invoke(room) as? Enum<*>
-			if (membership?.name != "JOINED") return false
-			// suspend Room.setIsFavourite(isFavourite: Boolean, tagOrder: Double?) (26.08.05)
-			invokeUnit(
-				room,
-				"setIsFavourite",
-				arrayOf(Boolean::class.javaPrimitiveType!!, Double::class.javaObjectType),
-				arrayOf(favourite, null),
-			)
-			true
-		} catch (e: InterruptedException) {
-			Thread.currentThread().interrupt()
-			false
-		} catch (e: Exception) {
-			if (isUnauthorized(e)) handleSessionExpired()
-			false
-		} catch (e: LinkageError) {
-			false
-		} finally {
-			closeQuietly(room)
 		}
 	}
 
@@ -2707,7 +2681,17 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
-	private fun updateReadState(roomId: String, unread: Boolean): Boolean {
+	private fun updateReadState(roomId: String, unread: Boolean) = writeJoinedRoom(roomId) { room ->
+		if (!unread) {
+			val receiptTypeClass = Class.forName(RECEIPT_TYPE_CLASS_NAME)
+			val readReceiptType = receiptTypeClass.getField("READ_PRIVATE").get(null)
+			invokeUnit(room, "markAsRead", arrayOf(receiptTypeClass), arrayOf(readReceiptType))
+		}
+		// SDK 26.08.05 explicitly leaves the flag unchanged in markAsRead.
+		invokeUnit(room, "setUnreadFlag", arrayOf(Boolean::class.javaPrimitiveType!!), arrayOf(unread))
+	}
+
+	private fun writeJoinedRoom(roomId: String, write: (Any) -> Unit): Boolean {
 		val client = loginClient ?: return false
 		var room: Any? = null
 		return try {
@@ -2717,13 +2701,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			if (membership?.name != "JOINED") {
 				return false
 			}
-			if (!unread) {
-				val receiptTypeClass = Class.forName(RECEIPT_TYPE_CLASS_NAME)
-				val readReceiptType = receiptTypeClass.getField("READ_PRIVATE").get(null)
-				invokeUnit(room, "markAsRead", arrayOf(receiptTypeClass), arrayOf(readReceiptType))
-			}
-			// SDK 26.08.05 explicitly leaves the flag unchanged in markAsRead.
-			invokeUnit(room, "setUnreadFlag", arrayOf(Boolean::class.javaPrimitiveType!!), arrayOf(unread))
+			write(room)
 			true
 		} catch (e: InterruptedException) {
 			Thread.currentThread().interrupt()

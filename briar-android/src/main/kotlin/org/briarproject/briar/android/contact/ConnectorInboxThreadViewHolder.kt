@@ -368,18 +368,9 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 				val muteId = if (muted) R.string.matrix_inbox_unmute else R.string.matrix_inbox_mute
 				this[muteId] = { onToggleMute(item) }
 			}
-			val favourite = item.isFavourite
-			if (!item.isInvited &&
-				favourite != null &&
-				onToggleFavourite != null &&
-				canToggleFavourite(item)
-			) {
-				val favouriteId = if (favourite) {
-					R.string.matrix_inbox_remove_favourite
-				} else {
-					R.string.matrix_inbox_favourite
-				}
-				this[favouriteId] = { onToggleFavourite(item) }
+			item.isFavourite?.takeIf { !item.isInvited && canToggleFavourite(item) }?.let {
+				val id = if (it) R.string.matrix_inbox_remove_favourite else R.string.matrix_inbox_favourite
+				this[id] = { onToggleFavourite?.invoke(item) }
 			}
 			if (matrixDraftPreview(item) != null) {
 				this[R.string.connector_discard_draft] = { showDiscardDraftDialog(item) }
