@@ -2567,17 +2567,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			} else {
 				member.label
 			}
-			val withRole = when (member.role) {
-				ConnectorRoomMembers.Role.ADMIN ->
-					getString(R.string.matrix_member_role_admin, baseLabel)
-				ConnectorRoomMembers.Role.MODERATOR ->
-					getString(R.string.matrix_member_role_moderator, baseLabel)
-				ConnectorRoomMembers.Role.MEMBER -> baseLabel
-			}
 			val withStatus = when (member.membership) {
-				ConnectorRoomMembers.Membership.JOINED -> withRole
+				ConnectorRoomMembers.Membership.JOINED -> baseLabel
 				ConnectorRoomMembers.Membership.INVITED ->
-					getString(R.string.connector_room_member_invited, withRole)
+					getString(R.string.connector_room_member_invited, baseLabel)
 			}
 			val normalized = canonicalMemberUserId(member.userId)?.let(::normalizeMatrixUserId)
 			val withIgnored = normalized?.takeIf { it in ignoredUsers }
@@ -3105,11 +3098,28 @@ class ConnectorConversationActivity : BriarActivity() {
 						if (displayedRows.any { it.member == row.member }) updateSelection(row.member)
 					}
 				}
+				addRoleCaption(row.member.role)
 				memberRows.addView(itemView, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			}
 			setOptionalText(footer, footerText)
 			updateSelection(preserved)
 			scroll.scrollTo(0, 0)
+		}
+
+		/** A view of its own, so that no display name can pass for a role. */
+		private fun addRoleCaption(role: ConnectorRoomMembers.Role) {
+			val text = when (role) {
+				ConnectorRoomMembers.Role.ADMIN -> R.string.matrix_member_role_admin
+				ConnectorRoomMembers.Role.MODERATOR -> R.string.matrix_member_role_moderator
+				ConnectorRoomMembers.Role.MEMBER -> return
+			}
+			val caption = TextView(context).apply {
+				setText(text)
+				textSize = 12f
+				setTypeface(typeface, Typeface.BOLD)
+				setPadding(0, (8 * resources.displayMetrics.density).toInt(), 0, 0)
+			}
+			memberRows.addView(caption, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 		}
 
 		val hasOnlyMember: Boolean
@@ -3139,13 +3149,14 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		private fun updateSelection(member: ConnectorRoomMembers.Member?) {
 			selectedMember = member
-			for (index in 0 until memberRows.childCount) {
-				val rowView = memberRows.getChildAt(index) as? CheckedTextView ?: continue
-				val checked = displayedRows.getOrNull(index)?.member == member
-				rowView.isChecked = checked
-				rowView.isSelected = checked
-				rowView.setTypeface(null, if (checked) Typeface.BOLD else Typeface.NORMAL)
-			}
+			(0 until memberRows.childCount)
+				.mapNotNull { memberRows.getChildAt(it) as? CheckedTextView }
+				.forEachIndexed { index, rowView ->
+					val checked = displayedRows.getOrNull(index)?.member == member
+					rowView.isChecked = checked
+					rowView.isSelected = checked
+					rowView.setTypeface(null, if (checked) Typeface.BOLD else Typeface.NORMAL)
+				}
 			onSelectionChanged?.invoke(selectedMember)
 		}
 

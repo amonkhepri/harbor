@@ -1,6 +1,8 @@
 package org.briarproject.briar.android.connector
 
+import android.view.View
 import android.widget.CheckedTextView
+import android.widget.TextView
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.briar.R
 import org.briarproject.briar.android.Localizer
@@ -61,6 +63,73 @@ class MatrixMemberRoleTest {
 			member("b", RoomMemberRole.USER, "Alex"),
 			member("m", RoomMemberRole.MODERATOR, "Mo", MembershipState.Invite),
 		)
+		val activity = activity()
+		val content = MemberListView(activity)
+
+		activity.bindMemberFilter(content, page)
+		assertEquals(
+			listOf(
+				"caption: Room admin",
+				"member: Alex (@a:ex) · Duplicate name",
+				"member: Alex (@b:ex) · Duplicate name",
+				"caption: Room moderator",
+				"member: Mo (Invited)",
+			),
+			content.spoken(),
+		)
+
+		content.filter.setText("mo")
+		assertEquals(
+			listOf("caption: Room moderator", "member: Mo (@m:ex) (Invited)"),
+			content.spoken(),
+		)
+	}
+
+	@Test
+	fun displayNameCannotImitateARole() {
+		val page = load(
+			member("eve", RoomMemberRole.USER, "Alice (Admin)"),
+			member("fake", RoomMemberRole.USER, "Room admin"),
+			member("real", RoomMemberRole.ADMINISTRATOR, "Zed"),
+		)
+		val activity = activity()
+		val content = MemberListView(activity)
+
+		activity.bindMemberFilter(content, page)
+
+		assertEquals(
+			listOf(
+				"member: Alice (Admin)",
+				"member: Room admin",
+				"caption: Room admin",
+				"member: Zed",
+			),
+			content.spoken(),
+		)
+	}
+
+	@Test
+	fun selectionSkipsRoleCaptions() {
+		val page = load(
+			member("a", RoomMemberRole.ADMINISTRATOR, "Amy"),
+			member("m", RoomMemberRole.MODERATOR, "Mo"),
+		)
+		val activity = activity()
+		val content = MemberListView(activity)
+		activity.bindMemberFilter(content, page)
+
+		content.memberRows.findViewWithTag<View>("@m:ex").performClick()
+
+		assertEquals("@m:ex", content.selectedMember?.userId)
+		assertEquals(
+			listOf(false, true),
+			listOf("@a:ex", "@m:ex").map {
+				content.memberRows.findViewWithTag<CheckedTextView>(it).isChecked
+			},
+		)
+	}
+
+	private fun activity(): ConnectorConversationActivity {
 		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
 		Localizer.initialize(app.getSharedPreferences("test", 0))
 		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
@@ -68,29 +137,16 @@ class MatrixMemberRoleTest {
 		val intent = ConnectorConversationActivity.intent(app, ConnectorSources.MATRIX_ID, room)
 		val controller =
 			Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
-		val activity = controller.get()
-		activity.setTheme(R.style.BriarTheme)
+		controller.get().setTheme(R.style.BriarTheme)
 		controller.create()
-		val content = MemberListView(activity)
-
-		activity.bindMemberFilter(content, page)
-		assertEquals(
-			listOf(
-				"Alex (@a:ex) (Admin) · Duplicate name",
-				"Alex (@b:ex) · Duplicate name",
-				"Mo (Moderator) (Invited)",
-			),
-			content.spokenRows(),
-		)
-
-		content.filter.setText("mo")
-		assertEquals(listOf("Mo (@m:ex) (Moderator) (Invited)"), content.spokenRows())
+		return controller.get()
 	}
 
-	/** The text a screen reader announces for each row. */
-	private fun MemberListView.spokenRows() = (0 until memberRows.childCount).map {
-		val row = memberRows.getChildAt(it) as CheckedTextView
-		(row.contentDescription ?: row.text).toString()
+	/** What a screen reader announces, in order; only member rows can be selected. */
+	private fun MemberListView.spoken() = (0 until memberRows.childCount).map {
+		val view = memberRows.getChildAt(it) as TextView
+		val kind = if (view is CheckedTextView) "member" else "caption"
+		"$kind: ${view.contentDescription ?: view.text}"
 	}
 
 	private fun load(vararg members: RoomMember): MemberPage {

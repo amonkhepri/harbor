@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-	<string name="matrix_member_role_admin">%1$s (Admin)</string>
-	<string name="matrix_member_role_moderator">%1$s (Moderator)</string>
+	<string name="matrix_member_role_admin">Room admin</string>
+	<string name="matrix_member_role_moderator">Room moderator</string>
 </resources>
