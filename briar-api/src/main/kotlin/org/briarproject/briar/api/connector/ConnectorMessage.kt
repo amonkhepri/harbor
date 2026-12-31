@@ -27,12 +27,19 @@ data class ConnectorMessage(
 	val isLocation: Boolean = false,
 	/** A location's URI as received, so unvalidated; private, never log it. */
 	val locationUri: String? = null,
+	/** Set only on [ConnectorMessageType.POLL] rows whose answers could be read. */
+	val poll: ConnectorPoll? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
 	val isAction: Boolean
 		get() = isEmote
 }
+
+data class ConnectorPoll(val answers: List<ConnectorPollAnswer>, val isEnded: Boolean)
+
+/** [votes] is null while results are hidden. Voter IDs are never carried here. */
+data class ConnectorPollAnswer(val text: String, val votes: Int?)
 
 data class ConnectorReactionSummary(
 	val key: String,

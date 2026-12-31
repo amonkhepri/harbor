@@ -8,6 +8,7 @@ import org.briarproject.briar.api.connector.ConnectorMembershipChange
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorPoll
 import org.briarproject.briar.api.connector.ConnectorReplyReference
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorSource
@@ -44,6 +45,7 @@ data class ConnectorConversationMessageItem(
 	val membershipChange: ConnectorMembershipChange? = null,
 	val isLocation: Boolean = false,
 	val locationUri: String? = null,
+	val poll: ConnectorPoll? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -136,6 +138,7 @@ data class ConnectorConversationMessageItem(
 					isNotice = false,
 					isLocation = false,
 					locationUri = null,
+					poll = null,
 					replyReference = null,
 					decryptionSessionId = null,
 				)
@@ -195,6 +198,7 @@ data class ConnectorConversationMessageItem(
 				isNotice = !isDeleted && message.isNotice,
 				isLocation = !isDeleted && message.isLocation,
 				locationUri = if (isDeleted) null else message.locationUri,
+				poll = if (isDeleted) null else message.poll,
 				replyReference = if (isDeleted) null else message.replyReference,
 				decryptionSessionId = if (isDeleted) null else message.decryptionSessionId,
 			)
@@ -210,3 +214,9 @@ internal fun ConnectorConversationMessageItem.withLocationLabel(
 } else {
 	this
 }
+
+/** A poll's question and answer texts, one per line, without labels or vote counts. */
+internal fun ConnectorConversationMessageItem.pollSearchText(): String =
+	(listOf(text) + poll?.answers.orEmpty().map { it.text })
+		.filter { it.isNotBlank() }
+		.joinToString("\n")

@@ -349,6 +349,7 @@ internal data class ConnectorConversationSearchState(
 
 		private fun ConnectorConversationMessageItem.searchableText(): String? = when {
 			type == ConnectorMessageType.TEXT -> text
+			type == ConnectorMessageType.POLL -> pollSearchText().takeIf { it.isNotEmpty() }
 			type == ConnectorMessageType.PHOTO && connectorSource == ConnectorSources.TELEGRAM ->
 				text.takeIf { it.isNotBlank() }
 			type == ConnectorMessageType.FILE && connectorSource == ConnectorSources.MATRIX ->

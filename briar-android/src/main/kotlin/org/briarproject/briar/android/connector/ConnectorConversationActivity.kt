@@ -5154,10 +5154,10 @@ class ConnectorConversationActivity : BriarActivity() {
 			?.let { bidi.unicodeWrap(formatDateAbsolute(this, it)) }
 		val header = listOfNotNull(sender, time)
 			.reduceOrNull { a, b -> getString(R.string.connector_file_details, a, b) }
-		val rawBody = if (item.type == ConnectorMessageType.FILE) {
-			downloadedFileName(item)
-		} else {
-			item.withLocationLabel(resources).text
+		val rawBody = when (item.type) {
+			ConnectorMessageType.FILE -> downloadedFileName(item)
+			ConnectorMessageType.POLL -> item.pollSearchText()
+			else -> item.withLocationLabel(resources).text
 		}
 		val excerpt = bidi.unicodeWrap(boundFindExcerpt(rawBody, searchState.matchRangeIn(rawBody)))
 		return listOfNotNull(header, excerpt).joinToString("\n")

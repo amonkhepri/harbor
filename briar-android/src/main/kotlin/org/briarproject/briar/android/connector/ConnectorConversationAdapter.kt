@@ -1,5 +1,6 @@
 package org.briarproject.briar.android.connector
 
+import android.content.res.Resources
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -50,6 +51,7 @@ import org.briarproject.briar.android.util.UiUtils.formatDateFull
 import org.briarproject.briar.api.connector.ConnectorMembershipChange
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorPoll
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorSources
 import java.util.Calendar
@@ -595,7 +597,8 @@ internal class ConnectorConversationAdapter(
 					replyText
 				}
 			}
-			val decoratedText = decorate(messageText)
+			// Appended after the row labels, so "(edited)" stays with the question.
+			val decoratedText = decorate(messageText) + pollAnswerLines(text.resources, item.poll)
 			val showChips = item.connectorSource == ConnectorSources.MATRIX &&
 				item.reactions.any { it.senderIds.isNotEmpty() || it.isOwn }
 			clearReactionChips()
@@ -1521,13 +1524,16 @@ internal class ConnectorConversationAdapter(
 				i1.isHighlighted == i2.isHighlighted &&
 				i1.isNotice == i2.isNotice &&
 				i1.isLocation == i2.isLocation &&
-				i1.locationUri == i2.locationUri
+				i1.locationUri == i2.locationUri &&
+				i1.poll == i2.poll
 		}
 	}
 
 	internal companion object {
 		private const val VIEW_TYPE_MESSAGE = 0
 		private const val VIEW_TYPE_DAY_SEPARATOR = 1
+		private const val MAX_POLL_ANSWER_CHARS = 300
+		private val POLL_ANSWER_WHITESPACE = Regex("[\\s\\u0085\\u2028\\u2029]+")
 		private const val VIEW_TYPE_EVENT = 2
 		private const val MAX_EXPANDED_EVENTS = 200
 		const val COLLAPSED_MAX_LINES = 8
@@ -1565,6 +1571,41 @@ internal class ConnectorConversationAdapter(
 					Toast.LENGTH_SHORT,
 				).show()
 			}
+		}
+
+		/** Numbered rather than bulleted so that screen readers announce each answer clearly. */
+		private fun pollAnswerLines(res: Resources, poll: ConnectorPoll?): String {
+			if (poll == null) return ""
+			val bidi = BidiFormatter.getInstance()
+			val lines = poll.answers.mapIndexed { index, answer ->
+				val label = boundPollAnswer(answer.text).ifEmpty {
+					res.getString(R.string.connector_poll_answer_empty)
+				}
+				val numbered = res.getString(
+					R.string.connector_poll_answer,
+					index + 1,
+					bidi.unicodeWrap(label),
+				)
+				val votes = answer.votes ?: return@mapIndexed numbered
+				val count = res.getQuantityString(R.plurals.connector_poll_votes, votes, votes)
+				res.getString(R.string.connector_poll_answer_votes, numbered, count)
+			}
+			val footer = when {
+				poll.isEnded -> res.getString(R.string.connector_poll_ended)
+				poll.answers.any { it.votes == null } ->
+					res.getString(R.string.connector_poll_results_hidden)
+				else -> null
+			}
+			return (lines + listOfNotNull(footer)).joinToString("") { "\n$it" }
+		}
+
+		// One line per answer: a line break inside an answer must not look like another answer.
+		private fun boundPollAnswer(raw: String): String {
+			val line = raw.replace(POLL_ANSWER_WHITESPACE, " ").trim()
+			if (line.length <= MAX_POLL_ANSWER_CHARS) return line
+			var end = MAX_POLL_ANSWER_CHARS
+			if (Character.isHighSurrogate(line[end - 1])) end--
+			return line.substring(0, end) + "\u2026"
 		}
 
 		internal fun expandKey(item: ConnectorConversationMessageItem): Pair<String, String>? {

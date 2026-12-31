@@ -771,6 +771,10 @@ sealed class EncryptedMessage {
 	class MegolmV1AesSha2(val sessionId: String) : EncryptedMessage()
 }
 
+enum class PollKind { DISCLOSED, UNDISCLOSED }
+
+data class PollAnswer(val id: String, val text: String)
+
 sealed class MsgLikeKind {
 	class UnableToDecrypt(val msg: EncryptedMessage) : MsgLikeKind() {
 		override fun destroy() = Unit
@@ -786,8 +790,14 @@ sealed class MsgLikeKind {
 		override fun destroy() = Unit
 	}
 
-	class Poll(val question: String, val endTime: ULong? = null, val hasBeenEdited: Boolean = false) :
-		MsgLikeKind() {
+	class Poll(
+		val question: String,
+		val endTime: ULong? = null,
+		val hasBeenEdited: Boolean = false,
+		val kind: PollKind = PollKind.DISCLOSED,
+		val answers: List<PollAnswer> = emptyList(),
+		val votes: Map<String, List<String>> = emptyMap(),
+	) : MsgLikeKind() {
 		override fun destroy() = Unit
 	}
 
@@ -1687,8 +1697,11 @@ class SyncResponseV2
 enum class PublicRoomJoinRule { PUBLIC, KNOCK, INVITE }
 
 data class RoomDescription(
-	val roomId: String, val name: String? = null, val topic: String? = null,
-	val alias: String? = null, val joinRule: PublicRoomJoinRule? = PublicRoomJoinRule.PUBLIC,
+	val roomId: String,
+	val name: String? = null,
+	val topic: String? = null,
+	val alias: String? = null,
+	val joinRule: PublicRoomJoinRule? = PublicRoomJoinRule.PUBLIC,
 	val joinedMembers: ULong = 1uL,
 )
 

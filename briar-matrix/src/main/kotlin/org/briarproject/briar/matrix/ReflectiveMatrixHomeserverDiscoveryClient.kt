@@ -42,6 +42,8 @@ import org.briarproject.briar.api.connector.ConnectorMembershipChange
 import org.briarproject.briar.api.connector.ConnectorReadMarker.PreparedMarkAllRead
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorPoll
+import org.briarproject.briar.api.connector.ConnectorPollAnswer
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker.PreparedMarkUnread
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner.PreparedDecline
@@ -4397,8 +4399,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					isEmote = false,
 				)
 			}
-			// A sticker's body, info and media source are left untouched; of a poll only the
-			// question and edit flag are read, never its answers or votes.
+			// A sticker's body, info and media source are left untouched. Of a poll's votes only
+			// the number per answer is kept.
 			if (kind.javaClass.simpleName in setOf("Sticker", "Poll")) {
 				val isPoll = kind.javaClass.simpleName == "Poll"
 				val timestamp = eventClass.getMethod(TIMESTAMP_GETTER_NAME).invoke(event) as Long
@@ -4421,6 +4423,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					reactions = readReactionSummaries(msgLike, currentUserId),
 					hasPeerReceipt = hasPeerReceipt,
 					senderDisplayName = senderDisplayName,
+					poll = if (isPoll) readPoll(kind) else null,
 				)
 			}
 			if (kind.javaClass.simpleName != "Message") return null
@@ -4478,6 +4481,35 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		} finally {
 			destroyQuietly(event)
 		}
+	}
+
+	/** Null when the answers cannot be read, which leaves the row with its question only. */
+	private fun readPoll(kind: Any): ConnectorPoll? = try {
+		val type = kind.javaClass
+		// endTime is a Kotlin ULong, so its getter name carries a mangling suffix.
+		val isEnded = type.methods
+			.first { it.name.startsWith("getEndTime") && it.parameterTypes.isEmpty() }
+			.invoke(kind) != null
+		// Anything not explicitly disclosed keeps its counts hidden until the poll ends.
+		val showVotes = isEnded ||
+			(type.getMethod("getKind").invoke(kind) as Enum<*>).name == "DISCLOSED"
+		val votes = type.getMethod("getVotes").invoke(kind) as Map<*, *>
+		val answers = (type.getMethod("getAnswers").invoke(kind) as List<*>)
+			.take(MAX_POLL_ANSWERS)
+			.map { answer ->
+				val id = answer!!.javaClass.getMethod("getId").invoke(answer)
+				ConnectorPollAnswer(
+					text = answer.javaClass.getMethod("getText").invoke(answer) as String,
+					votes = if (showVotes) {
+						(votes[id] as? List<*>)?.distinct()?.size ?: 0
+					} else {
+						null
+					},
+				)
+			}
+		ConnectorPoll(answers, isEnded)
+	} catch (_: Exception) {
+		null
 	}
 
 	private fun readSenderDisplayName(profile: Any?): String? = try {
@@ -5123,6 +5155,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		IOException("Matrix store already opened in this process")
 
 	private companion object {
+		private const val MAX_POLL_ANSWERS = 20
 		val ATTACHMENT_TYPE_NAMES = setOf("File", "Image", "Video", "Audio")
 		val EXPIRED_TOKEN_NAMES = setOf("UnknownToken", "MissingToken")
 		val EXPIRED_TOKEN_CODES = setOf("M_UNKNOWN_TOKEN", "M_MISSING_TOKEN")

@@ -74,7 +74,7 @@ class MatrixPollPlaceholderTest {
 				"Poll",
 				"Poll\n$long",
 				"Poll\n$bidi",
-				"Poll\nDone?",
+				"Poll\nDone?\nPoll ended",
 				context.getString(R.string.connector_message_edited, "Poll\nNew?"),
 			),
 			shown,
