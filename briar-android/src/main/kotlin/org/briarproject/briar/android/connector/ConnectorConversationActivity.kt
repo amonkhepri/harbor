@@ -3134,6 +3134,13 @@ class ConnectorConversationActivity : BriarActivity() {
 				orientation = VERTICAL
 				addView(row, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 				addView(caption, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+				// A tap on the role selects the member too, and press feedback covers the whole item.
+				background = row.background
+				row.background = null
+				setAddStatesFromChildren(true)
+				setOnClickListener { row.performClick() }
+				isFocusable = false
+				importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 			}
 		}
 

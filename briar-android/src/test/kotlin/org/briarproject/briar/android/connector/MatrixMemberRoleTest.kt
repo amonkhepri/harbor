@@ -1,5 +1,8 @@
 package org.briarproject.briar.android.connector
 
+import android.app.Activity
+import android.os.Looper
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckedTextView
@@ -15,6 +18,7 @@ import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.matrix.ReflectiveMatrixHomeserverDiscoveryClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.matrix.rustcomponents.sdk.FakeMatrixSdkState
@@ -26,6 +30,7 @@ import org.mockito.Mockito.`when`
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -125,6 +130,38 @@ class MatrixMemberRoleTest {
 				content.memberRows.findViewWithTag<CheckedTextView>(it).isChecked
 			},
 		)
+	}
+
+	@Test
+	fun tappingTheRoleSelectsThatMember() {
+		val page = load(
+			member("a", RoomMemberRole.ADMINISTRATOR, "Amy"),
+			member("m", RoomMemberRole.MODERATOR, "Mo"),
+		)
+		val activity = activity()
+		val content = MemberListView(activity)
+		activity.bindMemberFilter(content, page)
+		// Touch clicks are posted, which only runs for a view attached to a window.
+		Robolectric.buildActivity(Activity::class.java).setup().get().setContentView(content)
+		val rows = content.memberRows
+		rows.measure(
+			View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+			View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+		)
+		rows.layout(0, 0, rows.measuredWidth, rows.measuredHeight)
+		val item = rows.getChildAt(1) as ViewGroup
+		val caption = item.getChildAt(1)
+
+		val y = caption.top + caption.height / 2f
+		listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP).forEach { action ->
+			val event = MotionEvent.obtain(0, 0, action, 1f, y, 0)
+			item.dispatchTouchEvent(event)
+			event.recycle()
+		}
+		shadowOf(Looper.getMainLooper()).idle()
+
+		assertEquals("@m:ex", content.selectedMember?.userId)
+		assertTrue((item.getChildAt(0) as CheckedTextView).isChecked)
 	}
 
 	private fun activity(): ConnectorConversationActivity {
