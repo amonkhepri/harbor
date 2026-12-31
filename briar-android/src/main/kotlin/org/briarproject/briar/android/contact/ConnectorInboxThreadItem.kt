@@ -35,6 +35,9 @@ interface ConnectorInboxThreadItem : InboxThreadItem {
 	val isMuted: Boolean?
 		get() = null
 
+	val isFavourite: Boolean?
+		get() = null
+
 	override val stableId: String
 		get() = "${connectorSource.id}:$connectorThreadId"
 

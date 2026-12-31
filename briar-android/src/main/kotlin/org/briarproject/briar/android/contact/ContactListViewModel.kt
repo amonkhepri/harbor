@@ -25,6 +25,7 @@ import org.briarproject.bramble.api.system.AndroidExecutor
 import org.briarproject.briar.api.android.AndroidNotificationManager
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter
+import org.briarproject.briar.api.connector.ConnectorRoomFavouriter
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications
 import org.briarproject.briar.api.connector.ConnectorMessageType
@@ -185,6 +186,7 @@ internal class ContactListViewModel @Inject constructor(
 		ignoreObservations.forEach { it.close() }
 		pendingMarkUnread.clear()
 		pendingMuteToggle.clear()
+		pendingFavourite.clear()
 		roomObservers.close()
 		matrixNotifications.close()
 	}
@@ -201,6 +203,7 @@ internal class ContactListViewModel @Inject constructor(
 	// Shared by Mark read, Mark unread and Leave, so one room never has two in flight.
 	private val pendingMarkUnread = HashMap<String, () -> Boolean>()
 	private val pendingMuteToggle = HashMap<String, () -> Boolean>()
+	private val pendingFavourite = HashMap<String, () -> Boolean>()
 
 	private fun isMatrixActive(c: ReadOnlyConnector): Boolean =
 		!roomObservers.isClosed && c.isEnabled() && !c.isSessionExpired() && c.isAuthorized()
@@ -410,18 +413,76 @@ internal class ContactListViewModel @Inject constructor(
 	}
 
 	@UiThread
-	private fun applyConfirmedMuteState(roomId: String, confirmed: Boolean): Boolean {
+	private fun applyConfirmedMuteState(roomId: String, confirmed: Boolean): Boolean =
+		updateMatrixRow(roomId) { it.copy(isMuted = confirmed) }
+
+	/** Updates a joined Matrix row in place, keeping its position; false if nothing changed. */
+	@UiThread
+	private fun updateMatrixRow(
+		roomId: String,
+		change: (GenericConnectorInboxThreadItem) -> GenericConnectorInboxThreadItem,
+	): Boolean {
 		val current = _connectorThreadItems.value.orEmpty()
 		val updated = current.map { item ->
 			val match = item is GenericConnectorInboxThreadItem &&
 				!item.isInvited &&
 				item.connectorSource == ConnectorSources.MATRIX &&
 				item.connectorThreadId == roomId
-			if (match) (item as GenericConnectorInboxThreadItem).copy(isMuted = confirmed) else item
+			if (match) change(item as GenericConnectorInboxThreadItem) else item
 		}
 		if (updated == current) return false
 		_connectorThreadItems.value = updated
 		return true
+	}
+
+	private fun matrixFavouriter(): ReadOnlyConnector? = connectorRegistry.connectors.firstOrNull {
+		it.source == ConnectorSources.MATRIX && it is ConnectorRoomFavouriter && isMatrixActive(it)
+	}
+
+	fun canToggleFavourite(item: ConnectorInboxThreadItem): Boolean = !item.isInvited &&
+		item.connectorSource == ConnectorSources.MATRIX &&
+		item.isFavourite != null &&
+		pendingFavourite[item.connectorThreadId]?.invoke() != true &&
+		matrixFavouriter() != null
+
+	fun toggleThreadFavourite(item: ConnectorInboxThreadItem) {
+		val connector = if (canToggleFavourite(item)) matrixFavouriter() else null
+		connector ?: return
+		val target = !(item.isFavourite ?: return)
+		val roomId = item.connectorThreadId
+		val fence = sessionFence(ConnectorSources.MATRIX)
+		val sameSession = { isMatrixActive(connector) && sessionFence(ConnectorSources.MATRIX) === fence }
+		fun fail() = _connectorMuteFeedback.setEvent(R.string.connector_favourite_failed)
+		val prepared = try {
+			(connector as ConnectorRoomFavouriter).prepareFavourite(roomId)
+		} catch (_: RuntimeException) {
+			null
+		} ?: return fail()
+		val isCurrent = { sameSession() && prepared.isCurrent() }
+		pendingFavourite[roomId] = isCurrent
+		try {
+			ioExecutor.execute {
+				val success = try {
+					isCurrent() && prepared.setFavourite(target)
+				} catch (_: RuntimeException) {
+					false
+				}
+				androidExecutor.runOnUiThread {
+					if (pendingFavourite[roomId] === isCurrent) pendingFavourite.remove(roomId)
+					if (!isCurrent()) return@runOnUiThread
+					if (!success) return@runOnUiThread fail()
+					// The SDK learns the tag from a later sync, so don't reload now. A load
+					// already in flight may have read the old value, so queue another.
+					updateMatrixRow(roomId) { it.copy(isFavourite = target) }
+					if (_connectorAvailabilityStates.value.orEmpty().values.any { it == LOADING }) {
+						remoteRefreshPending = true
+					}
+				}
+			}
+		} catch (_: RuntimeException) {
+			pendingFavourite.remove(roomId)
+			if (isCurrent()) fail()
+		}
 	}
 
 	private class MatrixPreparedAccept(

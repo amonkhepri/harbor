@@ -3,6 +3,7 @@ package org.briarproject.briar.matrix
 import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorRoomFavouriter
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
@@ -98,6 +99,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorFileDownloader,
 	ConnectorReadMarker,
 	ConnectorUnreadMarker,
+	ConnectorRoomFavouriter,
 	ConnectorRoomLeaver,
 	ConnectorRoomInvitationAccepter,
 	ConnectorRoomInvitationDecliner,
@@ -307,6 +309,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 				isEncrypted = snapshot.isEncrypted,
 				memberCount = snapshot.memberCount,
 				canonicalAlias = snapshot.canonicalAlias,
+				isFavourite = snapshot.isFavourite,
 			)
 		}
 
@@ -463,6 +466,15 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		return object : ConnectorUnreadMarker.PreparedMarkUnread {
 			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
 			override fun markUnread() = isCurrent() && prepared.markUnread()
+		}
+	}
+
+	override fun prepareFavourite(threadId: String): ConnectorRoomFavouriter.PreparedFavourite? {
+		if (!isAuthorized()) return null
+		val prepared = messageSendClient.prepareFavourite(threadId) ?: return null
+		return object : ConnectorRoomFavouriter.PreparedFavourite {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun setFavourite(favourite: Boolean) = isCurrent() && prepared.setFavourite(favourite)
 		}
 	}
 

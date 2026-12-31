@@ -35,6 +35,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker.PreparedMarkUnread
+import org.briarproject.briar.api.connector.ConnectorRoomFavouriter.PreparedFavourite
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationDecliner.PreparedDecline
 import org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter.PreparedAccept
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver.PreparedLeave
@@ -1365,7 +1366,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		var room: Any? = null
 		return try {
 			room = client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
-			room?.let { readUnreadState(it).first }
+			room?.let { readJoinedInfo(it).unreadCount }
 		} catch (e: ReflectiveOperationException) {
 			null
 		} catch (e: LinkageError) {
@@ -1473,17 +1474,18 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			val id = roomClass.getMethod("id").invoke(room) as String
 			val displayName = (roomClass.getMethod("displayName").invoke(room) as? String)
 				?.takeIf { it.isNotEmpty() } ?: id
-			val (unreadCount, markedUnread, memberCount) = readUnreadState(room)
+			val info = readJoinedInfo(room)
 			MatrixRoomSnapshot(
 				id,
 				displayName,
-				unreadCount,
-				markedUnread,
+				info.unreadCount,
+				info.isMarkedUnread,
 				readTopic(room),
 				isDirect = readDirectFlag(room),
 				isEncrypted = readEncryptedFlag(room),
-				memberCount = memberCount,
+				memberCount = info.memberCount,
 				canonicalAlias = readCanonicalAlias(room),
+				isFavourite = info.isFavourite,
 			)
 		}
 	} catch (e: InvocationTargetException) {
@@ -1563,7 +1565,14 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		null
 	}
 
-	private fun readUnreadState(room: Any): Triple<Int?, Boolean?, Int?> {
+	private class JoinedInfo(
+		val unreadCount: Int? = null,
+		val isMarkedUnread: Boolean? = null,
+		val memberCount: Int? = null,
+		val isFavourite: Boolean? = null,
+	)
+
+	private fun readJoinedInfo(room: Any): JoinedInfo {
 		var roomInfo: Any? = null
 		return try {
 			roomInfo = invokeCloseableValue(
@@ -1581,15 +1590,16 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			// clamped into the valid range.
 			val count = unread?.toLong()?.takeIf { it >= 0 }
 				?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()
-			Triple(
+			JoinedInfo(
 				count,
 				roomInfo.javaClass.getMethod("isMarkedUnread").invoke(roomInfo) as? Boolean,
 				readMemberCountFromInfo(roomInfo),
+				roomInfo.javaClass.getMethod("isFavourite").invoke(roomInfo) as? Boolean,
 			)
 		} catch (e: Exception) {
-			Triple(null, null, null)
+			JoinedInfo()
 		} catch (e: LinkageError) {
-			Triple(null, null, null)
+			JoinedInfo()
 		} finally {
 			destroyQuietly(roomInfo)
 		}
@@ -1914,6 +1924,48 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
 					isCurrent() && updateReadState(roomId, true) && isCurrent()
 				}
+		}
+	}
+
+	override fun prepareFavourite(roomId: String): PreparedFavourite? {
+		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
+		return object : PreparedFavourite {
+			override fun isCurrent(): Boolean = synchronized(lifecycleLock) {
+				activeGeneration === generation
+			}
+			override fun setFavourite(favourite: Boolean): Boolean =
+				synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+					isCurrent() && updateFavourite(roomId, favourite) && isCurrent()
+				}
+		}
+	}
+
+	private fun updateFavourite(roomId: String, favourite: Boolean): Boolean {
+		val client = loginClient ?: return false
+		var room: Any? = null
+		return try {
+			room = client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
+				?: return false
+			val membership = room.javaClass.getMethod("membership").invoke(room) as? Enum<*>
+			if (membership?.name != "JOINED") return false
+			// suspend Room.setIsFavourite(isFavourite: Boolean, tagOrder: Double?) (26.08.05)
+			invokeUnit(
+				room,
+				"setIsFavourite",
+				arrayOf(Boolean::class.javaPrimitiveType!!, Double::class.javaObjectType),
+				arrayOf(favourite, null),
+			)
+			true
+		} catch (e: InterruptedException) {
+			Thread.currentThread().interrupt()
+			false
+		} catch (e: Exception) {
+			if (isUnauthorized(e)) handleSessionExpired()
+			false
+		} catch (e: LinkageError) {
+			false
+		} finally {
+			closeQuietly(room)
 		}
 	}
 

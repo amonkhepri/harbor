@@ -1,6 +1,7 @@
 package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.connector.ConnectorFileSender.PreparedFileSend
+import org.briarproject.briar.api.connector.ConnectorRoomFavouriter.PreparedFavourite
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver.PreparedLeave
 import org.briarproject.briar.api.connector.ConnectorUnreadMarker.PreparedMarkUnread
 
@@ -31,6 +32,8 @@ interface MatrixMessageSendClient {
 	fun prepareLeave(roomId: String): PreparedLeave? = null
 
 	fun prepareMarkUnread(roomId: String): PreparedMarkUnread? = null
+
+	fun prepareFavourite(roomId: String): PreparedFavourite? = null
 
 	/** Captures the retained SDK session before provider IO; unsupported clients fail closed. */
 	fun prepareFileMessage(roomId: String): PreparedFileSend? = null

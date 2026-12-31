@@ -74,4 +74,5 @@ data class MatrixRoomSnapshot(
 	val isEncrypted: Boolean? = null,
 	val memberCount: Int? = null,
 	val canonicalAlias: String? = null,
+	val isFavourite: Boolean? = null,
 )

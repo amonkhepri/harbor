@@ -139,6 +139,7 @@ class RoomInfo(
 	val numUnreadMessages: ULong = 0uL,
 	val isMarkedUnread: Boolean = false,
 	val joinedMembersCount: ULong = 0uL,
+	val isFavourite: Boolean = false,
 ) {
 	fun destroy() {
 		FakeMatrixSdkState.roomInfoDestroyCount++
@@ -180,6 +181,7 @@ class Room(
 			unreadMessagesCount ?: 0uL,
 			FakeMatrixSdkState.markedUnreadRooms[roomId] == true,
 			joinedMembersCount ?: 0uL,
+			roomId in FakeMatrixSdkState.favouriteRooms,
 		)
 	}
 
@@ -229,6 +231,16 @@ class Room(
 
 	suspend fun setUnreadFlag(newValue: Boolean) {
 		FakeMatrixSdkState.markedUnreadRooms[roomId] = newValue
+	}
+
+	suspend fun setIsFavourite(isFavourite: Boolean, tagOrder: Double?) {
+		FakeMatrixSdkState.favouriteWrites.add(Triple(roomId, isFavourite, tagOrder))
+		FakeMatrixSdkState.favouriteFailureToThrow?.let { throw it }
+		if (isFavourite) {
+			FakeMatrixSdkState.favouriteRooms.add(roomId)
+		} else {
+			FakeMatrixSdkState.favouriteRooms.remove(roomId)
+		}
 	}
 
 	suspend fun join() {
@@ -1746,6 +1758,9 @@ object FakeMatrixSdkState {
 	val typingCalls = mutableListOf<Boolean>()
 	var typingOperation: suspend (Boolean) -> Unit = {}
 	val markedUnreadRooms = mutableMapOf<String, Boolean>()
+	val favouriteRooms = mutableSetOf<String>()
+	val favouriteWrites = mutableListOf<Triple<String, Boolean, Double?>>()
+	var favouriteFailureToThrow: Exception? = null
 	var lastMarkAsReadRoomId: String? = null
 	var lastMarkAsReadReceiptType: ReceiptType? = null
 	var markAsReadFailureToThrow: ClientException? = null
@@ -1995,6 +2010,9 @@ object FakeMatrixSdkState {
 		typingCalls.clear()
 		typingOperation = {}
 		markedUnreadRooms.clear()
+		favouriteRooms.clear()
+		favouriteWrites.clear()
+		favouriteFailureToThrow = null
 		lastMarkAsReadRoomId = null
 		lastMarkAsReadReceiptType = null
 		markAsReadFailureToThrow = null
