@@ -5,7 +5,7 @@
 	<string name="matrix_member_removed">Removed %1$s</string>
 	<string name="matrix_member_remove_not_member">%1$s is no longer in this room</string>
 	<string name="matrix_member_remove_forbidden">You do not have permission to remove %1$s</string>
-	<string name="matrix_member_remove_offline">You are offline. %1$s was not removed.</string>
+	<string name="matrix_member_remove_offline">Could not confirm that %1$s was removed. Check your connection and the member list.</string>
 	<string name="matrix_member_remove_failed">Could not remove %1$s. Try again.</string>
 	<string name="matrix_member_remove_session_lost">Session ended. Sign in again to check whether %1$s was removed.</string>
 </resources>

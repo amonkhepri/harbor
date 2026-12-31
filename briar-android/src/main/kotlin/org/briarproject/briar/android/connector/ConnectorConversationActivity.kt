@@ -2849,7 +2849,8 @@ class ConnectorConversationActivity : BriarActivity() {
 			content.ignore.visibility = if (hasIgnore) View.VISIBLE else View.GONE
 			content.ignore.isEnabled = hasIgnore && loadedIgnored != null && !ignorePending && target != null
 			content.remove.visibility = if (loadedMembers && removable) View.VISIBLE else View.GONE
-			content.remove.isEnabled = !removePending &&
+			content.remove.isEnabled =
+				!removePending &&
 				ownUserId != null &&
 				ignoreTargetId(selected) != null
 			content.copyLink.visibility = if (loadedMembers) View.VISIBLE else View.GONE
@@ -3030,10 +3031,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		content.invite.setOnClickListener {
 			onAction {
 				val inviter = preparedInvite?.takeUnless { invitePending } ?: return@onAction
-				openRoomInvite(inviter, loadedPage?.members.orEmpty(), ownUserId) { busy, ok ->
+				openRoomInvite(inviter, loadedPage?.members.orEmpty(), ownUserId) { busy, invited ->
 					invitePending = busy
-					if (ok) removed.clear()
-					if (ok && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
+					removed.removeAll { normalizeMatrixUserId(it) == invited?.let(::normalizeMatrixUserId) }
+					if (invited != null && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
 					if (dialog.isShowing) updateMemberActions(content.selectedMember)
 				}
 			}
@@ -3236,7 +3237,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		inviter: ConnectorRoomInviter.PreparedInvite,
 		members: List<Member>,
 		ownUserId: String?,
-		onState: (Boolean, Boolean) -> Unit,
+		onState: (Boolean, String?) -> Unit,
 	) {
 		val room = threadId
 		val owner = connector
@@ -3274,7 +3275,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				else -> getString(R.string.matrix_room_invite_failed)
 			}
 			Toast.makeText(this, msg, if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
-			onState(false, ok)
+			onState(false, target.takeIf { ok })
 		}
 		val input = EditText(this).apply {
 			id = android.R.id.edit
@@ -3303,7 +3304,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			show(confirm, R.string.matrix_room_invite_confirm) { cd ->
 				cd.dismiss()
 				if (!active() || membersSessionValid?.invoke() != true) return@show onSessionLost()
-				onState(true, false)
+				onState(true, null)
 				val run = Runnable {
 					val r = runCatching {
 						if (inviter.isCurrent()) inviter.invite(target) else InviteResult.SESSION_LOST

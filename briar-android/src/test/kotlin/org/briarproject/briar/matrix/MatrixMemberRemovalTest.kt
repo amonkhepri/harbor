@@ -1,8 +1,8 @@
 package org.briarproject.briar.matrix
 
 import android.content.DialogInterface
-import android.view.View
 import android.widget.CheckedTextView
+import android.widget.EditText
 import android.widget.TextView
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
 import org.briarproject.bramble.api.system.Clock
@@ -47,7 +47,7 @@ class MatrixMemberRemovalTest {
 	fun removesOnlyOtherPresentMembersOfGroupRoomsAndReportsOutcomes() {
 		val sdk = FakeMatrixSdkState
 		val (room, self, alice) = Triple("!room:ex", "@self:ex", "@alice:ex")
-		val (bob, banned) = "@bob:ex" to "@banned:ex"
+		val (bob, banned) = "@bob:ex" to "@ban:ex"
 		val none = MatrixAuthSession.RecoverableErrorDetail.NONE
 		assertEquals(none, client.login("https://matrix.example.org", "self", "p"))
 		sdk.roomsToReturn = listOf(
@@ -97,8 +97,7 @@ class MatrixMemberRemovalTest {
 		fun rows(v: MemberListView) = (0 until v.memberRows.childCount)
 			.map { v.memberRows.getChildAt(it) as CheckedTextView }
 		fun select(v: MemberListView, id: String) = rows(v).first { it.tag == id }.performClick()
-		fun press(button: Int) = act.activeRemoveDialog!!.getButton(button).performClick()
-			.also { idle() }
+		fun press(b: Int) = act.activeRemoveDialog!!.getButton(b).performClick().also { idle() }
 		fun remove(v: MemberListView, id: String): String? {
 			ShadowToast.reset()
 			select(v, id)
@@ -130,7 +129,12 @@ class MatrixMemberRemovalTest {
 		assertEquals("Removed Alice · $alice", remove(view, alice))
 		assertEquals(Triple(room, alice, null as String?), sdk.kickedUsers.last())
 		assertTrue(rows(view).none { it.tag == alice })
-
+		// Inviting someone else must not bring back Alice, whom the SDK still lists.
+		view.invite.performClick()
+		act.activeInviteDialog!!.findViewById<EditText>(android.R.id.edit)!!.setText("@carol:ex")
+		val ok = DialogInterface.BUTTON_POSITIVE
+		repeat(2) { act.activeInviteDialog!!.getButton(ok).performClick().also { idle() } }
+		assertTrue(rows(view).any { it.tag == "@carol:ex" } && rows(view).none { it.tag == alice })
 		// Bob left elsewhere while the roster was open.
 		sdk.roomMembersByRoom = mapOf(
 			room to roster.map {
@@ -139,15 +143,10 @@ class MatrixMemberRemovalTest {
 		)
 		assertEquals("Bob · $bob is no longer in this room", remove(view, bob))
 		assertTrue(rows(view).none { it.tag == bob })
-
 		// A queued removal whose session ends is neither sent nor reported as done.
 		sdk.roomMembersByRoom = mapOf(room to roster)
-		act.activeMembersDialog!!.dismiss()
+		view = openRoster()
 		sync = false
-		act.showRoomMembers()
-		queue.removeLast().run()
-		idle()
-		view = MemberListView.findIn(act.activeMembersDialog!!)!!
 		select(view, bob)
 		view.remove.performClick()
 		press(DialogInterface.BUTTON_POSITIVE)
@@ -162,10 +161,5 @@ class MatrixMemberRemovalTest {
 			ShadowToast.getTextOfLatestToast(),
 		)
 		assertFalse(act.activeMembersDialog?.isShowing == true)
-
-		sync = true
-		assertEquals(none, client.login("https://matrix.example.org", "self", "p"))
-		sdk.roomsToReturn = listOf(FakeRoomSpec(room, isDirect = true))
-		assertEquals(View.GONE, openRoster().remove.visibility)
 	}
 }

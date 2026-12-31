@@ -401,7 +401,6 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 						} else if (!isCurrent()) {
 							RemoveResult.SESSION_LOST
 						} else {
-							// suspend Room.kickUser(userId: String, reason: String?) (26.08.05)
 							invokeUnit(room, "kickUser", arrayOf(string, string), arrayOf(value, null))
 							RemoveResult.REMOVED
 						}
