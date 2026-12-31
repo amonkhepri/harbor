@@ -54,6 +54,8 @@ class MatrixRoomTopicEditTest {
 		`when`(auth.getSnapshot()).thenReturn(MatrixAuthSession.Snapshot(MatrixAuthState.READY, none))
 		val conn = MatrixRoomConnector(client, auth, client, client, mock(Clock::class.java))
 		assertNull(conn.prepareTopicEdit("!dm:ex")!!.currentTopic())
+		val queue = ArrayDeque<Runnable>()
+		var sync = true
 		val app = RuntimeEnvironment.getApplication() as LifecycleApplication
 		org.briarproject.briar.android.Localizer.initialize(app.getSharedPreferences("test", 0))
 		with(app.component) {
@@ -61,7 +63,7 @@ class MatrixRoomTopicEditTest {
 			`when`(lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
 			`when`(connectorRegistry().connectors).thenReturn(listOf(conn))
 			`when`(matrixAuthSession()).thenReturn(auth)
-			`when`(ioExecutor()).thenReturn { it.run() }
+			`when`(ioExecutor()).thenReturn { if (sync) it.run() else queue.addLast(it) }
 		}
 		val intent =
 			ConnectorConversationActivity.intent(app, ConnectorSources.MATRIX_ID, room, "Project")
@@ -128,6 +130,15 @@ class MatrixRoomTopicEditTest {
 		assertEquals("Topic updated", submit(""))
 		assertTrue(shown().endsWith(room))
 		assertEquals(listOf(room to "First\nSecond", room to ""), sdk.roomTopicWrites)
+		sync = false
+		submit("Pending")
+		val ok = details().getButton(DialogInterface.BUTTON_POSITIVE)
+		sync = true
+		while (queue.isNotEmpty()) queue.removeFirst().run()
+		idle()
+		ok.performClick() // The save finished behind the dialog; OK must still only close it.
+		idle()
+		assertNull(act.activeTopicDialog)
 		sdk.setTopicFailureToThrow = api(ErrorKind.Forbidden, "M_UNKNOWN_TOKEN")
 		assertEquals(act.getString(R.string.matrix_room_invite_session_lost), submit("Lost"))
 	}

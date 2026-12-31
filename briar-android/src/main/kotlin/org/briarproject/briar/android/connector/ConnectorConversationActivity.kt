@@ -3352,7 +3352,6 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (!canEditTopic() || isFinishing || isDestroyed) return
 		val owner = connector ?: return
 		val room = threadId
-		// Bound to the session that opened the dialog, not the one that confirms it.
 		val prepared = (owner as ConnectorRoomTopicEditor).prepareTopicEdit(room) ?: return
 		roomRename.topicBaseline = baseline
 		val input = EditText(this).apply {
@@ -3379,25 +3378,21 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (!dialog.isShowing || connector !== owner || threadId != room) return
 			val typed = input.text.toString()
 			val topic = ConnectorRoomTopicEditor.normalizeTopic(typed)
-			if (typed == baseline ||
-				topic == ConnectorRoomTopicEditor.normalizeTopic(baseline) &&
-				topic != null
-			) {
-				return dialog.dismiss()
-			}
+			if (typed == baseline) return dialog.dismiss()
 			if (topic == null) {
 				input.error = getString(R.string.connector_edit_topic_too_long)
 				return
 			}
+			if (topic == ConnectorRoomTopicEditor.normalizeTopic(baseline)) return dialog.dismiss()
 			dialog.dismiss()
 			val state = roomRename
 			state.topicPending = true
 			val run = Runnable {
 				val result = prepared.setTopic(topic)
-				state.topicOutcome.postValue(ConnectorRoomRenameState.TopicOutcome(room, topic, result))
+				state.topicOutcome.postValue(ConnectorRoomRenameState.Outcome(room, topic, result))
 			}
 			if (runCatching { ioExecutor.execute(run) }.isFailure) {
-				onTopicSaved(ConnectorRoomRenameState.TopicOutcome(room, topic, RenameResult.FAILED))
+				onTopicSaved(ConnectorRoomRenameState.Outcome(room, topic, RenameResult.FAILED))
 			}
 		}
 		activeTopicDialog = dialog
@@ -3405,15 +3400,14 @@ class ConnectorConversationActivity : BriarActivity() {
 		dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener { submit() }
 	}
 
-	private fun onTopicSaved(outcome: ConnectorRoomRenameState.TopicOutcome?) {
+	private fun onTopicSaved(outcome: ConnectorRoomRenameState.Outcome?) {
 		if (outcome == null) return
 		roomRename.topicOutcome.value = null
 		roomRename.topicPending = false
 		if (outcome.roomId != threadId) return
 		if (outcome.result == RenameResult.RENAMED) {
-			editableTopic = outcome.roomId to outcome.topic
-			// The header subtitle follows with the next room refresh.
-			bindRoomDetails(outcome.topic, roomAlias)
+			editableTopic = outcome.roomId to outcome.name
+			bindRoomDetails(outcome.name, roomAlias)
 		}
 		val message = when (outcome.result) {
 			RenameResult.RENAMED -> R.string.connector_edit_topic_done
@@ -4117,12 +4111,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		header.setOnClickListener {
 			if (isFinishing || isDestroyed) return@setOnClickListener
 			if (roomDetailsDialog?.isShowing == true) return@setOnClickListener
+			val editable = canEditTopic()
 			val dialog = AlertDialog.Builder(this)
 				.setTitle(R.string.connector_room_details)
 				.setMessage(message)
 				.setPositiveButton(
-					if (canEditTopic()) R.string.connector_edit_topic else android.R.string.ok,
-				) { _, _ -> editableTopic?.let { showTopicEdit(it.second) } }
+					if (editable) R.string.connector_edit_topic else android.R.string.ok,
+				) { _, _ -> editableTopic?.takeIf { editable }?.let { showTopicEdit(it.second) } }
 				.setNegativeButton(R.string.connector_room_copy_topic) { _, _ -> copyRoomTopic() }
 				.apply {
 					if (roomDetailsCopy != null) {
@@ -8907,8 +8902,7 @@ class ConnectorRoomRenameState : ViewModel() {
 	var pending = false
 	var baseline = "" // Stored name when the dialog was opened.
 	var draft: Pair<String, String>? = null // Room ID and typed name.
-	class TopicOutcome(val roomId: String, val topic: String, val result: RenameResult)
-	val topicOutcome = MutableLiveData<TopicOutcome?>()
+	val topicOutcome = MutableLiveData<Outcome?>()
 	var topicPending = false
 	var topicBaseline = ""
 	var topicDraft: Pair<String, String>? = null // Room ID and typed topic.

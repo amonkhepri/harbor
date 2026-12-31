@@ -173,9 +173,8 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	}
 
 	override fun prepareTopicEdit(threadId: String): ConnectorRoomTopicEditor.PreparedTopicEdit? {
-		if (!isAuthorized()) return null
-		val editor = roomSnapshotClient as? ConnectorRoomTopicEditor ?: return null
-		val prepared = editor.prepareTopicEdit(threadId) ?: return null
+		val editor = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorRoomTopicEditor
+		val prepared = editor?.prepareTopicEdit(threadId) ?: return null
 		return object : ConnectorRoomTopicEditor.PreparedTopicEdit {
 			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
 			override fun currentTopic() = if (isCurrent()) prepared.currentTopic() else null
