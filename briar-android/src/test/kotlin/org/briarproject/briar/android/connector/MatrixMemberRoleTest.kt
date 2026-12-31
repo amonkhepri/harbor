@@ -1,6 +1,7 @@
 package org.briarproject.briar.android.connector
 
 import android.view.View
+import android.view.ViewGroup
 import android.widget.CheckedTextView
 import android.widget.TextView
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.LifecycleState
@@ -69,18 +70,16 @@ class MatrixMemberRoleTest {
 		activity.bindMemberFilter(content, page)
 		assertEquals(
 			listOf(
-				"caption: Room admin",
-				"member: Alex (@a:ex) · Duplicate name",
-				"member: Alex (@b:ex) · Duplicate name",
-				"caption: Room moderator",
-				"member: Mo (Invited)",
+				"Room admin: Alex (@a:ex) · Duplicate name [Room admin]",
+				"Member: Alex (@b:ex) · Duplicate name",
+				"Room moderator: Mo (Invited) [Room moderator]",
 			),
 			content.spoken(),
 		)
 
 		content.filter.setText("mo")
 		assertEquals(
-			listOf("caption: Room moderator", "member: Mo (@m:ex) (Invited)"),
+			listOf("Room moderator: Mo (@m:ex) (Invited) [Room moderator]"),
 			content.spoken(),
 		)
 	}
@@ -89,7 +88,7 @@ class MatrixMemberRoleTest {
 	fun displayNameCannotImitateARole() {
 		val page = load(
 			member("eve", RoomMemberRole.USER, "Alice (Admin)"),
-			member("fake", RoomMemberRole.USER, "Room admin"),
+			member("fake", RoomMemberRole.USER, "Room admin: Zed"),
 			member("real", RoomMemberRole.ADMINISTRATOR, "Zed"),
 		)
 		val activity = activity()
@@ -99,17 +98,16 @@ class MatrixMemberRoleTest {
 
 		assertEquals(
 			listOf(
-				"member: Alice (Admin)",
-				"member: Room admin",
-				"caption: Room admin",
-				"member: Zed",
+				"Member: Alice (Admin)",
+				"Member: Room admin: Zed",
+				"Room admin: Zed [Room admin]",
 			),
 			content.spoken(),
 		)
 	}
 
 	@Test
-	fun selectionSkipsRoleCaptions() {
+	fun selectsRowsThatShowARole() {
 		val page = load(
 			member("a", RoomMemberRole.ADMINISTRATOR, "Amy"),
 			member("m", RoomMemberRole.MODERATOR, "Mo"),
@@ -142,11 +140,17 @@ class MatrixMemberRoleTest {
 		return controller.get()
 	}
 
-	/** What a screen reader announces, in order; only member rows can be selected. */
+	/** What a screen reader announces for each item, then any role shown inside that item. */
 	private fun MemberListView.spoken() = (0 until memberRows.childCount).map {
-		val view = memberRows.getChildAt(it) as TextView
-		val kind = if (view is CheckedTextView) "member" else "caption"
-		"$kind: ${view.contentDescription ?: view.text}"
+		when (val item = memberRows.getChildAt(it)) {
+			is CheckedTextView -> item.contentDescription.toString()
+			else -> {
+				val (row, role) = (item as ViewGroup).let { group ->
+					group.getChildAt(0) to group.getChildAt(1) as TextView
+				}
+				"${row.contentDescription} [${role.text}]"
+			}
+		}
 	}
 
 	private fun load(vararg members: RoomMember): MemberPage {

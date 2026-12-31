@@ -3098,28 +3098,49 @@ class ConnectorConversationActivity : BriarActivity() {
 						if (displayedRows.any { it.member == row.member }) updateSelection(row.member)
 					}
 				}
-				addRoleCaption(row.member.role)
-				memberRows.addView(itemView, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+				val item = withRole(itemView, row.member.role)
+				memberRows.addView(item, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			}
 			setOptionalText(footer, footerText)
 			updateSelection(preserved)
 			scroll.scrollTo(0, 0)
 		}
 
-		/** A view of its own, so that no display name can pass for a role. */
-		private fun addRoleCaption(role: ConnectorRoomMembers.Role) {
-			val text = when (role) {
-				ConnectorRoomMembers.Role.ADMIN -> R.string.matrix_member_role_admin
-				ConnectorRoomMembers.Role.MODERATOR -> R.string.matrix_member_role_moderator
-				ConnectorRoomMembers.Role.MEMBER -> return
+		/**
+		 * Shows a privileged role under the name, within that member's item. Every row is spoken
+		 * role first, so that no display name can pass for a role.
+		 */
+		private fun withRole(row: CheckedTextView, role: ConnectorRoomMembers.Role): View {
+			val (spoken, shown) = when (role) {
+				ConnectorRoomMembers.Role.ADMIN ->
+					R.string.matrix_member_spoken_admin to R.string.matrix_member_role_admin
+				ConnectorRoomMembers.Role.MODERATOR ->
+					R.string.matrix_member_spoken_moderator to R.string.matrix_member_role_moderator
+				ConnectorRoomMembers.Role.MEMBER -> R.string.matrix_member_spoken_member to null
 			}
+			row.contentDescription = context.getString(spoken, row.text)
+			if (shown == null) return row
+			val verticalPadding = row.paddingBottom
+			row.gravity = Gravity.BOTTOM
+			row.setPadding(0, verticalPadding, 0, 0)
 			val caption = TextView(context).apply {
-				setText(text)
+				setText(shown)
 				textSize = 12f
 				setTypeface(typeface, Typeface.BOLD)
-				setPadding(0, (8 * resources.displayMetrics.density).toInt(), 0, 0)
+				setPadding(0, 0, 0, verticalPadding)
+				importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 			}
-			memberRows.addView(caption, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+			return LinearLayout(context).apply {
+				orientation = VERTICAL
+				addView(row, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+				addView(caption, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+			}
+		}
+
+		/** The selectable row of each member, whether or not it has a role under it. */
+		private fun rowViews() = (0 until memberRows.childCount).map {
+			val item = memberRows.getChildAt(it)
+			item as? CheckedTextView ?: (item as LinearLayout).getChildAt(0) as CheckedTextView
 		}
 
 		val hasOnlyMember: Boolean
@@ -3133,8 +3154,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (memberRows.visibility != View.VISIBLE || memberRows.childCount == 0) {
 				return results.text.toString()
 			}
-			val lines = (0 until memberRows.childCount)
-				.joinToString("\n") { (memberRows.getChildAt(it) as TextView).text.toString() }
+			val lines = rowViews().joinToString("\n") { it.text.toString() }
 			return when {
 				results.visibility == View.VISIBLE && results.text.isNotEmpty() -> "${results.text}\n$lines"
 				footer.visibility == View.VISIBLE && footer.text.isNotEmpty() -> "$lines\n\n${footer.text}"
@@ -3149,14 +3169,12 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		private fun updateSelection(member: ConnectorRoomMembers.Member?) {
 			selectedMember = member
-			(0 until memberRows.childCount)
-				.mapNotNull { memberRows.getChildAt(it) as? CheckedTextView }
-				.forEachIndexed { index, rowView ->
-					val checked = displayedRows.getOrNull(index)?.member == member
-					rowView.isChecked = checked
-					rowView.isSelected = checked
-					rowView.setTypeface(null, if (checked) Typeface.BOLD else Typeface.NORMAL)
-				}
+			rowViews().forEachIndexed { index, rowView ->
+				val checked = displayedRows.getOrNull(index)?.member == member
+				rowView.isChecked = checked
+				rowView.isSelected = checked
+				rowView.setTypeface(null, if (checked) Typeface.BOLD else Typeface.NORMAL)
+			}
 			onSelectionChanged?.invoke(selectedMember)
 		}
 

@@ -2,4 +2,7 @@
 <resources>
 	<string name="matrix_member_role_admin">Room admin</string>
 	<string name="matrix_member_role_moderator">Room moderator</string>
+	<string name="matrix_member_spoken_admin">Room admin: %1$s</string>
+	<string name="matrix_member_spoken_moderator">Room moderator: %1$s</string>
+	<string name="matrix_member_spoken_member">Member: %1$s</string>
 </resources>
