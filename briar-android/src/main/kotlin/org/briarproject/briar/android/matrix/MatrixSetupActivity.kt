@@ -142,6 +142,7 @@ class MatrixSetupActivity : BriarActivity() {
 						val matrix = registry.connectors.firstOrNull { it.source == ConnectorSources.MATRIX }
 						(matrix as? ConnectorRoomDirectory)?.prepareDirectorySearch()
 					},
+					searchExecutor = ioExecutor,
 				) as T
 			},
 		)[MatrixSetupViewModel::class.java]

@@ -1708,6 +1708,7 @@ class RoomDirectorySearch {
 
 	suspend fun search(filter: String?, batchSize: UInt, viaServerName: String?) {
 		FakeMatrixSdkState.directorySearches.add(Triple(filter, batchSize.toInt(), viaServerName))
+		FakeMatrixSdkState.onDirectorySearch(filter)
 		FakeMatrixSdkState.directoryError?.let { throw it }
 		loaded = FakeMatrixSdkState.directoryRooms
 	}
@@ -1721,6 +1722,7 @@ class RoomDirectorySearch {
 object FakeMatrixSdkState {
 	var directoryRooms: List<RoomDescription> = emptyList()
 	var directoryError: Exception? = null
+	var onDirectorySearch: (String?) -> Unit = {}
 	val directorySearches = mutableListOf<Triple<String?, Int, String?>>()
 	var directoryCancelCount = 0
 
@@ -1952,6 +1954,7 @@ object FakeMatrixSdkState {
 	fun reset() {
 		directoryRooms = emptyList()
 		directoryError = null
+		onDirectorySearch = {}
 		directorySearches.clear()
 		directoryCancelCount = 0
 		successorRooms.clear()

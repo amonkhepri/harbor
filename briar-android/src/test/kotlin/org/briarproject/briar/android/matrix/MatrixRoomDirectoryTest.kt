@@ -1,9 +1,8 @@
 package org.briarproject.briar.android.matrix
 
 import android.app.Application
+import android.os.Handler
 import android.os.Looper
-import androidx.activity.ComponentActivity
-import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
@@ -31,7 +30,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers.getField
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -47,16 +50,19 @@ class MatrixRoomDirectoryTest {
 	private val connector =
 		MatrixRoomConnector(client, session, client, client, mock(Clock::class.java))
 
-	/** Runs at once unless [held], which keeps work queued as if still in flight. */
-	private var held = false
-	private val queue = mutableListOf<Runnable>()
-	private val direct = Executor { it.run() }
+	private var inBackground = false
+	private var worker: Thread? = null
+	private val main = Executor {
+		val looper = Looper.getMainLooper()
+		if (looper.isCurrentThread) it.run() else Handler(looper).post(it)
+	}
 	private val model = MatrixSetupViewModel(
 		session,
-		{ if (held) queue.add(it) else it.run() },
+		{ it.run() },
 		true,
-		direct,
+		main,
 		prepareDirectorySearch = connector::prepareDirectorySearch,
+		searchExecutor = { if (inBackground) worker = thread(block = it::run) else it.run() },
 	)
 
 	@After fun reset() {
@@ -76,12 +82,6 @@ class MatrixRoomDirectoryTest {
 	private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
 	private fun rooms() = model.directory.value!!.rooms
-
-	private fun <T> getField(owner: Class<*>, target: Any, name: String): T {
-		val field = owner.getDeclaredField(name).apply { isAccessible = true }
-		@Suppress("UNCHECKED_CAST")
-		return field.get(target) as T
-	}
 
 	@Test fun `searches one bounded page of rooms that can be joined`() {
 		assertNull(connector.prepareDirectorySearch())
@@ -113,33 +113,45 @@ class MatrixRoomDirectoryTest {
 		assertEquals(false, model.directory.value!!.searching)
 	}
 
-	@Test fun `a newer query replaces one still in flight`() {
-		signIn()
-		FakeMatrixSdkState.directoryRooms = listOf(RoomDescription("!a:example.org"))
-		held = true
-		model.searchDirectory("old")
-		model.searchDirectory("new")
-
-		queue.removeAt(0).run()
-		assertEquals(MatrixDirectoryState("new", searching = true), model.directory.value)
-		queue.removeAt(0).run()
-
-		assertEquals("new", model.directory.value!!.query)
-		assertEquals(listOf("new"), FakeMatrixSdkState.directorySearches.map { it.first })
+	/** Leaves a "slow" search running on its own thread; the returned call finishes it. */
+	private fun startSlowSearch(): () -> Unit {
+		val running = CountDownLatch(1)
+		val release = CountDownLatch(1)
+		FakeMatrixSdkState.onDirectorySearch = {
+			if (it == "slow") {
+				running.countDown()
+				release.await(10, TimeUnit.SECONDS)
+			}
+		}
+		inBackground = true
+		model.searchDirectory("slow")
+		assertTrue(running.await(10, TimeUnit.SECONDS))
+		inBackground = false
+		return {
+			release.countDown()
+			worker!!.join(10_000)
+			idle()
+		}
 	}
 
-	@Test fun `session loss clears results and drops a search in flight`() {
+	@Test fun `a search still running delays no newer query, join or sign-out`() {
 		signIn()
-		val prepared = connector.prepareDirectorySearch()!!
-		held = true
-		model.searchDirectory("cats")
-		model.clearDirectorySearch()
-		queue.removeAt(0).run()
-		assertEquals(MatrixDirectoryState(), model.directory.value)
+		val finishOld = startSlowSearch()
+		model.searchDirectory("new")
+		assertEquals(emptyList<Entry>(), rooms())
+		model.joinRoom("#a:example.org")
+		idle()
+		assertEquals(1, FakeMatrixSdkState.joinCalls)
+		finishOld()
+		assertEquals("new", model.directory.value!!.query)
 
-		session.logout()
+		val prepared = connector.prepareDirectorySearch()!!
+		val finishLast = startSlowSearch()
+		model.logout(true)
+		idle()
+		finishLast()
+		assertEquals(MatrixDirectoryState(), model.directory.value)
 		assertNull(prepared.search("cats", 20))
-		assertTrue(FakeMatrixSdkState.directorySearches.isEmpty())
 	}
 
 	@Test fun `hostile listed text cannot add lines or hide the address`() {
@@ -165,20 +177,15 @@ class MatrixRoomDirectoryTest {
 		fun activity(): MatrixSetupActivity {
 			val activity = Robolectric.buildActivity(MatrixSetupActivity::class.java).get()
 			activity.setTheme(R.style.BriarTheme)
-			getField<SavedStateRegistryController>(
-				ComponentActivity::class.java,
-				activity,
-				"mSavedStateRegistryController",
-			).performRestore(null)
-			val fragments =
-				getField<FragmentController>(FragmentActivity::class.java, activity, "mFragments")
+			getField<SavedStateRegistryController>(activity, "mSavedStateRegistryController")
+				.performRestore(null)
+			val fragments = getField<FragmentController>(activity, "mFragments")
 			fragments.attachHost(null)
 			fragments.dispatchCreate()
 			fragments.dispatchActivityCreated()
 			fragments.dispatchStart()
 			fragments.dispatchResume()
-			val lifecycle = activity.lifecycle as LifecycleRegistry
-			lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+			(activity.lifecycle as LifecycleRegistry).handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 			activity.bindSetupUi(model)
 			idle()
 			return activity

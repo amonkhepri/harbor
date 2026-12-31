@@ -76,6 +76,7 @@ internal class MatrixSetupViewModel(
 	private val onSignOut: () -> Unit = {},
 	private val prepareMarkAllRead: () -> PreparedMarkAllRead? = { null },
 	private val prepareDirectorySearch: () -> ConnectorRoomDirectory.PreparedSearch? = { null },
+	private val searchExecutor: Executor = executor,
 ) : ViewModel() {
 	private val mutableState = MutableLiveData(MatrixSetupState())
 	val state: LiveData<MatrixSetupState> = mutableState
@@ -141,7 +142,7 @@ internal class MatrixSetupViewModel(
 		runAction(joiningRoom = true) { check(join?.invoke() == true) }
 	}
 
-	/** Kept apart from [state] so that a newer query can replace one still in flight. */
+	/** Apart from [state] and its serial [executor]: a slow search must not delay anything. */
 	fun searchDirectory(query: String) {
 		val trimmed = query.trim()
 		if (!enabled ||
@@ -155,7 +156,7 @@ internal class MatrixSetupViewModel(
 		val prepared = runCatching { prepareDirectorySearch() }.getOrNull()
 		mutableDirectory.value = MatrixDirectoryState(trimmed, searching = true)
 		try {
-			executor.execute {
+			searchExecutor.execute {
 				if (directoryAttempt.get() != attempt) return@execute
 				// Failures are not logged: they may repeat the query.
 				val rooms = runCatching { prepared?.search(trimmed, DIRECTORY_LIMIT) }.getOrNull()
@@ -374,6 +375,7 @@ internal class MatrixSetupViewModel(
 
 	fun logout(confirmed: Boolean) {
 		if (!confirmed || currentStep() != MatrixSetupStep.READY) return
+		clearDirectorySearch()
 		verificationAttempt.incrementAndGet()
 		val handle = verificationHandle
 		verificationHandle = null
