@@ -2,6 +2,7 @@ package org.briarproject.briar.android.contact
 
 import android.app.Application
 import android.content.SharedPreferences
+import android.os.SystemClock
 import androidx.annotation.UiThread
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
@@ -45,6 +46,7 @@ import org.briarproject.briar.android.contact.ConnectorInboxAvailabilityState.LO
 import org.briarproject.briar.android.contact.ConnectorInboxAvailabilityState.LOADING
 import org.briarproject.briar.android.contact.ConnectorInboxAvailabilityState.NONE
 import org.briarproject.briar.android.contact.ConnectorInboxAvailabilityState.SESSION_EXPIRED
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import javax.inject.Inject
 
@@ -84,13 +86,27 @@ internal class ContactListViewModel @Inject constructor(
 		items: List<ConnectorInboxThreadItem>,
 	) : ArrayList<ConnectorInboxThreadItem>(items)
 
+	/** A written favourite mark which sync may not have delivered to the SDK yet. */
+	private class ConfirmedFavourite(
+		val value: Boolean,
+		val settlesOnMatch: Boolean,
+		val isCurrent: () -> Boolean,
+	) {
+		val expiresAt = SystemClock.elapsedRealtime() + CONFIRMED_FAVOURITE_MS
+	}
+
+	private val confirmedFavourites = ConcurrentHashMap<String, ConfirmedFavourite>()
+
 	// LiveData can deliver an already posted snapshot after an ignore clears the inbox.
 	private val _connectorThreadItems =
 		object : MutableLiveData<List<ConnectorInboxThreadItem>>(emptyList()) {
 			override fun setValue(value: List<ConnectorInboxThreadItem>?) {
 				if (value is InboxSnapshot) {
 					if (value.generation != loadGeneration || roomObservers.isClosed) return
-					if (value.epoch != ignoreEpoch) return super.setValue(withoutMatrixPreviews(value))
+					val items = withConfirmedFavourites(value)
+					return super.setValue(
+						if (value.epoch != ignoreEpoch) withoutMatrixPreviews(items) else items,
+					)
 				}
 				super.setValue(value)
 			}
@@ -171,6 +187,28 @@ internal class ContactListViewModel @Inject constructor(
 				previewMediaKind = null,
 				previewSenderLabel = null,
 			) ?: it
+	}
+
+	private fun withConfirmedFavourites(items: List<ConnectorInboxThreadItem>) = items.map {
+		val item = it as? GenericConnectorInboxThreadItem
+		if (item == null || item.isInvited || item.connectorSource != ConnectorSources.MATRIX) {
+			return@map it
+		}
+		val confirmed = confirmedFavourites[item.connectorThreadId] ?: return@map it
+		if (SystemClock.elapsedRealtime() < confirmed.expiresAt && confirmed.isCurrent()) {
+			item.copy(isFavourite = confirmed.value)
+		} else {
+			confirmedFavourites.remove(item.connectorThreadId, confirmed)
+			it
+		}
+	}
+
+	/** Takes values as read from the SDK, never as published. */
+	private fun settleConfirmedFavourite(roomId: String, loaded: Boolean?) {
+		val confirmed = confirmedFavourites[roomId] ?: return
+		if (confirmed.settlesOnMatch && confirmed.value == loaded) {
+			confirmedFavourites.remove(roomId, confirmed)
+		}
 	}
 
 	fun setSourceFilter(filter: InboxSourceFilter) {
@@ -471,12 +509,11 @@ internal class ContactListViewModel @Inject constructor(
 					if (pendingFavourite[roomId] === isCurrent) pendingFavourite.remove(roomId)
 					if (!isCurrent()) return@runOnUiThread
 					if (!success) return@runOnUiThread fail()
-					// The SDK learns the tag from a later sync, so don't reload now. A load
-					// already in flight may have read the old value, so queue another.
+					// The SDK learns the tag from a later sync, so hold the value over reloads.
+					// Replacing an unsynced write, a match may be the older value: let it expire.
+					val settlesOnMatch = !confirmedFavourites.containsKey(roomId)
+					confirmedFavourites[roomId] = ConfirmedFavourite(target, settlesOnMatch, isCurrent)
 					updateMatrixRow(roomId) { it.copy(isFavourite = target) }
-					if (_connectorAvailabilityStates.value.orEmpty().values.any { it == LOADING }) {
-						remoteRefreshPending = true
-					}
 				}
 			}
 		} catch (_: RuntimeException) {
@@ -664,6 +701,9 @@ internal class ContactListViewModel @Inject constructor(
 							emptyMap()
 						}
 						threads.mapTo(items) { t ->
+							if (connector.source == ConnectorSources.MATRIX) {
+								settleConfirmedFavourite(t.threadId, t.isFavourite)
+							}
 							GenericConnectorInboxThreadItem(t, if (t.isInvited) null else prevMuted[t.threadId])
 						}
 						roomObservers.update(connector, fence, threads)
@@ -785,5 +825,6 @@ internal class ContactListViewModel @Inject constructor(
 
 	private companion object {
 		const val PREF_SOURCE_FILTER = "inboxSourceFilter"
+		const val CONFIRMED_FAVOURITE_MS = 60_000L
 	}
 }

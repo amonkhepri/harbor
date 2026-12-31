@@ -46,6 +46,8 @@ import org.mockito.Mockito.mock
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -123,6 +125,42 @@ class MatrixRoomFavouriteTest {
 		vm.loadConnectorThreads()
 		assertEquals(true, vm.row(first).isFavourite)
 		assertEquals(false, vm.row(second).isFavourite)
+	}
+
+	private fun ContactListViewModel.reloaded(roomId: String): Boolean? {
+		loadConnectorThreads()
+		return row(roomId).isFavourite
+	}
+
+	@Test fun `confirmed value survives reloads until sync, then other clients win`() {
+		val vm = viewModel()
+		FakeMatrixSdkState.favouriteSyncDelayed = true
+		vm.toggleThreadFavourite(vm.row(first))
+		assertEquals(true, vm.reloaded(first))
+
+		FakeMatrixSdkState.favouriteRooms.add(first)
+		assertEquals(true, vm.reloaded(first))
+		FakeMatrixSdkState.favouriteRooms.remove(first)
+		assertEquals(false, vm.reloaded(first))
+	}
+
+	@Test fun `late sync of an older write does not undo a newer one`() {
+		val vm = viewModel()
+		FakeMatrixSdkState.favouriteSyncDelayed = true
+		vm.toggleThreadFavourite(vm.row(first))
+		vm.toggleThreadFavourite(vm.row(first))
+		assertEquals(false, vm.reloaded(first))
+
+		FakeMatrixSdkState.favouriteRooms.add(first)
+		assertEquals(false, vm.reloaded(first))
+	}
+
+	@Test fun `unsynced value expires`() {
+		val vm = viewModel()
+		FakeMatrixSdkState.favouriteSyncDelayed = true
+		vm.toggleThreadFavourite(vm.row(first))
+		ShadowSystemClock.advanceBy(Duration.ofSeconds(61))
+		assertEquals(false, vm.reloaded(first))
 	}
 
 	@Test fun `failed write keeps the state and reports it`() {

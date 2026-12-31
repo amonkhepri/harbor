@@ -236,6 +236,7 @@ class Room(
 	suspend fun setIsFavourite(isFavourite: Boolean, tagOrder: Double?) {
 		FakeMatrixSdkState.favouriteWrites.add(Triple(roomId, isFavourite, tagOrder))
 		FakeMatrixSdkState.favouriteFailureToThrow?.let { throw it }
+		if (FakeMatrixSdkState.favouriteSyncDelayed) return
 		if (isFavourite) {
 			FakeMatrixSdkState.favouriteRooms.add(roomId)
 		} else {
@@ -1761,6 +1762,7 @@ object FakeMatrixSdkState {
 	val favouriteRooms = mutableSetOf<String>()
 	val favouriteWrites = mutableListOf<Triple<String, Boolean, Double?>>()
 	var favouriteFailureToThrow: Exception? = null
+	var favouriteSyncDelayed = false
 	var lastMarkAsReadRoomId: String? = null
 	var lastMarkAsReadReceiptType: ReceiptType? = null
 	var markAsReadFailureToThrow: ClientException? = null
@@ -2013,6 +2015,7 @@ object FakeMatrixSdkState {
 		favouriteRooms.clear()
 		favouriteWrites.clear()
 		favouriteFailureToThrow = null
+		favouriteSyncDelayed = false
 		lastMarkAsReadRoomId = null
 		lastMarkAsReadReceiptType = null
 		markAsReadFailureToThrow = null
