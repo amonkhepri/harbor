@@ -108,6 +108,10 @@ internal class ConnectorConversationAdapter(
 	/** Reports an incoming message to the homeserver; null without that capability. */
 	var onReportClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 
+	/** Asked at long press: true offers Pin, false offers Unpin, null offers neither. */
+	var pinChoice: ((ConnectorConversationMessageItem) -> Boolean?)? = null
+	var onPinClicked: ((ConnectorConversationMessageItem, Boolean) -> Unit)? = null
+
 	/** Read at each day separator bind to decide Today and Yesterday; replaced in tests. */
 	var clock: () -> Long = System::currentTimeMillis
 
@@ -246,6 +250,8 @@ internal class ConnectorConversationAdapter(
 				it.onShowSenderMemberClicked = onShowSenderMemberClicked
 				it.onForwardClicked = onForwardClicked
 				it.onReportClicked = onReportClicked
+				it.pinChoice = pinChoice
+				it.onPinClicked = onPinClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.onExpandToggleClicked = ::toggleExpanded
 				val highlightRange = searchHighlight?.takeIf { mark -> mark.rowId == row.rowId }?.range
@@ -349,6 +355,8 @@ internal class ConnectorConversationAdapter(
 		var onShowSenderMemberClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onReportClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var pinChoice: ((ConnectorConversationMessageItem) -> Boolean?)? = null
+		var onPinClicked: ((ConnectorConversationMessageItem, Boolean) -> Unit)? = null
 		internal var onMessageViewShown: ((() -> Unit) -> AutoCloseable)? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		var onLinkLongClicked: ((String) -> Unit)? = null
@@ -903,6 +911,7 @@ internal class ConnectorConversationAdapter(
 					canCopySenderId &&
 					isDirectChatUserId(item.senderId.orEmpty())
 				val canReport = onReportClicked != null && !item.isOutgoing && canCopyMessageLink(item)
+				val pin = if (onPinClicked != null) pinChoice?.invoke(item) else null
 				val actionCount =
 					(if (canDelete) 1 else 0) +
 						(if (canReply) 1 else 0) +
@@ -921,6 +930,7 @@ internal class ConnectorConversationAdapter(
 						(if (canShowSenderMember) 1 else 0) +
 						(if (canRemoveFailed) 1 else 0) +
 						(if (canReport) 1 else 0) +
+						(if (pin != null) 1 else 0) +
 						(if (mapUri != null) 1 else 0)
 				when {
 					// Removal always goes through the menu so a long press alone drops nothing.
@@ -947,6 +957,7 @@ internal class ConnectorConversationAdapter(
 							canShowSenderMember = canShowSenderMember,
 							canReport = canReport,
 							mapUri = mapUri,
+							pin = pin,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
@@ -962,6 +973,7 @@ internal class ConnectorConversationAdapter(
 					canFindFromSender -> onFindFromSenderClicked?.invoke(item)
 					canCopySenderId -> item.senderId?.let { copySenderId(it) }
 					mapUri != null -> ConnectorMessageLinks.showLinkDialog(itemView, mapUri)
+					pin != null -> onPinClicked?.invoke(item, pin)
 				}
 				actionCount > 0
 			}
@@ -1255,6 +1267,7 @@ internal class ConnectorConversationAdapter(
 			canShowSenderMember: Boolean = false,
 			canReport: Boolean = false,
 			mapUri: String? = null,
+			pin: Boolean? = null,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -1394,8 +1407,13 @@ internal class ConnectorConversationAdapter(
 			if (canReport) {
 				popup.menu.add(Menu.NONE, ACTION_REPORT, 8, R.string.matrix_report_action)
 			}
+			if (pin != null) {
+				val label = if (pin) R.string.matrix_pin_message else R.string.matrix_unpin_message
+				popup.menu.add(Menu.NONE, ACTION_PIN, 5, label)
+			}
 			popup.setOnMenuItemClickListener { menuItem ->
 				when (menuItem.itemId) {
+					ACTION_PIN -> pin?.let { onPinClicked?.invoke(item, it) }
 					ACTION_REACT -> onReactClicked?.invoke(item)
 					ACTION_REPLY -> onReplyClicked?.invoke(item)
 					ACTION_COPY -> onCopyClicked?.invoke(item)
@@ -1444,6 +1462,7 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_SHOW_SENDER_MEMBER = 17
 			const val ACTION_REPORT = 18
 			const val ACTION_OPEN_IN_MAPS = 19
+			const val ACTION_PIN = 20
 		}
 	}
 

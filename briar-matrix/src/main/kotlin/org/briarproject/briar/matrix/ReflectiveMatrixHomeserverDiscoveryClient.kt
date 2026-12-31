@@ -8,6 +8,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
 import org.briarproject.briar.api.connector.ConnectorPinnedMessages
+import org.briarproject.briar.api.connector.ConnectorPinnedMessages.PinResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer.RenameResult
@@ -661,37 +662,94 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				activeGeneration === generation
 			}
 
-			override fun pinnedMessageIds(): List<String>? {
-				var room: Any? = null
-				var info: Any? = null
+			override fun pinnedMessageIds(): List<String>? = pinState()?.pinnedIds
+
+			override fun pinState(): ConnectorPinnedMessages.PinState? = try {
+				withJoinedRoom(::readPinState)?.takeIf { isCurrent() }
+			} catch (e: InterruptedException) {
+				Thread.currentThread().interrupt()
+				null
+			} catch (e: Exception) {
+				if (isCurrent() && isUnauthorized(e)) handleSessionExpired()
+				null
+			} catch (_: LinkageError) {
+				null
+			}
+
+			override fun setPinned(messageId: String, pinned: Boolean): ConnectorPinnedMessages.PinResult {
+				var timeline: Any? = null
 				return try {
-					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
-						if (!isCurrent()) return@synchronized null
-						val client = loginClient ?: return@synchronized null
-						client.javaClass.getMethod("getRoom", String::class.java).invoke(client, threadId)
-					} ?: return null
-					val membership = room.javaClass.getMethod("membership").invoke(room) as? Enum<*>
-					if (membership?.name != "JOINED" || !isCurrent()) return null
-					info = invokeCloseableValue(
-						room,
-						"roomInfo",
-						emptyArray(),
-						emptyArray(),
-						::destroyQuietly,
-					)
-					val ids = info.javaClass.getMethod("getPinnedEventIds").invoke(info) as? List<*>
-					ids?.filterIsInstance<String>()?.filter { it.isNotBlank() }?.distinct()
-						?.takeIf { isCurrent() }
+					val result = withJoinedRoom { room ->
+						// Permission may have been withdrawn since the action was offered.
+						if (readPinState(room).canPin) {
+							val loaded = invokeCloseableValue(
+								room,
+								"timeline",
+								emptyArray(),
+								emptyArray(),
+								::closeQuietly,
+							)
+							timeline = loaded
+							if (!isCurrent()) return@withJoinedRoom PinResult.SESSION_LOST
+							val changed = invokeValue(
+								loaded,
+								if (pinned) "pinEvent" else "unpinEvent",
+								arrayOf(String::class.java),
+								arrayOf(messageId),
+							) as? Boolean
+							changed?.let { if (it) PinResult.CHANGED else PinResult.UNCHANGED }
+								?: PinResult.FAILED
+						} else {
+							PinResult.FORBIDDEN
+						}
+					}
+					result ?: if (isCurrent()) PinResult.FAILED else PinResult.SESSION_LOST
 				} catch (e: InterruptedException) {
 					Thread.currentThread().interrupt()
-					null
+					PinResult.FAILED
 				} catch (e: Exception) {
-					if (isCurrent() && isUnauthorized(e)) handleSessionExpired()
-					null
+					when (mapInviteError(e, ::isCurrent)) {
+						InviteResult.FORBIDDEN -> PinResult.FORBIDDEN
+						InviteResult.SESSION_LOST -> PinResult.SESSION_LOST
+						else -> PinResult.FAILED
+					}
 				} catch (_: LinkageError) {
-					null
+					PinResult.FAILED
+				} finally {
+					closeQuietly(timeline)
+				}
+			}
+
+			private fun readPinState(room: Any): ConnectorPinnedMessages.PinState {
+				val info =
+					invokeCloseableValue(room, "roomInfo", emptyArray(), emptyArray(), ::destroyQuietly)
+				try {
+					val ids = info.javaClass.getMethod("getPinnedEventIds").invoke(info) as? List<*>
+						?: throw SnapshotAdapterFailure()
+					val levels = info.javaClass.getMethod("getPowerLevels").invoke(info)
+					val canPin = levels?.javaClass?.getMethod("canOwnUserPinUnpin")?.invoke(levels)
+					return ConnectorPinnedMessages.PinState(
+						canPin == true,
+						ids.filterIsInstance<String>().filter { it.isNotBlank() }.distinct(),
+					)
 				} finally {
 					destroyQuietly(info)
+				}
+			}
+
+			private fun <T> withJoinedRoom(action: (Any) -> T): T? {
+				var room: Any? = null
+				try {
+					room = synchronized(this@ReflectiveMatrixHomeserverDiscoveryClient) {
+						loginClient?.takeIf { isCurrent() }?.let {
+							it.javaClass.getMethod("getRoom", String::class.java).invoke(it, threadId)
+						}
+					}
+					val target = room ?: return null
+					val state = target.javaClass.getMethod("membership").invoke(target) as? Enum<*>
+					if (state?.name != "JOINED" || !isCurrent()) return null
+					return action(target)
+				} finally {
 					closeQuietly(room)
 				}
 			}

@@ -160,6 +160,12 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
 			override fun pinnedMessageIds() =
 				prepared.takeIf { isCurrent() }?.pinnedMessageIds()?.takeIf { isCurrent() }
+			override fun pinState() = prepared.takeIf { isCurrent() }?.pinState()?.takeIf { isCurrent() }
+			override fun setPinned(messageId: String, pinned: Boolean) = if (isCurrent()) {
+				prepared.setPinned(messageId, pinned)
+			} else {
+				ConnectorPinnedMessages.PinResult.SESSION_LOST
+			}
 		}
 	}
 

@@ -159,6 +159,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomTopicEditor
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
 import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
 import org.briarproject.briar.api.connector.ConnectorPinnedMessages
+import org.briarproject.briar.api.connector.ConnectorPinnedMessages.PinResult
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership
@@ -1183,6 +1184,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		adapter.onCopyMessageLinkClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
 		adapter.onRemoveFailedClicked = ::onRemoveFailedClicked
+		adapter.pinChoice = ::pinChoice
+		adapter.onPinClicked = ::confirmPinMessage
 		bindReportAction()
 		bindDirectChatAction()
 		bindShowSenderMemberAction()
@@ -1548,6 +1551,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeMembersDialog?.dismiss()
 			activeMembersDialog = null
 			dismissPinnedMessages()
+			dropPinActions()
 			resetMentionSuggest()
 			activeReactionSendersDialog?.dismiss()
 			activeReactionSendersDialog = null
@@ -1682,6 +1686,12 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var pinnedRequested = false
 	private var pinnedRestore = false
 	private var pinnedGeneration = 0
+	private var pinAccess:
+		Pair<ConnectorPinnedMessages.PreparedPinned, ConnectorPinnedMessages.PinState>? =
+		null
+	private var pinReadGeneration = 0
+	private val pinWrites = HashSet<String>()
+	internal var activePinMessageDialog: AlertDialog? = null
 	private var pinRoomItem: MenuItem? = null
 	internal var activePinRoomDialog: AlertDialog? = null
 
@@ -2281,6 +2291,98 @@ class ConnectorConversationActivity : BriarActivity() {
 		pinnedRestore = false
 		activePinnedDialog?.dismiss()
 		activePinnedDialog = null
+	}
+
+	/** Re-reads permission and pins off the main thread; the latest read wins. */
+	private fun refreshPinAccess() {
+		val owner = connector
+		if (owner !is ConnectorPinnedMessages || !canListPinnedMessages()) return dropPinActions()
+		val prepared = owner.preparePinnedMessages(threadId) ?: return dropPinActions()
+		val room = threadId
+		val generation = ++pinReadGeneration
+		fun finish(state: ConnectorPinnedMessages.PinState?) = runOnUiThread {
+			if (generation != pinReadGeneration || isDestroyed) return@runOnUiThread
+			pinAccess = state
+				?.takeIf { connector === owner && threadId == room && prepared.isCurrent() }
+				?.let { prepared to it }
+		}
+		try {
+			ioExecutor.execute { finish(runCatching { prepared.pinState() }.getOrNull()) }
+		} catch (_: RuntimeException) {
+			finish(null)
+		}
+	}
+
+	private fun dropPinActions() {
+		pinReadGeneration++
+		pinAccess = null
+		activePinMessageDialog?.dismiss()
+		activePinMessageDialog = null
+	}
+
+	/** True offers Pin, false offers Unpin. A deleted message can only be unpinned. */
+	private fun pinChoice(item: ConnectorConversationMessageItem): Boolean? {
+		val (prepared, state) = pinAccess ?: return null
+		val id = item.connectorMessageId
+		if (!state.canPin ||
+			!prepared.isCurrent() ||
+			item.connectorThreadId != threadId ||
+			item.localEchoStatus != null ||
+			!id.startsWith("$") ||
+			id in pinWrites
+		) {
+			return null
+		}
+		val pin = id !in state.pinnedIds
+		return pin.takeUnless { it && item.type == ConnectorMessageType.DELETED }
+	}
+
+	private fun confirmPinMessage(item: ConnectorConversationMessageItem, pin: Boolean) {
+		val prepared = pinAccess?.first ?: return showPinnedToast(R.string.matrix_pin_session_lost)
+		if (isFinishing || isDestroyed || item.connectorThreadId != threadId) return
+		activePinMessageDialog?.dismiss()
+		activePinMessageDialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setMessage(if (pin) R.string.matrix_pin_confirm else R.string.matrix_unpin_confirm)
+			.setNegativeButton(R.string.cancel, null)
+			.setPositiveButton(
+				if (pin) R.string.matrix_pin_message else R.string.matrix_unpin_message,
+			) { _, _ ->
+				writePin(prepared, item.connectorThreadId, item.connectorMessageId, pin)
+			}
+			.show()
+	}
+
+	private fun writePin(
+		prepared: ConnectorPinnedMessages.PreparedPinned,
+		room: String,
+		messageId: String,
+		pin: Boolean,
+	) {
+		if (threadId != room || !prepared.isCurrent()) {
+			return showPinnedToast(R.string.matrix_pin_session_lost)
+		}
+		val deleted = messageState.messages.any {
+			it.connectorMessageId == messageId && it.type == ConnectorMessageType.DELETED
+		}
+		if (pin && deleted) return showPinnedToast(R.string.matrix_pin_deleted)
+		if (!pinWrites.add(messageId)) return
+		fun finish(result: PinResult) = runOnUiThread {
+			pinWrites.remove(messageId)
+			showPinnedToast(
+				when (result) {
+					PinResult.CHANGED -> R.string.matrix_pin_done
+					PinResult.UNCHANGED -> R.string.matrix_pin_unchanged
+					PinResult.FORBIDDEN -> R.string.matrix_pin_forbidden
+					PinResult.FAILED -> R.string.matrix_pin_failed
+					PinResult.SESSION_LOST -> R.string.matrix_pin_session_lost
+				},
+			)
+			if (!isDestroyed && threadId == room) refreshPinAccess()
+		}
+		val write = Runnable {
+			finish(runCatching { prepared.setPinned(messageId, pin) }.getOrDefault(PinResult.FAILED))
+		}
+		if (runCatching { ioExecutor.execute(write) }.isFailure) finish(PinResult.FAILED)
 	}
 
 	private fun canViewRoomMembers(): Boolean = connector is ConnectorRoomMembers &&
@@ -3931,6 +4033,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		findDatePickerDialog = null
 		dismissFindResultsDialog()
 		dismissPinnedMessages()
+		dropPinActions()
 		activeMembersDialog?.dismiss()
 		activeMembersDialog = null
 		activeRenameDialog?.let {
@@ -4496,7 +4599,12 @@ class ConnectorConversationActivity : BriarActivity() {
 					getString(emptyTextForState(availabilityState), sourceName),
 				)
 				submitMessageState(nextState)
-				if (availabilityState == SESSION_EXPIRED) dismissPinnedMessages()
+				if (availabilityState == SESSION_EXPIRED) {
+					dismissPinnedMessages()
+					dropPinActions()
+				} else {
+					refreshPinAccess()
+				}
 				if (availabilityState == EMPTY && pinnedRestore) {
 					pinnedRestore = false
 					showPinnedMessages()
