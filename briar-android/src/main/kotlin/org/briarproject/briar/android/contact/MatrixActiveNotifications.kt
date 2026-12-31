@@ -51,18 +51,20 @@ internal class MatrixNotificationBaseline {
 			seen.clear()
 			latestOrder.clear()
 		}
+		// Membership rows must neither alert nor move the cutoff past a later message.
+		val alertable = messages.filter { it.type != ConnectorMessageType.MEMBERSHIP }
 		val previous = seen[room]
 		val cutoff = latestOrder[room] ?: Long.MIN_VALUE
-		val latest = maxOf(cutoff, messages.maxOfOrNull { it.sourceMessageOrder } ?: cutoff)
+		val latest = maxOf(cutoff, alertable.maxOfOrNull { it.sourceMessageOrder } ?: cutoff)
 		latestOrder[room] = latest
 		// Older events are excluded by the cutoff. Keep every ID at the cutoff:
 		// Matrix timestamps have second precision, so a fixed ID cap can re-alert on replay.
-		val boundaryIds = messages.filter { it.sourceMessageOrder == latest }
+		val boundaryIds = alertable.filter { it.sourceMessageOrder == latest }
 			.mapTo(HashSet()) { it.messageId }
 		if (latest == cutoff) boundaryIds.addAll(previous.orEmpty())
 		seen[room] = boundaryIds
 		if (previous == null) return emptyList()
-		return messages.filter {
+		return alertable.filter {
 			it.messageId !in previous &&
 				it.sourceMessageOrder >= cutoff &&
 				!it.isOutgoing &&

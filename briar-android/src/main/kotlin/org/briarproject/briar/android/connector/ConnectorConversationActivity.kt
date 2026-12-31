@@ -395,6 +395,7 @@ internal fun newIncomingMessageIds(
 			!item.isOutgoing &&
 			item.localEchoStatus == null &&
 			item.type != ConnectorMessageType.DELETED &&
+			item.type != ConnectorMessageType.MEMBERSHIP &&
 			// Without any overlap the whole recent window moved on, so compare dates.
 			if (lastKnown >= 0) index > lastKnown else item.dateMillis > newest
 	}.map { it.stableId }
@@ -4668,7 +4669,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun showFindDatePicker(isEnd: Boolean): DatePickerDialog? {
 		if (!canUseMatrixFind()) return null
 		val dayStarts = messageState.messages.mapNotNull { msg ->
-			msg.dateMillis.takeIf { it > 0L }?.let { ConnectorSearchDate.fromMillis(it).toDayStartMillis() }
+			msg.dateMillis.takeIf {
+				it > 0L && msg.type != ConnectorMessageType.MEMBERSHIP
+			}?.let { ConnectorSearchDate.fromMillis(it).toDayStartMillis() }
 		}
 		if (dayStarts.isEmpty()) return null
 		val earliest = dayStarts.min()

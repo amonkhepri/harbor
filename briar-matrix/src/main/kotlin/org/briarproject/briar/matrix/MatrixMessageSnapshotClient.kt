@@ -2,6 +2,7 @@ package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.connector.ConnectorReplyReference
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorMembershipChange
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
@@ -98,6 +99,7 @@ data class MatrixMessageSnapshot(
 	val isNotice: Boolean = false,
 	val isAudio: Boolean = false,
 	val decryptionSessionId: String? = null,
+	val membershipChange: ConnectorMembershipChange? = null,
 ) {
 	val senderName: String?
 		get() = senderDisplayName

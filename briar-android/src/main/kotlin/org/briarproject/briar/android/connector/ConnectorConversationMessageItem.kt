@@ -2,6 +2,7 @@ package org.briarproject.briar.android.connector
 
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
+import org.briarproject.briar.api.connector.ConnectorMembershipChange
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
@@ -38,6 +39,7 @@ data class ConnectorConversationMessageItem(
 	val replyReference: ConnectorReplyReference? = null,
 	val decryptionSessionId: String? = null,
 	val senderId: String? = null,
+	val membershipChange: ConnectorMembershipChange? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -179,6 +181,7 @@ data class ConnectorConversationMessageItem(
 				receiptState = message.receiptState,
 				sender = message.sender,
 				senderId = message.senderId,
+				membershipChange = message.membershipChange,
 				isEmote = !isDeleted && message.isEmote,
 				isHighlighted = !isDeleted && message.isHighlighted,
 				isNotice = !isDeleted && message.isNotice,

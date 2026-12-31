@@ -22,6 +22,8 @@ data class ConnectorMessage(
 	val decryptionSessionId: String? = null,
 	/** Network account ID of an incoming message's sender; private, never log it. */
 	val senderId: String? = null,
+	/** Set only on [ConnectorMessageType.MEMBERSHIP] rows, whose [text] names the member. */
+	val membershipChange: ConnectorMembershipChange? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -49,6 +51,16 @@ enum class ConnectorMessageType {
 	UNDECRYPTABLE,
 	STICKER,
 	POLL,
+
+	/** A member joining or leaving; not a message, so it never alerts or previews. */
+	MEMBERSHIP,
+}
+
+enum class ConnectorMembershipChange {
+	JOINED,
+	LEFT,
+	INVITED,
+	REMOVED,
 }
 
 enum class ConnectorMessageReceiptState {

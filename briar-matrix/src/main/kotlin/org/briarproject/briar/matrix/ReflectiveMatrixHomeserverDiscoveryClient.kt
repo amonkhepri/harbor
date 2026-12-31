@@ -33,6 +33,7 @@ import org.briarproject.briar.api.connector.ConnectorFileDownloader.DownloadResu
 import org.briarproject.briar.api.connector.ConnectorFileDownloader.FailureCause
 import org.briarproject.briar.api.connector.ConnectorFileSender
 import org.briarproject.briar.api.connector.ConnectorImageSender
+import org.briarproject.briar.api.connector.ConnectorMembershipChange
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
@@ -1672,17 +1673,19 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				readTimelineSnapshot(loadedTimeline, listenerClass),
 			)
 			initialSnapshot = initialEvents.takeIf { it.isNotEmpty() }
-			if (initialEvents.size >= limit) return initialEvents.takeLast(limit)
-			val remaining = (limit - initialEvents.size).coerceAtMost(MAX_UNSIGNED_SHORT)
+			val messageCount = initialEvents.count { it.type != ConnectorMessageType.MEMBERSHIP }
+			if (messageCount >= limit) return takeRecent(initialEvents, limit)
+			val remaining = (limit - messageCount).coerceAtMost(MAX_UNSIGNED_SHORT)
 			invokeUnit(
 				loadedTimeline,
 				PAGINATE_BACKWARDS_METHOD_NAME,
 				arrayOf(Short::class.javaPrimitiveType ?: throw SnapshotAdapterFailure()),
 				arrayOf(remaining.toShort()),
 			)
-			deduplicateSnapshots(
-				readTimelineSnapshot(loadedTimeline, listenerClass),
-			).takeLast(limit)
+			takeRecent(
+				deduplicateSnapshots(readTimelineSnapshot(loadedTimeline, listenerClass)),
+				limit,
+			)
 		} catch (e: InterruptedException) {
 			Thread.currentThread().interrupt()
 			initialSnapshot
@@ -1733,7 +1736,8 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				val anchorIndex = snapshot.indexOfFirst { it.eventId == beforeMessageId }
 				if (anchorIndex >= 0 && (anchorInitiallyPresent || anchorIndex > 0 || reachedStart)) {
 					val older = snapshot.take(anchorIndex)
-					return MatrixOlderMessagePage(older.takeLast(limit), reachedStart && older.size <= limit)
+					val page = takeRecent(older, limit)
+					return MatrixOlderMessagePage(page, reachedStart && page.size == older.size)
 				}
 			} while (!reachedStart && steps < MAX_OLDER_PAGINATION_STEPS)
 			null
@@ -3354,6 +3358,45 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
+	/** The last [limit] messages, with the membership rows among them not counted. */
+	private fun takeRecent(
+		snapshots: List<MatrixMessageSnapshot>,
+		limit: Int,
+	): List<MatrixMessageSnapshot> {
+		var remaining = limit
+		var start = snapshots.size
+		while (start > 0 && remaining > 0) {
+			if (snapshots[--start].type != ConnectorMessageType.MEMBERSHIP) remaining--
+		}
+		return snapshots.subList(start, snapshots.size).toList()
+	}
+
+	/** Null for every change other than a join, leave, invite or removal. */
+	private fun toMembershipSnapshot(event: Any, eventId: Any, content: Any): MatrixMessageSnapshot? {
+		fun read(target: Any, getter: String) = target.javaClass.getMethod(getter).invoke(target)
+		val change = when ((read(content, "getChange") as? Enum<*>)?.name) {
+			"JOINED", "INVITATION_ACCEPTED" -> ConnectorMembershipChange.JOINED
+			"LEFT" -> ConnectorMembershipChange.LEFT
+			"INVITED", "KNOCK_ACCEPTED" -> ConnectorMembershipChange.INVITED
+			"KICKED", "KICKED_AND_BANNED" -> ConnectorMembershipChange.REMOVED
+			else -> return null
+		}
+		val userId = read(content, "getUserId") as String
+		val name = (read(content, "getUserDisplayName") as? String)
+			?.let(::sanitizeMemberDisplayName)?.takeIf { it.isNotBlank() }
+		val timestamp = read(event, TIMESTAMP_GETTER_NAME) as Long
+		// Never outgoing and no receipt, so own-message read states are unaffected.
+		return MatrixMessageSnapshot(
+			eventId = read(eventId, "getEventId") as String,
+			senderId = userId,
+			bodyText = name ?: userId,
+			originServerTimestampSeconds = (timestamp.toULong() / 1_000uL).toLong(),
+			isOutgoing = false,
+			type = ConnectorMessageType.MEMBERSHIP,
+			membershipChange = change,
+		)
+	}
+
 	private fun deduplicateSnapshots(
 		snapshots: List<MatrixMessageSnapshot>,
 	): List<MatrixMessageSnapshot> {
@@ -3946,6 +3989,9 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			val identifier = eventClass.getMethod("getEventOrTransactionId").invoke(event)
 			if (identifier.javaClass.simpleName != "EventId") return null
 			val content = eventClass.getMethod("getContent").invoke(event)
+			if (content.javaClass.simpleName == "RoomMembership") {
+				return toMembershipSnapshot(event, identifier, content)
+			}
 			if (content.javaClass.simpleName != "MsgLike") return null
 			val msgLike = content.javaClass.getMethod("getContent").invoke(content)
 			val kind = msgLike.javaClass.getMethod("getKind").invoke(msgLike)

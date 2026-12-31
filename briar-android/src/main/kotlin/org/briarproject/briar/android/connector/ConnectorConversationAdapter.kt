@@ -36,6 +36,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
 import androidx.core.os.ConfigurationCompat
+import androidx.core.text.BidiFormatter
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
@@ -46,6 +47,7 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.matrix.isDirectChatUserId
 import org.briarproject.briar.android.util.UiUtils.formatDate
 import org.briarproject.briar.android.util.UiUtils.formatDateFull
+import org.briarproject.briar.api.connector.ConnectorMembershipChange
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
@@ -153,7 +155,11 @@ internal class ConnectorConversationAdapter(
 	}
 
 	override fun getItemViewType(position: Int): Int = when (getItem(position)) {
-		is ConnectorConversationRow.Message -> VIEW_TYPE_MESSAGE
+		is ConnectorConversationRow.Message -> if (isMembership(position)) {
+			VIEW_TYPE_MEMBERSHIP
+		} else {
+			VIEW_TYPE_MESSAGE
+		}
 		is ConnectorConversationRow.DaySeparator,
 		ConnectorConversationRow.NewMessages,
 		-> VIEW_TYPE_DAY_SEPARATOR
@@ -169,6 +175,11 @@ internal class ConnectorConversationAdapter(
 
 	override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
 		val inflater = LayoutInflater.from(parent.context)
+		if (viewType == VIEW_TYPE_MEMBERSHIP) {
+			return MembershipViewHolder(
+				inflater.inflate(R.layout.list_item_connector_day_separator, parent, false),
+			)
+		}
 		if (viewType == VIEW_TYPE_DAY_SEPARATOR) {
 			return DaySeparatorViewHolder(
 				inflater.inflate(R.layout.list_item_connector_day_separator, parent, false),
@@ -199,7 +210,15 @@ internal class ConnectorConversationAdapter(
 		}
 	}
 
+	private fun isMembership(position: Int): Boolean =
+		(getItem(position) as? ConnectorConversationRow.Message)?.item?.type ==
+			ConnectorMessageType.MEMBERSHIP
+
 	override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+		if (holder is MembershipViewHolder) {
+			holder.bind((getItem(position) as ConnectorConversationRow.Message).item)
+			return
+		}
 		when (val row = getItem(position)) {
 			is ConnectorConversationRow.Message -> (holder as MessageViewHolder).let {
 				it.onReplyClicked = onReplyClicked
@@ -263,6 +282,24 @@ internal class ConnectorConversationAdapter(
 			it.recycle()
 		}
 		super.onViewRecycled(holder)
+	}
+
+	/** A compact line naming who joined, left, was invited or was removed. */
+	class MembershipViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+		private val label: TextView = itemView.findViewById(R.id.connectorDaySeparatorText)
+
+		fun bind(item: ConnectorConversationMessageItem) {
+			val change = when (item.membershipChange) {
+				ConnectorMembershipChange.JOINED -> R.string.connector_membership_joined
+				ConnectorMembershipChange.LEFT -> R.string.connector_membership_left
+				ConnectorMembershipChange.INVITED -> R.string.connector_membership_invited
+				ConnectorMembershipChange.REMOVED -> R.string.connector_membership_removed
+				null -> null
+			}
+			label.text = change?.let {
+				itemView.context.getString(it, BidiFormatter.getInstance().unicodeWrap(item.text))
+			}
+		}
 	}
 
 	class DaySeparatorViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -1410,6 +1447,7 @@ internal class ConnectorConversationAdapter(
 	internal companion object {
 		private const val VIEW_TYPE_MESSAGE = 0
 		private const val VIEW_TYPE_DAY_SEPARATOR = 1
+		private const val VIEW_TYPE_MEMBERSHIP = 2
 		private const val MAX_EXPANDED_EVENTS = 200
 		const val COLLAPSED_MAX_LINES = 8
 		const val COLLAPSE_CHAR_THRESHOLD = 480

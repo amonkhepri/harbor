@@ -16,6 +16,7 @@ internal data class ConnectorReplyTarget(val messageId: String, val preview: Str
 
 		fun canReplyTo(item: ConnectorConversationMessageItem): Boolean = item.localEchoStatus == null &&
 			item.type != ConnectorMessageType.DELETED &&
+			item.type != ConnectorMessageType.MEMBERSHIP &&
 			item.connectorMessageId.isNotBlank()
 
 		fun from(item: ConnectorConversationMessageItem, res: Resources): ConnectorReplyTarget {

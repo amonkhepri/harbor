@@ -297,6 +297,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			val latest = if (ignored != null && clock.currentTimeMillis() < deadlineMs) {
 				val window = if (ignored.isEmpty()) 1 else IGNORED_PREVIEW_WINDOW
 				messageSnapshotClient.getRecentMessages(snapshot.roomId, window)?.lastOrNull {
+					if (it.type == ConnectorMessageType.MEMBERSHIP) return@lastOrNull false
 					val id = it.senderId.trim()
 					val server = id.substringAfter(':', "")
 					id.removeSuffix(server) + server.lowercase(java.util.Locale.ROOT) !in ignored
@@ -412,7 +413,11 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			reactions = snapshot.reactions,
 			attachment = snapshot.attachment,
 			receiptState = snapshot.receiptState,
-			sender = if (snapshot.isOutgoing && !snapshot.isEmote) {
+			membershipChange = snapshot.membershipChange,
+			sender = if (snapshot.type == ConnectorMessageType.MEMBERSHIP ||
+				snapshot.isOutgoing &&
+				!snapshot.isEmote
+			) {
 				null
 			} else {
 				senderLabel(snapshot)

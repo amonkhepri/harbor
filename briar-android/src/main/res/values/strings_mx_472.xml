@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_membership_joined">%1$s joined</string>
+	<string name="connector_membership_left">%1$s left</string>
+	<string name="connector_membership_invited">%1$s was invited</string>
+	<string name="connector_membership_removed">%1$s was removed</string>
+</resources>
