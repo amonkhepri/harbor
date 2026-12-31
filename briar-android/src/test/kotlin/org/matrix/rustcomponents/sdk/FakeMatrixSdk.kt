@@ -565,9 +565,10 @@ data class FakeTimelineEventSpec(
 	val sticker: Boolean = false,
 	val poll: MsgLikeKind.Poll? = null,
 	val membership: TimelineItemContent.RoomMembership? = null,
+	val contentOverride: TimelineItemContent? = null,
 ) {
 	fun toEventTimelineItem(): EventTimelineItem {
-		val content = membership ?: if (redacted) {
+		val content = contentOverride ?: membership ?: if (redacted) {
 			TimelineItemContent.MsgLike(MsgLikeContent(MsgLikeKind.Redacted))
 		} else if (decryptionSessionId != null) {
 			TimelineItemContent.MsgLike(
@@ -678,6 +679,14 @@ sealed class TimelineItemContent {
 		val change: MembershipChange?,
 		val reason: String? = null,
 	) : TimelineItemContent() {
+		override fun destroy() = Unit
+	}
+
+	object CallInvite : TimelineItemContent() {
+		override fun destroy() = Unit
+	}
+
+	class RtcNotification : TimelineItemContent() {
 		override fun destroy() = Unit
 	}
 

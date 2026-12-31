@@ -81,6 +81,7 @@ data class ConnectorConversationMessageItem(
 						it.type == ConnectorMessageType.UNDECRYPTABLE ||
 						it.type == ConnectorMessageType.STICKER ||
 						it.type == ConnectorMessageType.POLL ||
+						it.type == ConnectorMessageType.CALL ||
 						it.isLocation ||
 						it.text.trim().isNotEmpty()
 				}

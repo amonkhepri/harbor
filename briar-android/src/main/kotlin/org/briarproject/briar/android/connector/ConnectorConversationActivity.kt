@@ -407,7 +407,7 @@ internal fun newIncomingMessageIds(
 			!item.isOutgoing &&
 			item.localEchoStatus == null &&
 			item.type != ConnectorMessageType.DELETED &&
-			item.type != ConnectorMessageType.MEMBERSHIP &&
+			item.type.isMessage &&
 			// Without any overlap the whole recent window moved on, so compare dates.
 			if (lastKnown >= 0) index > lastKnown else item.dateMillis > newest
 	}.map { it.stableId }
@@ -2210,7 +2210,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		fun mine(item: ConnectorConversationMessageItem) = item.localEchoStatus == null &&
 			item.connectorSource == owner?.source &&
 			item.connectorThreadId == room &&
-			item.type != ConnectorMessageType.MEMBERSHIP
+			item.type.isMessage
 		val shown = messageState.messages.filter(::mine).associateBy { it.connectorMessageId }
 		// Loaded rows that the ignore list hides are neither listed nor counted as not loaded.
 		val loaded = unfilteredRows.filter(::mine).map { it.connectorMessageId }.toHashSet()
@@ -5079,7 +5079,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (!canUseMatrixFind()) return null
 		val dayStarts = messageState.messages.mapNotNull { msg ->
 			msg.dateMillis.takeIf {
-				it > 0L && msg.type != ConnectorMessageType.MEMBERSHIP
+				it > 0L && msg.type.isMessage
 			}?.let { ConnectorSearchDate.fromMillis(it).toDayStartMillis() }
 		}
 		if (dayStarts.isEmpty()) return null

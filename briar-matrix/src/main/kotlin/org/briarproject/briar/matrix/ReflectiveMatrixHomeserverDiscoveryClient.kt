@@ -1836,7 +1836,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				readTimelineSnapshot(loadedTimeline, listenerClass),
 			)
 			initialSnapshot = initialEvents.takeIf { it.isNotEmpty() }
-			val messageCount = initialEvents.count { it.type != ConnectorMessageType.MEMBERSHIP }
+			val messageCount = initialEvents.count { it.type.isMessage }
 			if (messageCount >= limit) return takeRecent(initialEvents, limit)
 			val remaining = (limit - messageCount).coerceAtMost(MAX_UNSIGNED_SHORT)
 			invokeUnit(
@@ -3521,7 +3521,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
-	/** The last [limit] messages, with the membership rows among them not counted. */
+	/** The last [limit] messages, with the event rows among them not counted. */
 	private fun takeRecent(
 		snapshots: List<MatrixMessageSnapshot>,
 		limit: Int,
@@ -3529,7 +3529,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		var remaining = limit
 		var start = snapshots.size
 		while (start > 0 && remaining > 0) {
-			if (snapshots[--start].type != ConnectorMessageType.MEMBERSHIP) remaining--
+			if (snapshots[--start].type.isMessage) remaining--
 		}
 		return snapshots.subList(start, snapshots.size).toList()
 	}
@@ -4157,6 +4157,20 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			if (content.javaClass.simpleName == "RoomMembership") {
 				return toMembershipSnapshot(event, identifier, content)
 			}
+			// Nothing inside a call event is read, only that it happened, who sent it and when.
+			if (content.javaClass.simpleName in setOf("CallInvite", "RtcNotification")) {
+				val timestamp = eventClass.getMethod(TIMESTAMP_GETTER_NAME).invoke(event) as Long
+				val profile = eventClass.getMethod("getSenderProfile").invoke(event)
+				return MatrixMessageSnapshot(
+					eventId = identifier.javaClass.getMethod("getEventId").invoke(identifier) as String,
+					senderId = eventClass.getMethod("getSender").invoke(event) as String,
+					bodyText = "",
+					originServerTimestampSeconds = (timestamp.toULong() / 1_000uL).toLong(),
+					isOutgoing = eventClass.getMethod("isOwn").invoke(event) as Boolean,
+					type = ConnectorMessageType.CALL,
+					senderDisplayName = readSenderDisplayName(profile),
+				)
+			}
 			if (content.javaClass.simpleName != "MsgLike") return null
 			val msgLike = content.javaClass.getMethod("getContent").invoke(content)
 			val kind = msgLike.javaClass.getMethod("getKind").invoke(msgLike)
@@ -4167,14 +4181,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			}
 			val hasPeerReceipt = hasPeerReadReceipt(event, currentUserId)
 			val senderDisplayName = try {
-				val profile = eventClass.getMethod("getSenderProfile").invoke(event)
-				profile?.let { p ->
-					try {
-						(p.javaClass.getMethod("getDisplayName").invoke(p) as? String)?.takeIf { it.isNotBlank() }
-					} catch (_: Exception) {
-						null
-					}
-				}
+				readSenderDisplayName(eventClass.getMethod("getSenderProfile").invoke(event))
 			} catch (_: Exception) {
 				null
 			}
@@ -4286,6 +4293,15 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		} finally {
 			destroyQuietly(event)
 		}
+	}
+
+	private fun readSenderDisplayName(profile: Any?): String? = try {
+		profile?.let {
+			(it.javaClass.getMethod("getDisplayName").invoke(it) as? String)
+				?.takeIf { name -> name.isNotBlank() }
+		}
+	} catch (_: Exception) {
+		null
 	}
 
 	private fun readLocationUri(messageType: Any): String? = try {

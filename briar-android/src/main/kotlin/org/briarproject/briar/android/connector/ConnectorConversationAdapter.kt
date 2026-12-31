@@ -159,8 +159,8 @@ internal class ConnectorConversationAdapter(
 	}
 
 	override fun getItemViewType(position: Int): Int = when (getItem(position)) {
-		is ConnectorConversationRow.Message -> if (isMembership(position)) {
-			VIEW_TYPE_MEMBERSHIP
+		is ConnectorConversationRow.Message -> if (isEventLine(position)) {
+			VIEW_TYPE_EVENT
 		} else {
 			VIEW_TYPE_MESSAGE
 		}
@@ -179,8 +179,8 @@ internal class ConnectorConversationAdapter(
 
 	override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
 		val inflater = LayoutInflater.from(parent.context)
-		if (viewType == VIEW_TYPE_MEMBERSHIP) {
-			return MembershipViewHolder(
+		if (viewType == VIEW_TYPE_EVENT) {
+			return EventLineViewHolder(
 				inflater.inflate(R.layout.list_item_connector_day_separator, parent, false),
 			)
 		}
@@ -214,12 +214,11 @@ internal class ConnectorConversationAdapter(
 		}
 	}
 
-	private fun isMembership(position: Int): Boolean =
-		(getItem(position) as? ConnectorConversationRow.Message)?.item?.type ==
-			ConnectorMessageType.MEMBERSHIP
+	private fun isEventLine(position: Int): Boolean =
+		(getItem(position) as? ConnectorConversationRow.Message)?.item?.type?.isMessage == false
 
 	override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-		if (holder is MembershipViewHolder) {
+		if (holder is EventLineViewHolder) {
 			holder.bind((getItem(position) as ConnectorConversationRow.Message).item)
 			return
 		}
@@ -290,11 +289,15 @@ internal class ConnectorConversationAdapter(
 		super.onViewRecycled(holder)
 	}
 
-	/** A compact line naming who joined, left, was invited or was removed. */
-	class MembershipViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+	/** A compact line for a membership change or a call. */
+	class EventLineViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
 		private val label: TextView = itemView.findViewById(R.id.connectorDaySeparatorText)
 
 		fun bind(item: ConnectorConversationMessageItem) {
+			if (item.type == ConnectorMessageType.CALL) {
+				label.text = callLabel(item)
+				return
+			}
 			val change = when (item.membershipChange) {
 				ConnectorMembershipChange.JOINED -> R.string.connector_membership_joined
 				ConnectorMembershipChange.LEFT -> R.string.connector_membership_left
@@ -305,6 +308,20 @@ internal class ConnectorConversationAdapter(
 			label.text = change?.let {
 				itemView.context.getString(it, BidiFormatter.getInstance().unicodeWrap(item.text))
 			}
+		}
+
+		private fun callLabel(item: ConnectorConversationMessageItem): String {
+			val context = itemView.context
+			val sender = if (item.isOutgoing) {
+				context.getString(R.string.you)
+			} else {
+				BidiFormatter.getInstance().unicodeWrap(item.sender ?: item.senderId.orEmpty())
+			}
+			return context.getString(
+				R.string.connector_call_row,
+				sender,
+				formatDate(context, item.dateMillis),
+			)
 		}
 	}
 
@@ -1511,7 +1528,7 @@ internal class ConnectorConversationAdapter(
 	internal companion object {
 		private const val VIEW_TYPE_MESSAGE = 0
 		private const val VIEW_TYPE_DAY_SEPARATOR = 1
-		private const val VIEW_TYPE_MEMBERSHIP = 2
+		private const val VIEW_TYPE_EVENT = 2
 		private const val MAX_EXPANDED_EVENTS = 200
 		const val COLLAPSED_MAX_LINES = 8
 		const val COLLAPSE_CHAR_THRESHOLD = 480

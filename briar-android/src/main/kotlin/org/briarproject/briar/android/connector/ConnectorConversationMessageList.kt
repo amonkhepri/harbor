@@ -297,6 +297,6 @@ internal fun unreadAnchor(messages: List<ConnectorConversationMessageItem>, coun
 		null
 	} else {
 		// The server's unread count covers messages only.
-		val counted = messages.filter { it.type != ConnectorMessageType.MEMBERSHIP }
+		val counted = messages.filter { it.type.isMessage }
 		counted.getOrNull((counted.size - count).coerceAtLeast(0))?.stableId
 	}

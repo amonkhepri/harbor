@@ -57,6 +57,14 @@ enum class ConnectorMessageType {
 
 	/** A member joining or leaving; not a message, so it never alerts or previews. */
 	MEMBERSHIP,
+
+	/** A call invitation or notification; only a trace that it happened, with no call state. */
+	CALL,
+	;
+
+	/** False for timeline events, which never alert, preview, count as unread or take actions. */
+	val isMessage: Boolean
+		get() = this != MEMBERSHIP && this != CALL
 }
 
 enum class ConnectorMembershipChange {
