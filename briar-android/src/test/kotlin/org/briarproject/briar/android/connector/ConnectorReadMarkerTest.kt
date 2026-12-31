@@ -144,6 +144,7 @@ class ConnectorReadMarkerTest {
 		set("list", list)
 		set("layoutManager", manager)
 		set("composeBar", root)
+		set("composeText", EditText(activity))
 		set("attachButton", ImageButton(activity))
 		set("fileButton", ImageButton(activity))
 		set("findBar", FrameLayout(activity))
