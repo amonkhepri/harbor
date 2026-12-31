@@ -11,6 +11,7 @@ import org.briarproject.briar.android.Localizer
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
 import org.briarproject.briar.android.matrix.MatrixSetupState
 import org.briarproject.briar.android.matrix.MatrixSetupViewModel
+import org.briarproject.briar.api.matrix.MatrixAuthState
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
 import org.briarproject.briar.api.matrix.MatrixHomeserverDiscoveryClient
 import org.junit.After
@@ -22,6 +23,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.matrix.rustcomponents.sdk.ClientException
+import org.matrix.rustcomponents.sdk.ErrorKind
 import org.matrix.rustcomponents.sdk.FakeMatrixSdkState
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -83,6 +85,20 @@ class MatrixDisplayNameTest {
 		assertEquals(listOf("Alice", "x".repeat(100)), FakeMatrixSdkState.displayNameWrites)
 	}
 
+	@Test fun `rejection echoing a token like name keeps the session`() {
+		signIn()
+		for (name in listOf("M_UNKNOWN_TOKEN", "M_MISSING_TOKEN")) {
+			for (failure in listOf(
+				ClientException.Generic("$name refused", name),
+				ClientException.MatrixApi(ErrorKind.Forbidden, "M_FORBIDDEN", name, name),
+			)) {
+				FakeMatrixSdkState.setDisplayNameFailureToThrow = failure
+				assertFalse(session.prepareDisplayNameChange(name)!!())
+				assertEquals(MatrixAuthState.READY, session.getSnapshot().authState)
+			}
+		}
+	}
+
 	@Test fun `screen reports each result after rotation without logging the name`() {
 		Logger.getLogger("").addHandler(handler)
 		signIn()
@@ -141,8 +157,9 @@ class MatrixDisplayNameTest {
 		runQueued()
 		assertEquals(app.getString(R.string.matrix_display_name_failed), status(rotated))
 
-		FakeMatrixSdkState.setDisplayNameFailureToThrow =
-			ClientException.Generic("M_UNKNOWN_TOKEN", "Secret Name")
+		FakeMatrixSdkState.setDisplayNameFailureToThrow = ClientException.MatrixApi(
+			ErrorKind.UnknownToken, "M_UNKNOWN_TOKEN", "Secret Name", "Secret Name",
+		)
 		model.changeDisplayName("Secret Name")
 		runQueued()
 		assertEquals(

@@ -159,6 +159,13 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	private fun isUnauthorized(throwable: Throwable): Boolean {
 		val target = (throwable as? InvocationTargetException)?.targetException ?: throwable
 		if (target is IOException || target is InterruptedException) return false
+		if (hasExpiredTokenType(target)) return true
+		val msg = target.message.orEmpty()
+		return EXPIRED_TOKEN_CODES.any { msg.contains(it) }
+	}
+
+	/** Expiry proven by the SDK error type, kind or code alone, ignoring free-form text. */
+	private fun hasExpiredTokenType(target: Throwable): Boolean {
 		if (target.javaClass.simpleName in EXPIRED_TOKEN_NAMES) return true
 		if (target.javaClass.simpleName == "MatrixApi") {
 			try {
@@ -169,8 +176,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			} catch (_: ReflectiveOperationException) {
 			}
 		}
-		val msg = target.message.orEmpty()
-		return EXPIRED_TOKEN_CODES.any { msg.contains(it) }
+		return false
 	}
 
 	private val activeDownloadDirs = java.util.Collections.newSetFromMap(
@@ -1924,8 +1930,13 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				}
 				client != null && isCurrent()
 			} catch (e: Exception) {
-				// Signals an expired token; the error text may echo the name, so it is dropped.
-				mapInviteError(e, ::isCurrent)
+				// The error text may echo the name, so it is never read as expiry evidence.
+				val target = (e as? InvocationTargetException)?.targetException ?: e
+				if (e is InterruptedException) {
+					Thread.currentThread().interrupt()
+				} else if (isCurrent() && hasExpiredTokenType(target)) {
+					handleSessionExpired()
+				}
 				false
 			} catch (_: LinkageError) {
 				false

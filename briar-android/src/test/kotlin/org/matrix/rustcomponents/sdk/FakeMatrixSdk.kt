@@ -40,6 +40,7 @@ sealed class ErrorKind {
 	data class LimitExceeded(val retryAfterMs: ULong?) : ErrorKind()
 	object Forbidden : ErrorKind()
 	object ConnectionFailed : ErrorKind()
+	object UnknownToken : ErrorKind()
 }
 
 sealed class ClientException(message: String) : Exception(message) {
