@@ -1,5 +1,6 @@
 package org.briarproject.briar.android.connector
 
+import android.content.Intent
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
@@ -30,6 +31,7 @@ import java.util.concurrent.Executor
 @Config(sdk = [28], application = LifecycleApplication::class)
 class MatrixRoomSuccessorTest {
 	private val connector = SuccessorConnector()
+	private var held: MutableList<Runnable>? = null
 
 	@Test
 	fun noSuccessorShowsNoBanner() {
@@ -128,6 +130,32 @@ class MatrixRoomSuccessorTest {
 		assertEquals(View.GONE, bar(activity).visibility)
 	}
 
+	@Test
+	fun refreshDuringATapKeepsTheOpenButARoomSwitchCancelsIt() {
+		connector.next = successor(joined = true)
+		val activity = open().get()
+		val queue = mutableListOf<Runnable>().also { held = it }
+		tap(activity)
+		activity.retryRefresh()
+		queue.removeAt(1).run() // The reload lands first and starts a newer successor read.
+		shadowOf(activity.mainLooper).idle()
+		queue.removeAt(0).run()
+		val started = shadowOf(activity).nextStartedActivity
+		assertEquals(NEXT, started.getStringExtra(ConnectorConversationActivity.THREAD_ID))
+
+		tap(activity)
+		val read = queue.last()
+		val other = ConnectorConversationActivity.intent(activity, ConnectorSources.MATRIX_ID, NEXT)
+		// Away and back, so that only the cancellation can tell the tap is stale.
+		val back = ConnectorConversationActivity.intent(activity, ConnectorSources.MATRIX_ID, ROOM)
+		val onNewIntent = activity.javaClass.getDeclaredMethod("onNewIntent", Intent::class.java)
+		onNewIntent.isAccessible = true
+		onNewIntent.invoke(activity, other)
+		onNewIntent.invoke(activity, back)
+		read.run()
+		assertNull(shadowOf(activity).nextStartedActivity)
+	}
+
 	private fun successor(joined: Boolean) = ConnectorRoomSuccessor.Successor(NEXT, joined)
 
 	private fun bar(activity: ConnectorConversationActivity) =
@@ -155,7 +183,7 @@ class MatrixRoomSuccessorTest {
 		`when`(app.component.accountManager().hasDatabaseKey()).thenReturn(true)
 		`when`(app.component.lifecycleManager().lifecycleState).thenReturn(LifecycleState.RUNNING)
 		`when`(app.component.connectorRegistry().connectors).thenReturn(listOf(connector))
-		`when`(app.component.ioExecutor()).thenReturn(Executor { r -> r.run() })
+		`when`(app.component.ioExecutor()).thenReturn(Executor { r -> held?.add(r) ?: r.run() })
 		val intent = ConnectorConversationActivity.intent(app, ConnectorSources.MATRIX_ID, ROOM)
 		val controller = Robolectric.buildActivity(ConnectorConversationActivity::class.java, intent)
 		controller.get().setTheme(R.style.BriarTheme)

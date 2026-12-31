@@ -1556,7 +1556,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeMembersDialog = null
 			dismissPinnedMessages()
 			dropPinActions()
-			hideRoomSuccessor()
+			dropRoomSuccessor()
 			resetMentionSuggest()
 			activeReactionSendersDialog?.dismiss()
 			activeReactionSendersDialog = null
@@ -1696,6 +1696,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		null
 	private var pinReadGeneration = 0
 	private var successorGeneration = 0
+	private var successorOpenGeneration = 0
 	private val pinWrites = HashSet<String>()
 	internal var activePinMessageDialog: AlertDialog? = null
 	private var pinRoomItem: MenuItem? = null
@@ -2326,14 +2327,18 @@ class ConnectorConversationActivity : BriarActivity() {
 		val prepared = (owner as? ConnectorRoomSuccessor)?.prepareRoomSuccessor(room)
 			?: return hideRoomSuccessor()
 		val generation = ++successorGeneration
+		// Counted apart, so that a timeline refresh does not discard a tap still being read.
+		val openGeneration = if (open) ++successorOpenGeneration else 0
 		fun finish(successor: ConnectorRoomSuccessor.Successor?) = runOnUiThread {
-			if (generation != successorGeneration || isDestroyed) return@runOnUiThread
+			val latest = generation == successorGeneration
+			val opening = open && openGeneration == successorOpenGeneration
+			if (!latest && !opening || isDestroyed) return@runOnUiThread
 			if (connector !== owner || threadId != room || !prepared.isCurrent()) {
 				return@runOnUiThread hideRoomSuccessor()
 			}
-			showRoomSuccessor(successor?.takeIf { it.roomId != room })
+			if (latest) showRoomSuccessor(successor?.takeIf { it.roomId != room })
 			// A late result must not start an activity over whatever replaced this one.
-			if (open && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+			if (opening && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
 				successor?.let(::openRoomSuccessor)
 			}
 		}
@@ -2390,6 +2395,12 @@ class ConnectorConversationActivity : BriarActivity() {
 				MatrixSetupActivity.identifierIntent(this, successor.roomId)
 			},
 		)
+	}
+
+	/** For a room switch or session loss, which also cancel a pending open. */
+	private fun dropRoomSuccessor() {
+		successorOpenGeneration++
+		hideRoomSuccessor()
 	}
 
 	private fun hideRoomSuccessor() {
@@ -4686,7 +4697,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				if (availabilityState == SESSION_EXPIRED) {
 					dismissPinnedMessages()
 					dropPinActions()
-					hideRoomSuccessor()
+					dropRoomSuccessor()
 				} else {
 					refreshPinAccess()
 					refreshRoomSuccessor()
