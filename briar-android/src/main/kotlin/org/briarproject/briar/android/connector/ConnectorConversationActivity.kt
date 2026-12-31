@@ -6265,7 +6265,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		items.joinToString("\n") { item ->
 			val sender = normalizeHeaderText(item.sender)
 				?: if (item.isOutgoing) getString(R.string.you) else item.senderId.orEmpty()
-			val line = if (item.isEmote) "* $sender ${item.text}" else "$sender: ${item.text}"
+			val body = item.text.replace(QUOTE_LINE_BREAK, "\n    ") // No forged senders.
+			val line = if (item.isEmote) "* $sender $body" else "$sender: $body"
 			if (item.dateMillis <= 0L) return@joinToString line
 			"[${ConnectorTimestampFormatter.format(item.dateMillis, Locale.getDefault())}] $line"
 		}

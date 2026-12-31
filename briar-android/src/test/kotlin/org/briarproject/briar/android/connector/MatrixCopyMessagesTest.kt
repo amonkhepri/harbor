@@ -43,7 +43,7 @@ class MatrixCopyMessagesTest {
 		message(1, "first", sender = "Sam"),
 		message(2, "", ConnectorMessageType.DELETED),
 		message(3, "cannot decrypt", ConnectorMessageType.UNDECRYPTABLE),
-		message(4, "second\nline", sender = "Alex"),
+		message(4, "second\r\nline\u2028end", sender = "Alex"),
 		message(5, "third", sender = null),
 	)
 	private lateinit var controller: ActivityController<ConnectorConversationActivity>
@@ -78,7 +78,7 @@ class MatrixCopyMessagesTest {
 		dialog.copyButton().performClick()
 		idle()
 		assertEquals(
-			"[${time(1)}] Sam: first\n[${time(4)}] Alex: second\nline\n" +
+			"[${time(1)}] Sam: first\n[${time(4)}] Alex: second\n    line\n    end\n" +
 				"[${time(5)}] @5:example.org: third",
 			clipText(),
 		)
@@ -99,7 +99,7 @@ class MatrixCopyMessagesTest {
 		idle()
 		dialog.copyButton().performClick()
 		idle()
-		assertEquals("[${time(4)}] Alex: second\nline", clipText())
+		assertEquals("[${time(4)}] Alex: second\n    line\n    end", clipText())
 		assertToast(R.string.matrix_copy_several_done, 1, 2)
 	}
 
@@ -110,8 +110,7 @@ class MatrixCopyMessagesTest {
 		(0..COPY_SEVERAL_MAX_MESSAGES).forEach { many.toggle(it) }
 		many.listView.adapter.getView(COPY_SEVERAL_MAX_MESSAGES, null, many.listView) // Redrawn.
 		assertFalse(many.listView.isItemChecked(COPY_SEVERAL_MAX_MESSAGES))
-		val half = "x".repeat(COPY_SEVERAL_MAX_CHARS / 2)
-		history = listOf(message(1, half), message(2, half))
+		history = "x".repeat(COPY_SEVERAL_MAX_CHARS / 2).let { listOf(message(1, it), message(2, it)) }
 		controller.recreate()
 		val large = openPicker()
 		listOf(0, 1).forEach { large.toggle(it) }
