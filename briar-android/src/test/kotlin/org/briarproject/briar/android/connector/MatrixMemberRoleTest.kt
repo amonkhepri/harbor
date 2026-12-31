@@ -18,6 +18,7 @@ import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.matrix.ReflectiveMatrixHomeserverDiscoveryClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -162,6 +163,7 @@ class MatrixMemberRoleTest {
 
 		assertEquals("@m:ex", content.selectedMember?.userId)
 		assertTrue((item.getChildAt(0) as CheckedTextView).isChecked)
+		assertSame(item, item.background.callback)
 	}
 
 	private fun activity(): ConnectorConversationActivity {

@@ -3135,8 +3135,9 @@ class ConnectorConversationActivity : BriarActivity() {
 				addView(row, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 				addView(caption, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 				// A tap on the role selects the member too, and press feedback covers the whole item.
-				background = row.background
-				row.background = null
+				val feedback = row.background
+				row.background = null // First, as this clears the drawable's callback.
+				background = feedback
 				setAddStatesFromChildren(true)
 				setOnClickListener { row.performClick() }
 				isFocusable = false
