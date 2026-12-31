@@ -3186,11 +3186,12 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	private fun applyIgnoreChange() {
+	internal fun applyIgnoreChange() {
 		if (isDestroyed) return
 		dismissFindResultsDialog()
 		activeDownloadedFilesDialog?.dismiss()
 		activeForwardDialog?.dismiss()
+		activeCopyDialog?.dismiss()
 		activeReactionSendersDialog?.dismiss()
 		activeDownloadNoticeDialog?.dismiss()
 		adapter.dismissMessageViews()
@@ -6218,9 +6219,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	private fun showCopySeveral(restored: List<String> = emptyList()) {
-		if (isFinishing || isDestroyed || connector?.source?.id != ConnectorSources.MATRIX_ID) {
-			return
-		}
+		if (isFinishing || isDestroyed) return
 		val room = threadId
 		val choices = messageState.messages.filter { canCopyInBatch(it, room) }
 		val selected = choices.map { it.stableId }.filterTo(linkedSetOf()) { it in restored }
@@ -6228,11 +6227,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		dismissCopySeveral()
 		if (choices.isEmpty()) return
 		copySelection = selected
+		// The dialog redraws rows from this array, so a rejected tick must be cleared in it too.
+		val ticks = BooleanArray(choices.size) { choices[it].stableId in selected }
 		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 			.setTitle(R.string.matrix_copy_several)
 			.setMultiChoiceItems(
 				choices.map(::formatFindResultLabel).toTypedArray(),
-				BooleanArray(choices.size) { choices[it].stableId in selected },
+				ticks,
 			) { dialog, index, checked ->
 				val picker = dialog as AlertDialog
 				val id = choices[index].stableId
@@ -6244,6 +6245,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				) {
 					selected.add(id)
 				} else {
+					ticks[index] = false
 					picker.listView.setItemChecked(index, false)
 					showCopySeveralLimit()
 				}
@@ -6274,20 +6276,16 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun showCopySeveralLimit() =
 		showCopyNotice(R.string.matrix_copy_several_limit, COPY_SEVERAL_MAX_MESSAGES)
 
-	/** Copies what is still loaded, so rows deleted while choosing are left out. */
 	private fun copyMessages(room: String, ids: Set<String>) {
 		if (isFinishing || isDestroyed || threadId != room) return
 		val items = messageState.messages.filter { it.stableId in ids && canCopyInBatch(it, room) }
 		if (items.isEmpty()) return showCopyNotice(R.string.matrix_copy_several_gone)
 		val text = formatCopySeveral(items)
-		// An edit made while choosing can push the text over the bound.
 		if (text.length > COPY_SEVERAL_MAX_CHARS) return showCopySeveralLimit()
 		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
 		clipboard.copySensitiveText(text)
-		if (items.size < ids.size) {
-			showCopyNotice(R.string.matrix_copy_several_partial, items.size, ids.size)
-		} else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-			showCopyNotice(R.string.matrix_copy_several_done, items.size)
+		if (items.size < ids.size || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+			showCopyNotice(R.string.matrix_copy_several_done, items.size, ids.size)
 		}
 	}
 

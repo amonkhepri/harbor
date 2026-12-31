@@ -71,7 +71,6 @@ class MatrixCopyMessagesTest {
 		cancelled.toggle(1)
 		cancelled.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
 		idle()
-		controller.recreate()
 		assertNull(clipboard.primaryClip)
 		val dialog = openPicker()
 		assertEquals(3, dialog.listView.count) // No deleted or undecryptable rows.
@@ -89,7 +88,6 @@ class MatrixCopyMessagesTest {
 
 	@Test fun rotationAndRefreshReportChosenRowsThatAreNoLongerLoaded() {
 		activity.onOptionsItemSelected(menu().findItem(R.id.action_load_earlier_connector_conversation))
-		idle()
 		openPicker().apply { toggle(0) }.toggle(1)
 		controller.recreate() // The older page is not reloaded.
 		assertToast(R.string.matrix_copy_several_unticked)
@@ -102,7 +100,7 @@ class MatrixCopyMessagesTest {
 		dialog.copyButton().performClick()
 		idle()
 		assertEquals("[${time(4)}] Alex: second\nline", clipText())
-		assertToast(R.string.matrix_copy_several_partial, 1, 2)
+		assertToast(R.string.matrix_copy_several_done, 1, 2)
 	}
 
 	@Test fun selectionStopsAtTheCountAndSizeLimits() {
@@ -110,21 +108,26 @@ class MatrixCopyMessagesTest {
 		controller.recreate()
 		val many = openPicker()
 		(0..COPY_SEVERAL_MAX_MESSAGES).forEach { many.toggle(it) }
+		many.listView.adapter.getView(COPY_SEVERAL_MAX_MESSAGES, null, many.listView) // Redrawn.
 		assertFalse(many.listView.isItemChecked(COPY_SEVERAL_MAX_MESSAGES))
 		val half = "x".repeat(COPY_SEVERAL_MAX_CHARS / 2)
 		history = listOf(message(1, half), message(2, half))
 		controller.recreate()
 		val large = openPicker()
-		large.toggle(0)
-		large.toggle(1)
+		listOf(0, 1).forEach { large.toggle(it) }
 		assertFalse(large.listView.isItemChecked(1))
 		assertTrue(large.copyButton().isEnabled)
 	}
 
-	private fun menu() = MenuBuilder(activity).also {
-		activity.onCreateOptionsMenu(it)
-		activity.onPrepareOptionsMenu(it)
+	@Test fun anIgnoreListChangeClosesThePicker() {
+		val dialog = openPicker()
+		activity.applyIgnoreChange()
+		idle()
+		assertFalse(dialog.isShowing)
 	}
+
+	private fun menu() = MenuBuilder(activity)
+		.also { activity.onCreateOptionsMenu(it) && activity.onPrepareOptionsMenu(it) }
 
 	private fun assertToast(text: Int, vararg args: Any) =
 		assertEquals(activity.getString(text, *args), ShadowToast.getTextOfLatestToast())

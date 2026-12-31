@@ -3,7 +3,6 @@
 	<string name="matrix_copy_several_confirm">Copy</string>
 	<string name="matrix_copy_several_limit">That is too much to copy at once. Choose at most %1$d messages, or shorter ones.</string>
 	<string name="matrix_copy_several_gone">The chosen messages are no longer available</string>
-	<string name="matrix_copy_several_done">Messages copied: %1$d</string>
+	<string name="matrix_copy_several_done">Copied %1$d of %2$d chosen messages</string>
 	<string name="matrix_copy_several_unticked">Some chosen messages are no longer loaded and were unticked</string>
-	<string name="matrix_copy_several_partial">Copied only %1$d of %2$d chosen messages. The rest are no longer available.</string>
 </resources>
