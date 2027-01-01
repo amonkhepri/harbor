@@ -1533,7 +1533,10 @@ internal class ConnectorConversationAdapter(
 		private const val VIEW_TYPE_MESSAGE = 0
 		private const val VIEW_TYPE_DAY_SEPARATOR = 1
 		private const val MAX_POLL_ANSWER_CHARS = 300
-		private val POLL_ANSWER_WHITESPACE = Regex("[\\s\\u0085\\u2028\\u2029]+")
+		private const val ZERO_WIDTH_JOINER = 0x200D
+
+		// Hangul fillers and the blank Braille pattern draw nothing despite being "characters".
+		private val BLANK_LETTERS = setOf(0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
 		private const val VIEW_TYPE_EVENT = 2
 		private const val MAX_EXPANDED_EVENTS = 200
 		const val COLLAPSED_MAX_LINES = 8
@@ -1599,9 +1602,32 @@ internal class ConnectorConversationAdapter(
 			return (lines + listOfNotNull(footer)).joinToString("") { "\n$it" }
 		}
 
-		// One line per answer: a line break inside an answer must not look like another answer.
+		// The answer shares its line with the vote count, so it may not break the line or carry
+		// bidi controls that reorder it. ZWJ is kept for emoji sequences.
 		private fun boundPollAnswer(raw: String): String {
-			val line = raw.replace(POLL_ANSWER_WHITESPACE, " ").trim()
+			val text = StringBuilder()
+			var visible = false
+			var index = 0
+			while (index < raw.length) {
+				val point = raw.codePointAt(index)
+				index += Character.charCount(point)
+				val type = Character.getType(point).toByte()
+				if (Character.isWhitespace(point) || Character.isSpaceChar(point) || point == 0x85) {
+					if (text.isNotEmpty() && text.last() != ' ') text.append(' ')
+				} else if (point == ZERO_WIDTH_JOINER ||
+					type != Character.CONTROL &&
+					type != Character.FORMAT &&
+					type != Character.SURROGATE
+				) {
+					text.appendCodePoint(point)
+					visible = visible ||
+						point != ZERO_WIDTH_JOINER &&
+						type != Character.NON_SPACING_MARK &&
+						point !in BLANK_LETTERS
+				}
+			}
+			if (!visible) return ""
+			val line = text.toString().trim()
 			if (line.length <= MAX_POLL_ANSWER_CHARS) return line
 			var end = MAX_POLL_ANSWER_CHARS
 			if (Character.isHighSurrogate(line[end - 1])) end--

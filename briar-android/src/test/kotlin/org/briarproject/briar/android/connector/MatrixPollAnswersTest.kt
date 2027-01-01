@@ -99,6 +99,36 @@ class MatrixPollAnswersTest {
 	}
 
 	@Test
+	fun `answers cannot reorder or hide behind their vote count`() {
+		val family = "\uD83D\uDC68\u200D\uD83D\uDC69"
+		val rows = loadRows(
+			MsgLikeKind.Poll(
+				"Safe?",
+				answers = listOf(
+					PollAnswer("a", "Piz\u2066za\u202E"),
+					PollAnswer("b", "\u200B"),
+					PollAnswer("c", "\u200D\uFE0F\u3164 \u2800"),
+					PollAnswer("d", family),
+				),
+			),
+		)
+		val context = RuntimeEnvironment.getApplication()
+		val adapter = ConnectorConversationAdapter()
+		adapter.submitList(rows.map { ConnectorConversationRow.Message(it) })
+		val holder = adapter.onCreateViewHolder(FrameLayout(context), adapter.getItemViewType(0))
+		adapter.onBindViewHolder(holder, 0)
+		val text = holder.itemView.findViewById<TextView>(R.id.connectorMessageText).text
+
+		// Checked unstripped: no override or isolate from an answer may survive.
+		assertEquals(emptyList<Char>(), text.filter { it in "\u202E\u2066\u200B" }.toList())
+		assertEquals(
+			"Poll\nSafe?\n1. Pizza: 0 votes\n2. (empty answer): 0 votes\n" +
+				"3. (empty answer): 0 votes\n4. $family: 0 votes",
+			shown(rows).single(),
+		)
+	}
+
+	@Test
 	fun `find matches questions and answers but not counts or labels`() {
 		val rows = loadRows(MsgLikeKind.Poll("Lunch?", answers = answers, votes = votes))
 		val id = rows.single().stableId
