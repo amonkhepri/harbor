@@ -664,6 +664,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		internal const val ROOM_MEMBERS_PAGE_SIZE = 50
 		private const val REFRESH_INTERVAL_MS = 15_000L
 		internal const val TYPING_EXPIRY_MS = 5_000L
+		private const val STATE_SOURCE_CLEAR = "sourceClear"
 		private const val STATE_LAYOUT_MANAGER = "layoutManager"
 		private const val DEFAULT_IMAGE_FILE_EXTENSION = "jpg"
 		private const val STATE_UNSEEN_MESSAGES = "unseenMessageIds"
@@ -1009,6 +1010,21 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 	private lateinit var composeText: EditText
 	private var typing: ConnectorTypingController? = null
+	private val draftSource get() = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+	private var sourceClear: Int? = null
+
+	private fun accountCleared(): Boolean {
+		val current = ConnectorDraftStore.lastClear(draftSource)
+		if (sourceClear == null) sourceClear = current
+		return sourceClear != current
+	}
+
+	private fun finishIfAccountCleared(): Boolean {
+		if (!accountCleared()) return false
+		finish()
+		return true
+	}
+
 	private var composerResumed = false
 	private lateinit var sendButton: Button
 	private lateinit var attachButton: ImageButton
@@ -1172,6 +1188,8 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
+		sourceClear = state?.takeIf { it.containsKey(STATE_SOURCE_CLEAR) }?.getInt(STATE_SOURCE_CLEAR)
+		if (finishIfAccountCleared()) return
 		onBackPressedDispatcher.addCallback(this, findBackCallback)
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
 		val missingRestoredCapture = restorePhotoCapture(state)
@@ -1547,11 +1565,13 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onNewIntent(newIntent: Intent) {
 		super.onNewIntent(newIntent)
+		if (finishIfAccountCleared()) return
 		val newThreadId = newIntent.getStringExtra(THREAD_ID) ?: ""
 		val newSourceId = newIntent.getStringExtra(SOURCE_ID)
 		val switching = newSourceId != connector?.source?.id || newThreadId != threadId
 		if (switching) saveDraft()
 		if (switching) pendingUnsent.clear()
+		if (newSourceId != draftSource) sourceClear = ConnectorDraftStore.lastClear(newSourceId)
 		intent = newIntent
 		if (switching) {
 			roomGeneration++
@@ -1871,6 +1891,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onSaveInstanceState(outState: Bundle) {
 		super.onSaveInstanceState(outState)
+		sourceClear?.let { outState.putInt(STATE_SOURCE_CLEAR, it) }
 		val stateToSave =
 			layoutManagerStateToSave(layoutManagerState, layoutManager.onSaveInstanceState())
 		outState.putParcelable(STATE_LAYOUT_MANAGER, stateToSave)
@@ -1936,15 +1957,14 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onRestoreInstanceState(savedInstanceState: Bundle) {
 		// View state can be older than the stored draft, and the watcher saves over the draft.
-		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+		val sourceId = draftSource
 		val draft = ConnectorDraftStore.getDraft(sourceId, threadId)
 		val reply = ConnectorDraftStore.getReply(sourceId, threadId)
 		withoutMentionSuggest { super.onRestoreInstanceState(savedInstanceState) }
 		layoutManagerState = savedInstanceState.getParcelable(STATE_LAYOUT_MANAGER)
 		if (draft != null && draft != composeText.text?.toString()) {
 			setReplyTarget(reply)
-			ConnectorDraftStore.setDraft(sourceId, threadId, draft)
-			ConnectorDraftStore.setReply(sourceId, threadId, reply)
+			saveCurrentDraft(draft, reply)
 			restoreDraft(null)
 		}
 	}
@@ -1994,6 +2014,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun reloadOnResume() {
+		if (finishIfAccountCleared()) return
 		showRestoredDraft()
 		val returningFromBackground = consumeForegroundReturn()
 		if (connector?.isSessionExpired() == false &&
@@ -2017,7 +2038,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	/** Fills an idle composer that is empty or shows the [replaced] draft (MX-277). */
 	private fun showRestoredDraft(replaced: String? = null) {
 		if (!::composeText.isInitialized || sendInFlight) return
-		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+		val sourceId = draftSource
 		val own = ConnectorDraftStore.getDraft(sourceId, threadId)
 		val shown = composeText.text?.toString().orEmpty()
 		if (shown.isEmpty() || (own != null && shown == replaced)) restoreDraft(null)
@@ -2037,10 +2058,11 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun restoreDraft(state: Bundle?) {
+		if (accountCleared()) return
 		ConnectorDraftStore.addRestoreListener(draftRestoreListener)
 		ConnectorDraftStore.mergeListeners.add(unsentListener)
 		if (state == null && ::composeText.isInitialized) {
-			val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+			val sourceId = draftSource
 			// Read before replacing the text, since the watcher saves even an empty edit.
 			val draft = ConnectorDraftStore.getDraft(sourceId, threadId).orEmpty()
 			val reply = ConnectorDraftStore.getReply(sourceId, threadId)
@@ -2057,9 +2079,16 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	internal fun saveDraft() {
 		if (::composeText.isInitialized && !sendInFlight) {
-			val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
-			ConnectorDraftStore.setDraft(sourceId, threadId, composeText.text?.toString())
-			ConnectorDraftStore.setReply(sourceId, threadId, replyTarget)
+			saveCurrentDraft(composeText.text?.toString(), replyTarget)
+		}
+	}
+
+	// Account cleanup runs on the setup executor. Keep the check and both writes atomic.
+	private fun saveCurrentDraft(text: String?, reply: ConnectorReplyTarget?) {
+		synchronized(ConnectorDraftStore) {
+			if (accountCleared()) return
+			ConnectorDraftStore.setDraft(draftSource, threadId, text)
+			ConnectorDraftStore.setReply(draftSource, threadId, reply)
 		}
 	}
 
@@ -5685,6 +5714,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		messageState.messages.lastOrNull { !it.isOutgoing && canSelectReply(it) }
 
 	private fun onSendClicked() {
+		if (finishIfAccountCleared()) return
 		val sender = textSender ?: return
 		if (sendInFlight) return
 		val composed = composeText.text?.toString().orEmpty()
@@ -5700,7 +5730,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (text.isEmpty()) return
 		sendInFlight = true
 		setComposeEnabled(false)
-		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+		val sourceId = draftSource
 		ConnectorDraftStore.clearDraft(sourceId, threadId)
 		val sendNumber = ConnectorDraftStore.nextSend()
 		val owner = connector

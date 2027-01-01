@@ -47,7 +47,7 @@ internal object ConnectorDraftStore {
 	 */
 	@Synchronized
 	fun appendUnsentDraft(sourceId: String, threadId: String, text: String, send: Int) {
-		if (send < (clearedAt[sourceId] ?: 0)) return
+		if (send < lastClear(sourceId)) return
 		val key = Key(sourceId, threadId)
 		drafts[key] = drafts[key]?.let { "$it\n$text" } ?: text
 		appendedAt[key] = nextSend()
@@ -98,6 +98,8 @@ internal object ConnectorDraftStore {
 	/** Numbers a send, ordering it against other sends and [clearSource]. */
 	fun nextSend(): Int = sends.incrementAndGet()
 
+	fun lastClear(sourceId: String?): Int = sourceId?.let { clearedAt[it] } ?: 0
+
 	/**
 	 * Puts unsent text over nothing or an older send's restored text, never a typed draft. If an
 	 * alert reply was added since [send], the text goes before the draft instead.
@@ -111,7 +113,7 @@ internal object ConnectorDraftStore {
 		reply: ConnectorReplyTarget? = null,
 	) {
 		if (sourceId.isNullOrEmpty() || threadId.isNullOrEmpty() || draft.isEmpty()) return
-		if (send < (clearedAt[sourceId] ?: 0)) return
+		if (send < lastClear(sourceId)) return
 		val key = Key(sourceId, threadId)
 		val current = drafts[key]
 		if (current != null && send < (appendedAt[key] ?: 0)) {

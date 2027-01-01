@@ -362,36 +362,73 @@ class ConnectorConversationDraftTest {
 
 	@Test
 	fun matrixLogoutClearsMatrixDraftsWithoutAccidentalSend() {
-		ConnectorDraftStore.setDraft(ConnectorSources.MATRIX_ID, "!room1:matrix.org", "Matrix draft")
+		val activity = pausedReply()
 		ConnectorDraftStore.setDraft(ConnectorSources.TELEGRAM_ID, "chat1", "Telegram draft")
 
-		var logoutCalled = false
+		val model = setupModel(null)
+		model.logout(true)
+		assertClosedAfterCleanup(activity)
+		assertEquals("Telegram draft", ConnectorDraftStore.getDraft(ConnectorSources.TELEGRAM_ID, "chat1"))
+		assertEquals(0, fakeConnector.sendCount)
+	}
+
+	private fun pausedReply() = reopen().also {
+		it.setReplyTarget(target)
+		getComposeText(it).setText("Reply text")
+		pause(it)
+	}
+
+	private fun assertClosedAfterCleanup(activity: ConnectorConversationActivity) {
+		activity.reloadOnResume()
+		assertTrue(activity.isFinishing)
+		pause(activity)
+		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!room1:matrix.org"))
+		assertNull(storedReply())
+	}
+
+	@Test
+	fun replacementClosesPausedConversationAndCannotRestoreReply() {
+		val activity = pausedReply()
+		setupModel(true).submitCredentials("other", "test")
+		assertClosedAfterCleanup(activity)
+	}
+
+	@Test
+	fun latePauseCannotOverwriteReplacementAccountDraft() {
+		val activity = pausedReply()
+		setupModel(true).submitCredentials("other", "test")
+		storeDraft("New draft")
+		pause(activity)
+		assertEquals("New draft", ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!room1:matrix.org"))
+		assertNull(storedReply())
+	}
+
+	@Test
+	fun sameAccountReconnectKeepsPausedReply() {
+		val activity = pausedReply()
+		setupModel(false).submitCredentials("same", "test")
+		activity.reloadOnResume()
+		assertFalse(activity.isFinishing)
+		assertEquals("Reply text", getComposeText(activity).text.toString())
+		pause(activity)
+		assertEquals(target, storedReply())
+	}
+
+	private fun setupModel(replacement: Boolean?): MatrixSetupViewModel {
+		var ready = replacement == null
 		val session = object : MatrixAuthSession {
-			override fun getSnapshot() = Snapshot(MatrixAuthState.READY, RecoverableErrorDetail.NONE)
+			override fun getSnapshot() = Snapshot(
+				if (ready) MatrixAuthState.READY else MatrixAuthState.CREDENTIAL_ENTRY,
+				RecoverableErrorDetail.NONE,
+				replacedExpiredAccount = ready && replacement == true,
+			)
 			override fun start() {}
 			override fun submitHomeserver(homeserverUrl: String) {}
-			override fun submitCredentials(username: String, password: String) {}
+			override fun submitCredentials(username: String, password: String) { ready = true }
 			override fun close() {}
-			override fun logout() {
-				logoutCalled = true
-			}
+			override fun logout() { ready = false }
 		}
-
-		val directExecutor = Executor { it.run() }
-		val model = MatrixSetupViewModel(session, directExecutor, true)
-		model.start()
-		model.logout(true)
-
-		assertTrue(logoutCalled)
-		// Matrix draft is cleared
-		assertNull(ConnectorDraftStore.getDraft(ConnectorSources.MATRIX_ID, "!room1:matrix.org"))
-		// Telegram draft is preserved
-		assertEquals(
-			"Telegram draft",
-			ConnectorDraftStore.getDraft(ConnectorSources.TELEGRAM_ID, "chat1"),
-		)
-		// Connector send was NOT called (no accidental send on logout)
-		assertEquals(0, fakeConnector.sendCount)
+		return MatrixSetupViewModel(session, Executor { it.run() }, true).also { it.start() }
 	}
 
 	private fun send(activity: ConnectorConversationActivity, text: String) {
