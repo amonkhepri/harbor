@@ -84,7 +84,10 @@ class MatrixAuthSessionImpl(
 				)
 			}
 		}
-		if (snapshot.authState == MatrixAuthState.READY) sessionGeneration++
+		if (snapshot.authState == MatrixAuthState.READY) {
+			sessionGeneration++
+			snapshot.userId?.let { storeConfigurationProvider?.updateAccountMarker(it) }
+		}
 	}
 
 	@Synchronized
@@ -119,7 +122,8 @@ class MatrixAuthSessionImpl(
 		snapshot = if (result == NONE) {
 			sessionGeneration++
 			val userId = loginClient.currentUserId()
-			val replaced = expiredUserId != null && expiredUserId != userId
+			val changed = userId?.let { storeConfigurationProvider?.updateAccountMarker(it) }
+			val replaced = changed == true || (expiredUserId != null && expiredUserId != userId)
 			expiredUserId = null
 			Snapshot(MatrixAuthState.READY, NONE, homeserverUrl, userId, replacedExpiredAccount = replaced)
 		} else {
@@ -217,6 +221,7 @@ class MatrixAuthSessionImpl(
 		} finally {
 			try {
 				storeConfigurationProvider?.invalidateStore()
+				storeConfigurationProvider?.updateAccountMarker(null)
 			} finally {
 				loginClient.close()
 				snapshot = HOMESERVER_SNAPSHOT
