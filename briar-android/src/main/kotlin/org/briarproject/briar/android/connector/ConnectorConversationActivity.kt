@@ -664,7 +664,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		internal const val ROOM_MEMBERS_PAGE_SIZE = 50
 		private const val REFRESH_INTERVAL_MS = 15_000L
 		internal const val TYPING_EXPIRY_MS = 5_000L
-		private const val STATE_SOURCE_CLEAR = "sourceClear"
+		private const val STATE_ACCOUNT_GENERATION = "accountGeneration"
 		private const val STATE_LAYOUT_MANAGER = "layoutManager"
 		private const val DEFAULT_IMAGE_FILE_EXTENSION = "jpg"
 		private const val STATE_UNSEEN_MESSAGES = "unseenMessageIds"
@@ -1011,12 +1011,27 @@ class ConnectorConversationActivity : BriarActivity() {
 	private lateinit var composeText: EditText
 	private var typing: ConnectorTypingController? = null
 	private val draftSource get() = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+	private var accountGeneration: Long? = null
 	private var sourceClear: Int? = null
+
+	internal fun restoreAccountGeneration(state: Bundle?): Boolean {
+		accountGeneration = state?.takeIf { it.containsKey(STATE_ACCOUNT_GENERATION) }
+			?.getLong(STATE_ACCOUNT_GENERATION)
+		return !finishIfAccountCleared()
+	}
+
+	internal fun saveAccountGeneration(state: Bundle) {
+		accountGeneration?.let { state.putLong(STATE_ACCOUNT_GENERATION, it) }
+	}
 
 	private fun accountCleared(): Boolean {
 		val current = ConnectorDraftStore.lastClear(draftSource)
-		if (sourceClear == null) sourceClear = current
-		return sourceClear != current
+		if (sourceClear != null) return sourceClear != current
+		val generation = ConnectorDraftStore.generation(this, draftSource)
+		if (accountGeneration != null && accountGeneration != generation) return true
+		accountGeneration = generation
+		sourceClear = current
+		return false
 	}
 
 	private fun finishIfAccountCleared(): Boolean {
@@ -1188,8 +1203,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
-		sourceClear = state?.takeIf { it.containsKey(STATE_SOURCE_CLEAR) }?.getInt(STATE_SOURCE_CLEAR)
-		if (finishIfAccountCleared()) return
+		if (!restoreAccountGeneration(state)) return
 		onBackPressedDispatcher.addCallback(this, findBackCallback)
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
 		val missingRestoredCapture = restorePhotoCapture(state)
@@ -1571,7 +1585,10 @@ class ConnectorConversationActivity : BriarActivity() {
 		val switching = newSourceId != connector?.source?.id || newThreadId != threadId
 		if (switching) saveDraft()
 		if (switching) pendingUnsent.clear()
-		if (newSourceId != draftSource) sourceClear = ConnectorDraftStore.lastClear(newSourceId)
+		if (newSourceId != draftSource) {
+			sourceClear = ConnectorDraftStore.lastClear(newSourceId)
+			accountGeneration = ConnectorDraftStore.generation(this, newSourceId)
+		}
 		intent = newIntent
 		if (switching) {
 			roomGeneration++
@@ -1891,7 +1908,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onSaveInstanceState(outState: Bundle) {
 		super.onSaveInstanceState(outState)
-		sourceClear?.let { outState.putInt(STATE_SOURCE_CLEAR, it) }
+		saveAccountGeneration(outState)
 		val stateToSave =
 			layoutManagerStateToSave(layoutManagerState, layoutManager.onSaveInstanceState())
 		outState.putParcelable(STATE_LAYOUT_MANAGER, stateToSave)

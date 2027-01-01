@@ -78,6 +78,7 @@ internal class MatrixSetupViewModel(
 	private val prepareMarkAllRead: () -> PreparedMarkAllRead? = { null },
 	private val prepareDirectorySearch: () -> ConnectorRoomDirectory.PreparedSearch? = { null },
 	private val searchExecutor: Executor = executor,
+	private val appContext: android.content.Context? = null,
 ) : ViewModel() {
 	private val mutableState = MutableLiveData(MatrixSetupState())
 	val state: LiveData<MatrixSetupState> = mutableState
@@ -395,7 +396,7 @@ internal class MatrixSetupViewModel(
 	}
 
 	private fun clearAccountData(cancelAlerts: Boolean = true) {
-		ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID)
+		ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID, appContext)
 		// On the main thread, so it cannot interleave with a pending alert post.
 		if (cancelAlerts) mainExecutor.execute { MatrixPostedNotifications.cancelAll() }
 		onSignOut()

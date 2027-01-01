@@ -150,6 +150,7 @@ class MatrixSetupActivity : BriarActivity() {
 						(matrix as? ConnectorRoomDirectory)?.prepareDirectorySearch()
 					},
 					searchExecutor = ioExecutor,
+					appContext = appContext,
 				) as T
 			},
 		)[MatrixSetupViewModel::class.java]

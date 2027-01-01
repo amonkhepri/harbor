@@ -414,6 +414,47 @@ class ConnectorConversationDraftTest {
 		assertEquals(target, storedReply())
 	}
 
+	private fun restartProcess() {
+		ConnectorDraftStore.clearAll()
+		val clears = ConnectorDraftStore::class.java.getDeclaredField("clearedAt")
+		clears.isAccessible = true
+		(clears.get(ConnectorDraftStore) as MutableMap<*, *>).clear()
+	}
+
+	@Test
+	fun savedConversationAfterEarlierLogoutSurvivesProcessDeath() {
+		setupModel(null).logout(true)
+		val state = Bundle()
+		val original = pausedReply()
+		original.saveAccountGeneration(state)
+		getComposeText(original).id = 1
+		original.window.setContentView(getComposeText(original))
+		val hierarchy = original.window.saveHierarchyState()
+		setupModel(false).submitCredentials("same", "test")
+		restartProcess()
+
+		val restored = createActivity()
+		assertTrue(restored.restoreAccountGeneration(state))
+		assertFalse(restored.isFinishing)
+		getComposeText(restored).id = 1
+		restored.window.setContentView(getComposeText(restored))
+		restored.window.restoreHierarchyState(hierarchy)
+		assertEquals("Reply text", getComposeText(restored).text.toString())
+	}
+
+	@Test
+	fun replacementInvalidatesSavedConversationAcrossProcessDeath() {
+		restartProcess()
+		val state = Bundle()
+		pausedReply().saveAccountGeneration(state)
+		setupModel(true).submitCredentials("other", "test")
+		restartProcess()
+
+		val restored = createActivity()
+		assertFalse(restored.restoreAccountGeneration(state))
+		assertClosedAfterCleanup(restored)
+	}
+
 	private fun setupModel(replacement: Boolean?): MatrixSetupViewModel {
 		var ready = replacement == null
 		val session = object : MatrixAuthSession {
@@ -428,7 +469,8 @@ class ConnectorConversationDraftTest {
 			override fun close() {}
 			override fun logout() { ready = false }
 		}
-		return MatrixSetupViewModel(session, Executor { it.run() }, true).also { it.start() }
+		return MatrixSetupViewModel(session, Executor { it.run() }, true,
+			appContext = RuntimeEnvironment.getApplication()).also { it.start() }
 	}
 
 	private fun send(activity: ConnectorConversationActivity, text: String) {
