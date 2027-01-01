@@ -79,10 +79,13 @@ class MatrixPollVoteTest {
 		client.setOnSessionExpiredListener { expired++ }
 		client.login("https://matrix.example.org", "alice", "swordfish")
 		FakeMatrixSdkState.roomsToReturn = listOf(FakeRoomSpec("!room:example.org"))
-		fun vote() = client.sendPollResponse("!room:example.org", "\$poll", "b")
+		fun vote() = client.sendPollResponse("!room:example.org", "\$poll", "b\"")
 
 		assertTrue(vote())
-		assertEquals(listOf("\$poll" to listOf("b")), FakeMatrixSdkState.pollResponses)
+		val type = "org.matrix.msc3381.poll.response"
+		val relation = """"m.relates_to":{"rel_type":"m.reference","event_id":"${'$'}poll"}"""
+		val content = """{$relation,"$type":{"answers":["b\u0022"]}}"""
+		assertEquals(listOf(type to content), FakeMatrixSdkState.rawSends)
 		FakeMatrixSdkState.sendFailureToThrow = ClientException.Generic("rejected", "rejected")
 		assertFalse(vote())
 		assertEquals(0, expired)
@@ -121,9 +124,6 @@ class MatrixPollVoteTest {
 		val responder = connector as ConnectorPollResponder
 		`when`(responder.sendPollResponse("room", "\$poll", "b")).thenReturn(false, true)
 
-		// Picking the current vote again sends nothing.
-		activity.pick(0)
-		assertTrue(pending.isEmpty())
 		activity.pick(1)
 		assertEquals(1, pending.size)
 		// While that vote is in flight no second picker opens.

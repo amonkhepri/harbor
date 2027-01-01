@@ -224,6 +224,11 @@ class Room(
 		}
 	}
 
+	suspend fun sendRaw(eventType: String, content: String) {
+		FakeMatrixSdkState.rawSends.add(eventType to content)
+		FakeMatrixSdkState.sendFailureToThrow?.let { throw it }
+	}
+
 	suspend fun typingNotice(typing: Boolean) {
 		FakeMatrixSdkState.typingCalls.add(typing)
 		FakeMatrixSdkState.typingOperation(typing)
@@ -434,11 +439,6 @@ class Timeline {
 			(eventOrTransactionId as EventOrTransactionId.EventId).eventId
 		FakeMatrixSdkState.lastEditedContent = newContent
 		FakeMatrixSdkState.editFailureToThrow?.let { throw it }
-	}
-
-	suspend fun sendPollResponse(pollStartEventId: String, answers: List<String>) {
-		FakeMatrixSdkState.pollResponses.add(pollStartEventId to answers)
-		FakeMatrixSdkState.sendFailureToThrow?.let { throw it }
 	}
 
 	suspend fun toggleReaction(eventOrTransactionId: EventOrTransactionId, key: String): Boolean {
@@ -1845,7 +1845,7 @@ object FakeMatrixSdkState {
 	var lastSentContent: RoomMessageEventContentWithoutRelation? = null
 	var lastReplyToEventId: String? = null
 	var sendFailureToThrow: ClientException? = null
-	val pollResponses = mutableListOf<Pair<String, List<String>>>()
+	val rawSends = mutableListOf<Pair<String, String>>()
 	var eventItemsById: Map<String, FakeTimelineEventSpec> = emptyMap()
 	var editCallCount = 0
 	var lastEditedEventId: String? = null
@@ -1969,7 +1969,7 @@ object FakeMatrixSdkState {
 	val successorRooms = mutableMapOf<String, String>()
 
 	fun reset() {
-		pollResponses.clear()
+		rawSends.clear()
 		directoryRooms = emptyList()
 		directoryError = null
 		onDirectorySearch = {}

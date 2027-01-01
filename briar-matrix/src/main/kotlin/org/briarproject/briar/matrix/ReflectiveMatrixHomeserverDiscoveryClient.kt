@@ -3111,35 +3111,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	}
 
 	@Synchronized
-	override fun deleteMessage(roomId: String, eventId: String): Boolean =
-		onJoinedTimeline(roomId) { loadedTimeline ->
-			val eventIdClass = Class.forName(EVENT_ID_CLASS_NAME)
-			val eventIdObj = eventIdClass.getConstructor(String::class.java).newInstance(eventId)
-
-			invokeUnit(
-				loadedTimeline,
-				"redactEvent",
-				arrayOf(
-					Class.forName(EVENT_OR_TRANSACTION_ID_CLASS_NAME),
-					String::class.java,
-				),
-				arrayOf(eventIdObj, null),
-			)
-		}
-
-	/** MX-485: suspend `Timeline.sendPollResponse(String, List<String>)` (26.08.05). */
-	@Synchronized
-	override fun sendPollResponse(roomId: String, eventId: String, answerId: String): Boolean =
-		onJoinedTimeline(roomId) { loadedTimeline ->
-			invokeUnit(
-				loadedTimeline,
-				"sendPollResponse",
-				arrayOf(String::class.java, List::class.java),
-				arrayOf(eventId, listOf(answerId)),
-			)
-		}
-
-	private fun onJoinedTimeline(roomId: String, write: (Any) -> Unit): Boolean {
+	override fun deleteMessage(roomId: String, eventId: String): Boolean {
 		val client = loginClient ?: return false
 		var room: Any? = null
 		var timeline: Any? = null
@@ -3154,7 +3126,18 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				invokeCloseableValue(room, "timeline", emptyArray(), emptyArray(), ::closeQuietly)
 			timeline = loadedTimeline
 
-			write(loadedTimeline)
+			val eventIdClass = Class.forName(EVENT_ID_CLASS_NAME)
+			val eventIdObj = eventIdClass.getConstructor(String::class.java).newInstance(eventId)
+
+			invokeUnit(
+				loadedTimeline,
+				"redactEvent",
+				arrayOf(
+					Class.forName(EVENT_OR_TRANSACTION_ID_CLASS_NAME),
+					String::class.java,
+				),
+				arrayOf(eventIdObj, null),
+			)
 			true
 		} catch (e: InterruptedException) {
 			Thread.currentThread().interrupt()
@@ -3169,6 +3152,39 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			closeQuietly(room)
 		}
 	}
+
+	// MX-485: not `Timeline.sendPollResponse`, which only logs a failed send. `Room.sendRaw`
+	// (26.08.05) sends the MSC3381 response directly and throws on failure.
+	@Synchronized
+	override fun sendPollResponse(roomId: String, eventId: String, answerId: String): Boolean {
+		val client = loginClient ?: return false
+		var room: Any? = null
+		return try {
+			room = client.javaClass.getMethod("getRoom", String::class.java).invoke(client, roomId)
+				?: return false
+			val type = "org.matrix.msc3381.poll.response"
+			val content = "{\"m.relates_to\":{\"rel_type\":\"m.reference\"," +
+				"\"event_id\":${jsonString(eventId)}}," +
+				"\"$type\":{\"answers\":[${jsonString(answerId)}]}}"
+			val parameters = arrayOf<Class<*>>(String::class.java, String::class.java)
+			invokeUnit(room, "sendRaw", parameters, arrayOf(type, content))
+			true
+		} catch (e: InterruptedException) {
+			Thread.currentThread().interrupt()
+			false
+		} catch (e: Exception) {
+			if (isUnauthorized(e)) handleSessionExpired()
+			false
+		} catch (e: LinkageError) {
+			false
+		} finally {
+			closeQuietly(room)
+		}
+	}
+
+	private fun jsonString(value: String): String = value.map {
+		if (it == '"' || it == '\\' || it < ' ') "\\u%04x".format(it.toInt()) else it.toString()
+	}.joinToString("", "\"", "\"")
 
 	/**
 	 * MX-059: suspend `Timeline.toggleReaction(EventOrTransactionId, String)` (26.08.05);

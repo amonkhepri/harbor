@@ -41,8 +41,7 @@ data class ConnectorPoll(
 	val isEnded: Boolean,
 	val isSingleChoice: Boolean = false,
 ) {
-	val canVote: Boolean
-		get() = isSingleChoice && !isEnded
+	val canVote: Boolean get() = isSingleChoice && !isEnded
 }
 
 /** [votes] is null while results are hidden. Voter IDs are never carried here. */

@@ -7316,13 +7316,12 @@ class ConnectorConversationActivity : BriarActivity() {
 			BidiFormatter.getInstance()
 				.unicodeWrap(ConnectorConversationAdapter.pollAnswerLabel(resources, it.text))
 		}.toTypedArray<CharSequence>()
-		val own = poll.answers.indexOfFirst { it.isOwn }
 		activePollDialog?.dismiss()
 		activePollDialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
 			.setTitle(BidiFormatter.getInstance().unicodeWrap(item.text))
-			.setSingleChoiceItems(labels, own) { dialog, index ->
+			.setSingleChoiceItems(labels, poll.answers.indexOfFirst { it.isOwn }) { dialog, index ->
 				dialog.dismiss()
-				if (index != own) sendPollVote(targetThreadId, messageId, poll.answers[index].id)
+				sendPollVote(targetThreadId, messageId, poll.answers[index].id)
 			}
 			.setNegativeButton(R.string.cancel, null)
 			.show()
