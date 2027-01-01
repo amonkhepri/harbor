@@ -104,6 +104,7 @@ data class MatrixMessageSnapshot(
 	val isLocation: Boolean = false,
 	val locationUri: String? = null,
 	val poll: ConnectorPoll? = null,
+	val threadRootId: String? = null,
 ) {
 	val senderName: String?
 		get() = senderDisplayName

@@ -29,6 +29,8 @@ data class ConnectorMessage(
 	val locationUri: String? = null,
 	/** Set only on [ConnectorMessageType.POLL] rows whose answers could be read. */
 	val poll: ConnectorPoll? = null,
+	/** The event that started the thread this message was written in; null outside a thread. */
+	val threadRootId: String? = null,
 ) {
 	val senderLabel: String?
 		get() = sender

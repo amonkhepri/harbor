@@ -3831,6 +3831,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				isLocation = false,
 				locationUri = null,
 				replyReference = null,
+				threadRootId = null,
 			)
 		}
 		val base = when {
@@ -3852,6 +3853,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			attachment = attachment,
 			isReply = isReply,
 			replyReference = base.replyReference ?: first.replyReference ?: second.replyReference,
+			threadRootId = base.threadRootId ?: first.threadRootId ?: second.threadRootId,
 			receiptState = receiptState,
 			hasPeerReceipt = hasPeerReceipt,
 			senderDisplayName = senderDisplayName,
@@ -4327,6 +4329,13 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		}
 	}
 
+	private fun readThreadRoot(msgLike: Any): String? = try {
+		(msgLike.javaClass.getMethod("getThreadRoot").invoke(msgLike) as? String)
+			?.takeIf { it.isNotBlank() }
+	} catch (_: Exception) {
+		null
+	}
+
 	private fun readReplyReference(reply: Any?): ConnectorReplyReference? {
 		if (reply == null) return null
 		return try {
@@ -4399,6 +4408,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 			} catch (ignored: Exception) {
 				null
 			}
+			val threadRootId = readThreadRoot(msgLike)
 			val hasPeerReceipt = hasPeerReadReceipt(event, currentUserId)
 			val senderDisplayName = try {
 				readSenderDisplayName(eventClass.getMethod("getSenderProfile").invoke(event))
@@ -4427,6 +4437,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					isOutgoing = eventClass.getMethod("isOwn").invoke(event) as Boolean,
 					type = if (unable) ConnectorMessageType.UNDECRYPTABLE else ConnectorMessageType.DELETED,
 					decryptionSessionId = sessionId,
+					threadRootId = threadRootId.takeIf { unable },
 					hasPeerReceipt = hasPeerReceipt,
 					senderDisplayName = senderDisplayName,
 					isEmote = false,
@@ -4453,6 +4464,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 						kind.javaClass.getMethod("getHasBeenEdited").invoke(kind) as Boolean,
 					isReply = inReplyTo != null,
 					replyReference = readReplyReference(inReplyTo),
+					threadRootId = threadRootId,
 					reactions = readReactionSummaries(msgLike, currentUserId),
 					hasPeerReceipt = hasPeerReceipt,
 					senderDisplayName = senderDisplayName,
@@ -4500,6 +4512,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				isEdited = message.javaClass.getMethod("isEdited").invoke(message) as Boolean,
 				isReply = inReplyTo != null,
 				replyReference = readReplyReference(inReplyTo),
+				threadRootId = threadRootId,
 				reactions = reactions,
 				attachment = attachment,
 				hasPeerReceipt = hasPeerReceipt,

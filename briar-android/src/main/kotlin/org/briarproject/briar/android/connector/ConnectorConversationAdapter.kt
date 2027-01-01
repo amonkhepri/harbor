@@ -97,6 +97,7 @@ internal class ConnectorConversationAdapter(
 
 	/** Opens the answer picker of an open single-choice poll; null without that capability. */
 	var onPollVoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+	var onThreadLabelClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 
 	/** Sees each opened sender list and may later supply labels keyed by sender ID. */
 	var onReactionSendersShown: ((AlertDialog, (Map<String, String>) -> Unit) -> Unit)? = null
@@ -240,6 +241,7 @@ internal class ConnectorConversationAdapter(
 				}
 				it.editsOwnText = editsOwnText
 				it.onReplyPreviewClicked = onReplyPreviewClicked
+				it.onThreadLabelClicked = onThreadLabelClicked
 				it.onLinkClicked = onLinkClicked
 				it.onLinkLongClicked = onLinkLongClicked
 				it.onCopyClicked = onCopyClicked
@@ -370,6 +372,7 @@ internal class ConnectorConversationAdapter(
 			this(itemView, onDeleteClicked, null, null, null, null, false, null, null, null, null)
 
 		var onReplyPreviewClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onThreadLabelClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onCopyQuoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onRemoveFailedClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onCopyFileNameClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
@@ -393,6 +396,7 @@ internal class ConnectorConversationAdapter(
 		private val sender: TextView =
 			itemView.findViewById(R.id.connectorMessageSender)
 		private val replyPreview: TextView = itemView.findViewById(R.id.connectorReplyPreview)
+		private val threadLabel: TextView = itemView.findViewById(R.id.connectorThreadLabel)
 		private val text: TextView =
 			itemView.findViewById(R.id.connectorMessageText)
 		private val expandToggle: Button =
@@ -450,6 +454,9 @@ internal class ConnectorConversationAdapter(
 			replyPreview.setOnClickListener(null)
 			replyPreview.text = ""
 			replyPreview.visibility = View.GONE
+			threadLabel.setOnClickListener(null)
+			threadLabel.isClickable = false
+			threadLabel.visibility = View.GONE
 			text.movementMethod = null
 			text.isFocusable = false
 			text.isClickable = false
@@ -489,6 +496,12 @@ internal class ConnectorConversationAdapter(
 					}
 				},
 			)
+			val inThread = item.threadRootId != null
+			threadLabel.visibility = if (inThread) View.VISIBLE else View.GONE
+			threadLabel.setOnClickListener(
+				if (inThread) View.OnClickListener { onThreadLabelClicked?.invoke(item) } else null,
+			)
+			threadLabel.isClickable = inThread
 			thumbnailCancellation?.cancel()
 			thumbnailCancellation = null
 			boundThreadId = item.connectorThreadId
@@ -1524,6 +1537,7 @@ internal class ConnectorConversationAdapter(
 				i1.isEdited == i2.isEdited &&
 				i1.isReply == i2.isReply &&
 				i1.replyReference == i2.replyReference &&
+				i1.threadRootId == i2.threadRootId &&
 				i1.reactions == i2.reactions &&
 				i1.localEchoStatus == i2.localEchoStatus &&
 				i1.attachment == i2.attachment &&

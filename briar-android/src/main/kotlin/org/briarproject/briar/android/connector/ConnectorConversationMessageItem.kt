@@ -46,6 +46,7 @@ data class ConnectorConversationMessageItem(
 	val isLocation: Boolean = false,
 	val locationUri: String? = null,
 	val poll: ConnectorPoll? = null,
+	val threadRootId: String? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -140,6 +141,7 @@ data class ConnectorConversationMessageItem(
 					locationUri = null,
 					poll = null,
 					replyReference = null,
+					threadRootId = null,
 					decryptionSessionId = null,
 				)
 			}
@@ -165,6 +167,7 @@ data class ConnectorConversationMessageItem(
 				attachment = attachment,
 				isReply = isReply,
 				replyReference = base.replyReference ?: first.replyReference ?: second.replyReference,
+				threadRootId = base.threadRootId ?: first.threadRootId ?: second.threadRootId,
 				downloadState = downloadState,
 				downloadedFile = downloadedFile,
 				downloadFailureCause = downloadFailureCause,
@@ -200,6 +203,7 @@ data class ConnectorConversationMessageItem(
 				locationUri = if (isDeleted) null else message.locationUri,
 				poll = if (isDeleted) null else message.poll,
 				replyReference = if (isDeleted) null else message.replyReference,
+				threadRootId = if (isDeleted) null else message.threadRootId,
 				decryptionSessionId = if (isDeleted) null else message.decryptionSessionId,
 			)
 		}

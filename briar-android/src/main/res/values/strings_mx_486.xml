@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_message_in_thread">Part of a thread</string>
+	<string name="connector_thread_root_unavailable">Thread start is not loaded or was deleted</string>
+</resources>

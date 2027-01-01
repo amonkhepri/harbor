@@ -19,6 +19,17 @@
 		android:visibility="gone" />
 
 	<TextView
+		android:id="@+id/connectorThreadLabel"
+		android:layout_width="wrap_content"
+		android:layout_height="wrap_content"
+		android:layout_marginBottom="@dimen/margin_tiny"
+		android:text="@string/connector_message_in_thread"
+		android:textColor="?android:attr/textColorSecondary"
+		android:textSize="@dimen/text_size_small"
+		android:textStyle="italic"
+		android:visibility="gone" />
+
+	<TextView
 		android:id="@+id/connectorReplyPreview"
 		android:layout_width="match_parent"
 		android:layout_height="wrap_content"

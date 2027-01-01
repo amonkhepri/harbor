@@ -591,6 +591,7 @@ data class FakeTimelineEventSpec(
 	val poll: MsgLikeKind.Poll? = null,
 	val membership: TimelineItemContent.RoomMembership? = null,
 	val contentOverride: TimelineItemContent? = null,
+	val threadRoot: String? = null,
 ) {
 	fun toEventTimelineItem(): EventTimelineItem {
 		val content = contentOverride ?: membership ?: if (redacted) {
@@ -605,7 +606,7 @@ data class FakeTimelineEventSpec(
 			)
 		} else if (poll != null) {
 			TimelineItemContent.MsgLike(
-				MsgLikeContent(poll, inReplyTo = null, reactions = reactions),
+				MsgLikeContent(poll, reactions = reactions, threadRoot = threadRoot),
 			)
 		} else if (sticker) {
 			TimelineItemContent.MsgLike(
@@ -613,6 +614,7 @@ data class FakeTimelineEventSpec(
 					MsgLikeKind.Sticker(body.orEmpty()),
 					inReplyTo = if (isReply) InReplyToDetails() else null,
 					reactions = reactions,
+					threadRoot = threadRoot,
 				),
 			)
 		} else if (body == null) {
@@ -623,6 +625,7 @@ data class FakeTimelineEventSpec(
 					MsgLikeKind.Message(MessageContent(messageType, body, edited, mentions)),
 					inReplyTo = if (isReply) InReplyToDetails() else null,
 					reactions = reactions,
+					threadRoot = threadRoot,
 				),
 			)
 		}
@@ -730,6 +733,7 @@ class MsgLikeContent(
 	val kind: MsgLikeKind,
 	private val inReplyTo: InReplyToDetails? = null,
 	val reactions: List<Reaction> = emptyList(),
+	val threadRoot: String? = null,
 ) {
 	fun getInReplyTo(): InReplyToDetails? = inReplyTo
 

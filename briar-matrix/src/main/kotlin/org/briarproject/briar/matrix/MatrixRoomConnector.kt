@@ -485,6 +485,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			isLocation = snapshot.isLocation,
 			locationUri = snapshot.locationUri,
 			poll = snapshot.poll,
+			threadRootId = snapshot.threadRootId,
 			senderId = snapshot.senderId.takeIf { !snapshot.isOutgoing && it.isNotBlank() },
 		)
 	}

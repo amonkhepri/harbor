@@ -893,7 +893,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			onReplyPreviewClicked = ::onReplyPreviewClicked,
 			onCopyClicked = ::onCopyMessageClicked,
 			onForwardClicked = ::onForwardMessageClicked,
-		)
+		).apply { onThreadLabelClicked = ::showThreadRoot }
 	private val activeDownloads = ConcurrentHashMap<String, AtomicBoolean>()
 	private val downloadDirs = ConcurrentHashMap<String, File>()
 	internal val ownedDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
@@ -5808,6 +5808,18 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 		val text = getString(R.string.connector_reply_original_unavailable)
 		replyParentNotice = builder.make(list, text, Snackbar.LENGTH_LONG).also { it.show() }
+	}
+
+	/** Scrolls to the thread's first message if it is loaded; never fetches history. */
+	private fun showThreadRoot(item: ConnectorConversationMessageItem) {
+		val rootId = item.threadRootId ?: return
+		val index = replyTargetRowIndex(adapter.currentList, item, rootId)
+		if (index >= 0) {
+			list.scrollToPosition(index)
+		} else {
+			Toast.makeText(this, R.string.connector_thread_root_unavailable, Toast.LENGTH_SHORT)
+				.show()
+		}
 	}
 
 	/** The event that [url] points at, if it is an event link into the open Matrix room. */
