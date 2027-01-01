@@ -137,7 +137,10 @@ class MatrixSetupActivity : BriarActivity() {
 					matrixAuthSession,
 					PoliteExecutor("MatrixAuth", ioExecutor, 1),
 					BuildConfig.MATRIX_CONNECTOR_ENABLED,
-					onSignOut = { ConnectorRoomShortcut.disableAll(appContext) },
+					onSignOut = {
+						ConnectorConversationActivity.clipboardDir(appContext.cacheDir).deleteRecursively()
+						ConnectorRoomShortcut.disableAll(appContext)
+					},
 					prepareMarkAllRead = {
 						val matrix = registry.connectors.firstOrNull { it.source == ConnectorSources.MATRIX }
 						(matrix as? ConnectorReadMarker)?.prepareMarkAllRead()
@@ -396,7 +399,6 @@ class MatrixSetupActivity : BriarActivity() {
 	}
 
 	internal fun confirmSignOut(confirmed: Boolean) {
-		if (confirmed) ConnectorConversationActivity.clipboardDir(cacheDir).deleteRecursively()
 		model.logout(confirmed)
 	}
 

@@ -33,6 +33,9 @@ class MatrixAuthSessionImpl(
 ) : MatrixAuthSession {
 
 	private var snapshot = CLOSED_SNAPSHOT
+
+	// Keep the previous identity across failed logins and homeserver changes.
+	private var expiredUserId: String? = null
 	private var isClosed = false
 	private var sessionGeneration = 0L
 
@@ -50,6 +53,7 @@ class MatrixAuthSessionImpl(
 	override fun getSnapshot(): Snapshot {
 		if (snapshot.authState == MatrixAuthState.READY && pendingExpiry.getAndSet(false)) {
 			sessionGeneration++
+			expiredUserId = snapshot.userId
 			snapshot = Snapshot(MatrixAuthState.RECOVERABLE_ERROR, SESSION_EXPIRED, snapshot.homeserverUrl)
 		}
 		return snapshot
@@ -114,7 +118,10 @@ class MatrixAuthSessionImpl(
 		val result = loginClient.login(homeserverUrl, username, password, storeConfiguration)
 		snapshot = if (result == NONE) {
 			sessionGeneration++
-			Snapshot(MatrixAuthState.READY, NONE, homeserverUrl, loginClient.currentUserId())
+			val userId = loginClient.currentUserId()
+			val replaced = expiredUserId != null && expiredUserId != userId
+			expiredUserId = null
+			Snapshot(MatrixAuthState.READY, NONE, homeserverUrl, userId, replacedExpiredAccount = replaced)
 		} else {
 			if (result == MatrixAuthSession.RecoverableErrorDetail.RATE_LIMITED) {
 				storeConfigurationProvider?.restoreStoreSelection(previousStore)
@@ -204,6 +211,7 @@ class MatrixAuthSessionImpl(
 	override fun logout() {
 		if (isClosed) return
 		sessionGeneration++
+		expiredUserId = null
 		try {
 			loginClient.logout()
 		} finally {
@@ -225,6 +233,7 @@ class MatrixAuthSessionImpl(
 	override fun close() {
 		if (isClosed) return
 		isClosed = true
+		expiredUserId = null
 		sessionGeneration++
 		loginClient.close()
 		snapshot = CLOSED_SNAPSHOT

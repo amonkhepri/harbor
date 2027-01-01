@@ -17,6 +17,8 @@ interface MatrixAuthSession {
 		 */
 		val userId: String? = null,
 		val retryAfterMs: Long? = null,
+		/** This login replaced a different expired account. */
+		val replacedExpiredAccount: Boolean = false,
 	) {
 		override fun toString(): String =
 			"Snapshot(authState=$authState, errorDetail=$errorDetail, hasHomeserverUrl=${homeserverUrl != null})"

@@ -102,7 +102,7 @@ internal class MatrixSetupViewModel(
 	fun submitCredentials(username: String, password: String) {
 		if (currentStep() != MatrixSetupStep.CREDENTIALS) return
 		// Credentials live only in this in-flight action, never in observable or saved state.
-		runAction { session.submitCredentials(username.trim(), password) }
+		runAction(signingIn = true) { session.submitCredentials(username.trim(), password) }
 	}
 
 	fun changeHomeserver() {
@@ -383,16 +383,22 @@ internal class MatrixSetupViewModel(
 		val handle = verificationHandle
 		verificationHandle = null
 		runAction(reconcileLogoutFailure = true) {
+			var loggedOut = false
 			try {
 				handle?.cancel()
 				session.logout()
-				// On the main thread, so it cannot interleave with a pending alert post.
-				mainExecutor.execute { MatrixPostedNotifications.cancelAll() }
+				loggedOut = true
 			} finally {
-				onSignOut()
-				ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID)
+				clearAccountData(cancelAlerts = loggedOut)
 			}
 		}
+	}
+
+	private fun clearAccountData(cancelAlerts: Boolean = true) {
+		ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID)
+		// On the main thread, so it cannot interleave with a pending alert post.
+		if (cancelAlerts) mainExecutor.execute { MatrixPostedNotifications.cancelAll() }
+		onSignOut()
 	}
 
 	public override fun onCleared() {
@@ -408,6 +414,7 @@ internal class MatrixSetupViewModel(
 	private fun runAction(
 		reconcileLogoutFailure: Boolean = false,
 		startingSession: Boolean = false,
+		signingIn: Boolean = false,
 		joiningRoom: Boolean = false,
 		openingRoomId: (() -> String?)? = null,
 		creatingGroup: Boolean = false,
@@ -450,6 +457,7 @@ internal class MatrixSetupViewModel(
 						LOG.warning("Matrix setup failed: step=$step detail=${snapshot.errorDetail}")
 					}
 					val ready = !reconcileLogoutFailure && setupStep(snapshot) == MatrixSetupStep.READY
+					if (signingIn && ready && snapshot.replacedExpiredAccount) clearAccountData()
 					val keepVerification = ready && previous.snapshot?.authState == MatrixAuthState.READY
 					MatrixSetupState(
 						snapshot,
