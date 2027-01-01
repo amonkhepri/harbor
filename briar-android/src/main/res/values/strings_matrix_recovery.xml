@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="matrix_recovery_unavailable">This build cannot recover missing room keys from a backup. To read affected messages, use another Matrix client or device that already has the keys. Verifying this device does not recover them.</string>
+    <string name="matrix_recovery_unavailable">Older encrypted messages may stay unreadable on this device. Enter your recovery key below to restore them from your account backup. Verifying this device alone may not restore them.</string>
+    <string name="matrix_recovery_key">Recovery key</string>
+    <string name="matrix_recovery_key_required">Enter your recovery key</string>
+    <string name="matrix_recover_keys">Restore encrypted history</string>
+    <string name="matrix_recovery_succeeded">Recovery key accepted. Older messages may take a while to become readable.</string>
+    <string name="matrix_recovery_failed">Could not restore encrypted history.</string>
 </resources>

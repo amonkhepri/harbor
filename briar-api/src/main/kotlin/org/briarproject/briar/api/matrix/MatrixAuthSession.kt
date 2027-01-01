@@ -57,6 +57,9 @@ interface MatrixAuthSession {
 	 */
 	fun prepareDisplayNameChange(name: String): (() -> Boolean)? = null
 
+	/** As above, for restoring encrypted history. The key must not be logged or stored. */
+	fun prepareKeyRecovery(recoveryKey: String): (() -> Boolean)? = null
+
 	fun getDeviceTrustState(): MatrixDeviceTrustState = MatrixDeviceTrustState.UNVERIFIED
 	fun startDeviceVerification(
 		listener: (MatrixVerificationState) -> Unit,

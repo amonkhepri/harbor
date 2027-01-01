@@ -2261,18 +2261,36 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 
 	override fun prepareDisplayNameChange(name: String): (() -> Boolean)? {
 		val value = MatrixAuthSession.normalizeDisplayName(name) ?: return null
+		// suspend Client.setDisplayName(name: String) (26.08.05)
+		return prepareAccountWrite { client ->
+			invokeUnit(client, "setDisplayName", arrayOf(String::class.java), arrayOf(value))
+		}
+	}
+
+	override fun prepareKeyRecovery(recoveryKey: String): (() -> Boolean)? {
+		val key = recoveryKey.trim().takeIf { it.isNotEmpty() } ?: return null
+		// suspend Encryption.recover(recoveryKey: String) (26.08.05)
+		return prepareAccountWrite { client ->
+			val encryption = client.javaClass.getMethod("encryption").invoke(client)!!
+			try {
+				invokeUnit(encryption, "recover", arrayOf(String::class.java), arrayOf(key))
+			} finally {
+				closeQuietly(encryption)
+			}
+		}
+	}
+
+	/** True only if [write] succeeded on the client that was signed in when this was prepared. */
+	private fun prepareAccountWrite(write: (Any) -> Unit): (() -> Boolean)? {
 		val generation = synchronized(lifecycleLock) { activeGeneration } ?: return null
 		fun isCurrent() = synchronized(lifecycleLock) { activeGeneration === generation }
 		return {
 			try {
 				val client = synchronized(this) { loginClient?.takeIf { isCurrent() } }
-				client?.let {
-					// suspend Client.setDisplayName(name: String) (26.08.05)
-					invokeUnit(it, "setDisplayName", arrayOf(String::class.java), arrayOf(value))
-				}
+				client?.let(write)
 				client != null && isCurrent()
 			} catch (e: Exception) {
-				// The error text may echo the name, so it is never read as expiry evidence.
+				// The error text may echo the input, so it is never read as expiry evidence.
 				val target = (e as? InvocationTargetException)?.targetException ?: e
 				if (e is InterruptedException) {
 					Thread.currentThread().interrupt()

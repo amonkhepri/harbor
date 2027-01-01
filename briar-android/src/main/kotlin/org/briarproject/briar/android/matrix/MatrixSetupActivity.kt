@@ -16,6 +16,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.text.method.PasswordTransformationMethod
 import android.view.View
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -33,6 +34,7 @@ import org.briarproject.bramble.PoliteExecutor
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
+import org.briarproject.briar.android.TestingConstants.PREVENT_SCREENSHOTS
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
@@ -105,6 +107,8 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var createGroup: Button
 	private lateinit var deviceTrust: TextView
 	private lateinit var recoveryUnavailable: TextView
+	private lateinit var recoveryKey: EditText
+	private lateinit var recoverKeys: Button
 	private lateinit var verifyDevice: Button
 	private lateinit var verificationData: TextView
 	private lateinit var verificationActions: View
@@ -230,6 +234,17 @@ class MatrixSetupActivity : BriarActivity() {
 		}
 		deviceTrust = findViewById(R.id.matrixDeviceTrust)
 		recoveryUnavailable = findViewById(R.id.matrixRecoveryUnavailable)
+		recoveryKey = findViewById(R.id.matrixRecoveryKey)
+		recoverKeys = findViewById(R.id.matrixRecoverKeys)
+		recoverKeys.setOnClickListener {
+			if (recoveryKey.text.isBlank()) {
+				recoveryKey.error = getString(R.string.matrix_recovery_key_required)
+			} else {
+				val secret = recoveryKey.text.toString()
+				recoveryKey.text.clear()
+				model.recoverKeys(secret)
+			}
+		}
 		verifyDevice = findViewById(R.id.matrixVerifyDevice)
 		verificationData = findViewById(R.id.matrixVerificationData)
 		verificationActions = findViewById(R.id.matrixVerificationActions)
@@ -272,6 +287,7 @@ class MatrixSetupActivity : BriarActivity() {
 		password.setOnEditorActionListener(clickFromKeyboard(submit))
 		roomIdentifier.setOnEditorActionListener(clickFromKeyboard(joinRoom))
 		displayName.setOnEditorActionListener(clickFromKeyboard(changeDisplayName))
+		recoveryKey.setOnEditorActionListener(clickFromKeyboard(recoverKeys))
 		signOut.setOnClickListener {
 			if (model.state.value?.busy == true) return@setOnClickListener
 			MatrixSignOutDialogFragment().show(supportFragmentManager, MatrixSignOutDialogFragment.TAG)
@@ -441,6 +457,7 @@ class MatrixSetupActivity : BriarActivity() {
 		createGroup.visibility = signOut.visibility
 		groupName.isEnabled = !state.busy
 		createGroup.isEnabled = !state.busy
+		renderRecoveryKey(step == MatrixSetupStep.READY, state.busy)
 		val openRoom = state.openedRoomId
 		if (openRoom != null) {
 			model.clearOpenedRoom()
@@ -480,6 +497,10 @@ class MatrixSetupActivity : BriarActivity() {
 				R.string.matrix_display_name_changed
 			state.displayNameChanged == false && step == MatrixSetupStep.READY ->
 				R.string.matrix_display_name_failed
+			state.keysRecovered == true && step == MatrixSetupStep.READY ->
+				R.string.matrix_recovery_succeeded
+			state.keysRecovered == false && step == MatrixSetupStep.READY ->
+				R.string.matrix_recovery_failed
 			state.actionFailed && step == MatrixSetupStep.READY -> R.string.matrix_join_failed
 			state.roomJoined -> R.string.matrix_room_joined
 			step == MatrixSetupStep.READY -> R.string.matrix_ready
@@ -590,6 +611,19 @@ class MatrixSetupActivity : BriarActivity() {
 		}
 	}
 
+	private fun renderRecoveryKey(ready: Boolean, busy: Boolean) {
+		recoveryKey.visibility = if (ready) View.VISIBLE else View.GONE
+		recoverKeys.visibility = recoveryKey.visibility
+		recoveryKey.isEnabled = !busy
+		recoverKeys.isEnabled = !busy
+		if (ready) {
+			window.addFlags(FLAG_SECURE)
+		} else {
+			recoveryKey.text.clear()
+			if (!PREVENT_SCREENSHOTS) window.clearFlags(FLAG_SECURE)
+		}
+	}
+
 	/** Setting equal text again would make screen readers repeat this live region. */
 	private fun showVerificationText(text: String) {
 		if (verificationData.text.toString() != text) verificationData.text = text
@@ -599,6 +633,7 @@ class MatrixSetupActivity : BriarActivity() {
 		if (::password.isInitialized) {
 			showPassword.isChecked = false
 			password.text.clear()
+			recoveryKey.text.clear()
 		}
 		super.onStop()
 	}

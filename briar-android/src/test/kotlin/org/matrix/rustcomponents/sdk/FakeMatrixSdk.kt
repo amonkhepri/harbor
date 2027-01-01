@@ -1671,6 +1671,11 @@ class Encryption {
 		if (FakeMatrixSdkState.verified) VerificationState.VERIFIED else VerificationState.UNVERIFIED
 
 	fun verificationStateListener(listener: VerificationStateListener): TaskHandle = TaskHandle()
+
+	suspend fun recover(recoveryKey: String) {
+		FakeMatrixSdkState.recoveryKeys.add(recoveryKey)
+		FakeMatrixSdkState.onRecover?.invoke()
+	}
 }
 
 class SyncService : AutoCloseable {
@@ -1922,6 +1927,8 @@ object FakeMatrixSdkState {
 	var setTopicFailureToThrow: Exception? = null
 	val displayNameWrites = mutableListOf<String>()
 	var setDisplayNameFailureToThrow: Exception? = null
+	val recoveryKeys = mutableListOf<String>()
+	var onRecover: (() -> Unit)? = null
 	val reportedContent = mutableListOf<Triple<String, String, String?>>()
 	var reportContentFailureToThrow: Exception? = null
 	var afterIgnoreWrite: (() -> Unit)? = null
@@ -2036,6 +2043,8 @@ object FakeMatrixSdkState {
 		setTopicFailureToThrow = null
 		displayNameWrites.clear()
 		setDisplayNameFailureToThrow = null
+		recoveryKeys.clear()
+		onRecover = null
 		reportedContent.clear()
 		reportContentFailureToThrow = null
 		ignoredUsers.clear()

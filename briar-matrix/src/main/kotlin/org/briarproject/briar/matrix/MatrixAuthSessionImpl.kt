@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Account profile writes of a signed-in login client. */
 interface MatrixProfileClient {
 	fun prepareDisplayNameChange(name: String): (() -> Boolean)?
+	fun prepareKeyRecovery(recoveryKey: String): (() -> Boolean)?
 }
 
 /**
@@ -168,6 +169,15 @@ class MatrixAuthSessionImpl(
 			?: return null
 		val generation = sessionGeneration
 		return { isCurrentSession(generation) && change() }
+	}
+
+	@Synchronized
+	override fun prepareKeyRecovery(recoveryKey: String): (() -> Boolean)? {
+		if (getSnapshot().authState != MatrixAuthState.READY) return null
+		val recover = (loginClient as? MatrixProfileClient)?.prepareKeyRecovery(recoveryKey)
+			?: return null
+		val generation = sessionGeneration
+		return { isCurrentSession(generation) && recover() && isCurrentSession(generation) }
 	}
 
 	@Synchronized

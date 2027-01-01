@@ -60,6 +60,7 @@ internal data class MatrixSetupState(
 	val roomJoined: Boolean = false,
 	val openedRoomId: String? = null,
 	val displayNameChanged: Boolean? = null,
+	val keysRecovered: Boolean? = null,
 	val markingAllRead: Boolean = false,
 	val markedAllRead: Boolean? = null,
 	val deviceTrustState: MatrixDeviceTrustState = MatrixDeviceTrustState.UNVERIFIED,
@@ -191,6 +192,14 @@ internal class MatrixSetupViewModel(
 		var changed = false
 		// A refused change is not thrown, so the snapshot is re-read and shows an expired session.
 		runAction(displayName = { changed }) { changed = change?.invoke() == true }
+	}
+
+	fun recoverKeys(recoveryKey: String) {
+		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
+		// The key lives only in this prepared call, never in observable or saved state.
+		val recover = runCatching { session.prepareKeyRecovery(recoveryKey) }.getOrNull()
+		var recovered = false
+		runAction(keyRecovery = { recovered }) { recovered = recover?.invoke() == true }
 	}
 
 	fun markAllRead() {
@@ -404,6 +413,7 @@ internal class MatrixSetupViewModel(
 		creatingGroup: Boolean = false,
 		displayName: (() -> Boolean)? = null,
 		markAllRead: (() -> Boolean)? = null,
+		keyRecovery: (() -> Boolean)? = null,
 		action: () -> Unit,
 	) {
 		if (!enabled || state.value?.busy == true) return
@@ -421,6 +431,7 @@ internal class MatrixSetupViewModel(
 				groupFailed = false,
 				openedRoomId = null,
 				displayNameChanged = null,
+				keysRecovered = null,
 				markingAllRead = markAllRead != null,
 				markedAllRead = null,
 			)
@@ -447,6 +458,7 @@ internal class MatrixSetupViewModel(
 						openedRoomId = openingRoomId?.invoke(),
 						displayNameChanged = displayName?.invoke(),
 						markedAllRead = markAllRead?.invoke(),
+						keysRecovered = keyRecovery?.invoke(),
 						deviceTrustState = when {
 							!ready -> MatrixDeviceTrustState.UNVERIFIED
 							!keepVerification -> trust ?: MatrixDeviceTrustState.UNVERIFIED
@@ -490,6 +502,7 @@ internal class MatrixSetupViewModel(
 							groupFailed = creatingGroup,
 							displayNameChanged = displayName?.let { false },
 							markedAllRead = markAllRead?.let { false },
+							keysRecovered = keyRecovery?.let { false },
 						)
 					}
 				}
@@ -517,6 +530,7 @@ internal class MatrixSetupViewModel(
 				groupFailed = creatingGroup,
 				displayNameChanged = displayName?.let { false },
 				markedAllRead = markAllRead?.let { false },
+				keysRecovered = keyRecovery?.let { false },
 			)
 		}
 	}

@@ -178,6 +178,23 @@
 			android:layout_height="wrap_content"
 			android:text="@string/matrix_recovery_unavailable"
 			android:visibility="gone" />
+		<EditText
+			android:id="@+id/matrixRecoveryKey"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:hint="@string/matrix_recovery_key"
+			android:importantForAutofill="no"
+			android:saveEnabled="false"
+			android:inputType="textPassword"
+			android:imeOptions="actionGo|flagNoExtractUi|flagNoPersonalizedLearning"
+			android:singleLine="true"
+			android:visibility="gone" />
+		<Button
+			android:id="@+id/matrixRecoverKeys"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_recover_keys"
+			android:visibility="gone" />
 		<Button
 			android:id="@+id/matrixVerifyDevice"
 			android:layout_width="match_parent"
