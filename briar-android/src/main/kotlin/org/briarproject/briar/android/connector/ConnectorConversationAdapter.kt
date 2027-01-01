@@ -1,6 +1,5 @@
 package org.briarproject.briar.android.connector
 
-import android.content.res.Resources
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -9,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.res.Resources
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -1533,7 +1533,13 @@ internal class ConnectorConversationAdapter(
 		private const val VIEW_TYPE_MESSAGE = 0
 		private const val VIEW_TYPE_DAY_SEPARATOR = 1
 		private const val MAX_POLL_ANSWER_CHARS = 300
-		private const val ZERO_WIDTH_JOINER = 0x200D
+
+		// ZWNJ keeps Persian and Indic letters apart; ZWJ builds emoji sequences.
+		private val JOINERS = setOf(0x200C, 0x200D)
+
+		// A subdivision flag: black flag, tag digits or letters, then the cancel tag.
+		private val FLAG_TAG_SEQUENCE =
+			Regex("\\x{1F3F4}[\\x{E0030}-\\x{E0039}\\x{E0061}-\\x{E007A}]+\\x{E007F}")
 
 		// Hangul fillers and the blank Braille pattern draw nothing despite being "characters".
 		private val BLANK_LETTERS = setOf(0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
@@ -1603,25 +1609,32 @@ internal class ConnectorConversationAdapter(
 		}
 
 		// The answer shares its line with the vote count, so it may not break the line or carry
-		// bidi controls that reorder it. ZWJ is kept for emoji sequences.
+		// bidi controls that reorder it. Joiners and flag tags are part of the answer's spelling.
 		private fun boundPollAnswer(raw: String): String {
 			val text = StringBuilder()
 			var visible = false
 			var index = 0
+			val flag = FLAG_TAG_SEQUENCE.toPattern().matcher(raw)
 			while (index < raw.length) {
+				if (flag.region(index, raw.length).lookingAt()) {
+					text.append(flag.group())
+					index = flag.end()
+					visible = true
+					continue
+				}
 				val point = raw.codePointAt(index)
 				index += Character.charCount(point)
 				val type = Character.getType(point).toByte()
 				if (Character.isWhitespace(point) || Character.isSpaceChar(point) || point == 0x85) {
 					if (text.isNotEmpty() && text.last() != ' ') text.append(' ')
-				} else if (point == ZERO_WIDTH_JOINER ||
+				} else if (point in JOINERS ||
 					type != Character.CONTROL &&
 					type != Character.FORMAT &&
 					type != Character.SURROGATE
 				) {
 					text.appendCodePoint(point)
 					visible = visible ||
-						point != ZERO_WIDTH_JOINER &&
+						point !in JOINERS &&
 						type != Character.NON_SPACING_MARK &&
 						point !in BLANK_LETTERS
 				}

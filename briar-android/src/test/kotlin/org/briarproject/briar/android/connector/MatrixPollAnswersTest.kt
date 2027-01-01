@@ -129,6 +129,32 @@ class MatrixPollAnswersTest {
 	}
 
 	@Test
+	fun `answers keep non-joiners and flag tags`() {
+		val persian = "\u0645\u06CC\u200C\u0631\u0648\u0645"
+		// Black flag, the tags for "gbsct", then the cancel tag.
+		val scotland = "\uD83C\uDFF4" +
+			"\uDB40\uDC67\uDB40\uDC62\uDB40\uDC73\uDB40\uDC63\uDB40\uDC74\uDB40\uDC7F"
+		val strayTag = "\uDB40\uDC67"
+		val rows = loadRows(
+			MsgLikeKind.Poll(
+				"Spelt?",
+				answers = listOf(
+					PollAnswer("a", persian),
+					PollAnswer("b", scotland),
+					PollAnswer("c", "Tea$strayTag"),
+					PollAnswer("d", "\u200C$strayTag"),
+				),
+			),
+		)
+
+		assertEquals(
+			"Poll\nSpelt?\n1. $persian: 0 votes\n2. $scotland: 0 votes\n" +
+				"3. Tea: 0 votes\n4. (empty answer): 0 votes",
+			shown(rows).single(),
+		)
+	}
+
+	@Test
 	fun `find matches questions and answers but not counts or labels`() {
 		val rows = loadRows(MsgLikeKind.Poll("Lunch?", answers = answers, votes = votes))
 		val id = rows.single().stableId
