@@ -120,6 +120,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorMessageEditor,
 	ConnectorReactionSender,
 	ConnectorReactionRemover,
+	org.briarproject.briar.api.connector.ConnectorPollResponder,
 	ConnectorRoomObserver,
 	ConnectorTypingObserver,
 	ConnectorThumbnailLoader,
@@ -618,6 +619,9 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		if (!isAuthorized() || reaction.isBlank()) return false
 		return messageSendClient.removeReaction(threadId, messageId, reaction)
 	}
+
+	override fun sendPollResponse(threadId: String, messageId: String, answerId: String): Boolean =
+		isAuthorized() && messageSendClient.sendPollResponse(threadId, messageId, answerId)
 
 	override fun observeRoom(
 		threadId: String,

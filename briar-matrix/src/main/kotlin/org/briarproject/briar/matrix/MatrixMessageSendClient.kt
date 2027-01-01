@@ -109,4 +109,6 @@ interface MatrixMessageSendClient {
 	 * fail closed.
 	 */
 	fun removeReaction(roomId: String, eventId: String, reaction: String): Boolean = false
+
+	fun sendPollResponse(roomId: String, eventId: String, answerId: String): Boolean = false
 }

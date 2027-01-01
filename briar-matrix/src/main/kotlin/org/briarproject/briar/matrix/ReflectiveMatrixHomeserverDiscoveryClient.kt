@@ -3111,7 +3111,35 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	}
 
 	@Synchronized
-	override fun deleteMessage(roomId: String, eventId: String): Boolean {
+	override fun deleteMessage(roomId: String, eventId: String): Boolean =
+		onJoinedTimeline(roomId) { loadedTimeline ->
+			val eventIdClass = Class.forName(EVENT_ID_CLASS_NAME)
+			val eventIdObj = eventIdClass.getConstructor(String::class.java).newInstance(eventId)
+
+			invokeUnit(
+				loadedTimeline,
+				"redactEvent",
+				arrayOf(
+					Class.forName(EVENT_OR_TRANSACTION_ID_CLASS_NAME),
+					String::class.java,
+				),
+				arrayOf(eventIdObj, null),
+			)
+		}
+
+	/** MX-485: suspend `Timeline.sendPollResponse(String, List<String>)` (26.08.05). */
+	@Synchronized
+	override fun sendPollResponse(roomId: String, eventId: String, answerId: String): Boolean =
+		onJoinedTimeline(roomId) { loadedTimeline ->
+			invokeUnit(
+				loadedTimeline,
+				"sendPollResponse",
+				arrayOf(String::class.java, List::class.java),
+				arrayOf(eventId, listOf(answerId)),
+			)
+		}
+
+	private fun onJoinedTimeline(roomId: String, write: (Any) -> Unit): Boolean {
 		val client = loginClient ?: return false
 		var room: Any? = null
 		var timeline: Any? = null
@@ -3126,18 +3154,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 				invokeCloseableValue(room, "timeline", emptyArray(), emptyArray(), ::closeQuietly)
 			timeline = loadedTimeline
 
-			val eventIdClass = Class.forName(EVENT_ID_CLASS_NAME)
-			val eventIdObj = eventIdClass.getConstructor(String::class.java).newInstance(eventId)
-
-			invokeUnit(
-				loadedTimeline,
-				"redactEvent",
-				arrayOf(
-					Class.forName(EVENT_OR_TRANSACTION_ID_CLASS_NAME),
-					String::class.java,
-				),
-				arrayOf(eventIdObj, null),
-			)
+			write(loadedTimeline)
 			true
 		} catch (e: InterruptedException) {
 			Thread.currentThread().interrupt()
@@ -4423,7 +4440,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 					reactions = readReactionSummaries(msgLike, currentUserId),
 					hasPeerReceipt = hasPeerReceipt,
 					senderDisplayName = senderDisplayName,
-					poll = if (isPoll) readPoll(kind) else null,
+					poll = if (isPoll) readPoll(kind, currentUserId) else null,
 				)
 			}
 			if (kind.javaClass.simpleName != "Message") return null
@@ -4484,7 +4501,7 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 	}
 
 	/** Null when the answers cannot be read, which leaves the row with its question only. */
-	private fun readPoll(kind: Any): ConnectorPoll? = try {
+	private fun readPoll(kind: Any, currentUserId: String?): ConnectorPoll? = try {
 		val type = kind.javaClass
 		// endTime is a Kotlin ULong, so its getter name carries a mangling suffix.
 		val isEnded = type.methods
@@ -4494,20 +4511,27 @@ class ReflectiveMatrixHomeserverDiscoveryClient(
 		val showVotes = isEnded ||
 			(type.getMethod("getKind").invoke(kind) as Enum<*>).name == "DISCLOSED"
 		val votes = type.getMethod("getVotes").invoke(kind) as Map<*, *>
+		// A ULong as well. Anything but one selection leaves the poll read-only.
+		val maxSelections = type.methods
+			.first { it.name.startsWith("getMaxSelections") && it.parameterTypes.isEmpty() }
+			.invoke(kind)
 		val answers = (type.getMethod("getAnswers").invoke(kind) as List<*>)
 			.take(MAX_POLL_ANSWERS)
 			.map { answer ->
 				val id = answer!!.javaClass.getMethod("getId").invoke(answer)
+				val voters = votes[id] as? List<*>
 				ConnectorPollAnswer(
+					id = id as String,
+					isOwn = currentUserId != null && voters?.contains(currentUserId) == true,
 					text = answer.javaClass.getMethod("getText").invoke(answer) as String,
 					votes = if (showVotes) {
-						(votes[id] as? List<*>)?.distinct()?.size ?: 0
+						voters?.distinct()?.size ?: 0
 					} else {
 						null
 					},
 				)
 			}
-		ConnectorPoll(answers, isEnded)
+		ConnectorPoll(answers, isEnded, isSingleChoice = maxSelections == 1L)
 	} catch (_: Exception) {
 		null
 	}

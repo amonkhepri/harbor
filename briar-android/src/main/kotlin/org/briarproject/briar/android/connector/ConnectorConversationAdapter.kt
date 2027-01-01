@@ -95,6 +95,9 @@ internal class ConnectorConversationAdapter(
 	/** Tapping an own reaction chip withdraws it; null without that capability. */
 	var onReactionRemoveClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
 
+	/** Opens the answer picker of an open single-choice poll; null without that capability. */
+	var onPollVoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+
 	/** Sees each opened sender list and may later supply labels keyed by sender ID. */
 	var onReactionSendersShown: ((AlertDialog, (Map<String, String>) -> Unit) -> Unit)? = null
 
@@ -257,6 +260,12 @@ internal class ConnectorConversationAdapter(
 				it.onExpandToggleClicked = ::toggleExpanded
 				val highlightRange = searchHighlight?.takeIf { mark -> mark.rowId == row.rowId }?.range
 				it.bind(row.item, isExpanded(row.item), showExactTimes, highlightRange)
+				val vote = holder.itemView.findViewById<View>(R.id.connectorPollVote)
+				val voteAction = onPollVoteClicked?.takeIf { row.item.poll?.canVote == true }
+				vote.visibility = if (voteAction == null) View.GONE else View.VISIBLE
+				vote.setOnClickListener(
+					voteAction?.let { action -> View.OnClickListener { action(row.item) } },
+				)
 				val retry = holder.itemView.findViewById<View>(R.id.connectorDecryptRetry)
 				retry.visibility = if (row.item.type == ConnectorMessageType.UNDECRYPTABLE &&
 					!row.item.decryptionSessionId.isNullOrBlank() &&
@@ -286,6 +295,7 @@ internal class ConnectorConversationAdapter(
 	override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
 		(holder as? MessageViewHolder)?.let {
 			it.itemView.findViewById<View>(R.id.connectorDecryptRetry).setOnClickListener(null)
+			it.itemView.findViewById<View>(R.id.connectorPollVote).setOnClickListener(null)
 			it.recycle()
 		}
 		super.onViewRecycled(holder)
@@ -1587,17 +1597,20 @@ internal class ConnectorConversationAdapter(
 			if (poll == null) return ""
 			val bidi = BidiFormatter.getInstance()
 			val lines = poll.answers.mapIndexed { index, answer ->
-				val label = boundPollAnswer(answer.text).ifEmpty {
-					res.getString(R.string.connector_poll_answer_empty)
-				}
 				val numbered = res.getString(
 					R.string.connector_poll_answer,
 					index + 1,
-					bidi.unicodeWrap(label),
+					bidi.unicodeWrap(pollAnswerLabel(res, answer.text)),
 				)
-				val votes = answer.votes ?: return@mapIndexed numbered
-				val count = res.getQuantityString(R.plurals.connector_poll_votes, votes, votes)
-				res.getString(R.string.connector_poll_answer_votes, numbered, count)
+				val counted = answer.votes?.let { votes ->
+					val count = res.getQuantityString(R.plurals.connector_poll_votes, votes, votes)
+					res.getString(R.string.connector_poll_answer_votes, numbered, count)
+				} ?: numbered
+				if (answer.isOwn) {
+					res.getString(R.string.connector_poll_answer_own, counted)
+				} else {
+					counted
+				}
 			}
 			val footer = when {
 				poll.isEnded -> res.getString(R.string.connector_poll_ended)
@@ -1607,6 +1620,9 @@ internal class ConnectorConversationAdapter(
 			}
 			return (lines + listOfNotNull(footer)).joinToString("") { "\n$it" }
 		}
+
+		internal fun pollAnswerLabel(res: Resources, raw: String): String =
+			boundPollAnswer(raw).ifEmpty { res.getString(R.string.connector_poll_answer_empty) }
 
 		// The answer shares its line with the vote count, so it may not break the line or carry
 		// bidi controls that reorder it. Joiners and flag tags are part of the answer's spelling.

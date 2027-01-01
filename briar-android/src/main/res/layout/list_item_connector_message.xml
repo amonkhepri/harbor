@@ -92,6 +92,14 @@
 		android:visibility="gone" />
 
 	<Button
+		android:id="@+id/connectorPollVote"
+		android:layout_width="wrap_content"
+		android:layout_height="wrap_content"
+		android:minHeight="48dp"
+		android:text="@string/connector_poll_vote"
+		android:visibility="gone" />
+
+	<Button
 		android:id="@+id/connectorDecryptRetry"
 		android:layout_width="wrap_content"
 		android:layout_height="wrap_content"

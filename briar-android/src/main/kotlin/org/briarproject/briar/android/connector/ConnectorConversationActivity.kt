@@ -144,6 +144,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageDeleter
 import org.briarproject.briar.api.connector.ConnectorMessageReporter
 import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResult
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
+import org.briarproject.briar.api.connector.ConnectorPollResponder
 import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
@@ -931,6 +932,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var reactionSender: ConnectorReactionSender? = null
 	private var reactionRemover: ConnectorReactionRemover? = null
 	private val inFlightReactions = Collections.synchronizedSet(mutableSetOf<String>())
+	private var pollResponder: ConnectorPollResponder? = null
+	private var activePollDialog: AlertDialog? = null
+	private val inFlightPollVotes = Collections.synchronizedSet(mutableSetOf<String>())
 	private var replyBar: View? = null
 	private var replyPreview: TextView? = null
 	private var replyTarget: ConnectorReplyTarget? = null
@@ -1189,6 +1193,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		reactionRemover = connector as? ConnectorReactionRemover
 		if (reactionSender != null || reactionRemover != null) adapter.onReactClicked = ::onReactClicked
 		bindReactionChipActions()
+		bindPollVoteAction()
 		adapter.editsOwnText = connector is ConnectorMessageEditor
 		if (connector?.source?.id == ConnectorSources.MATRIX_ID && textSender != null) {
 			adapter.onForwardClicked = ::onForwardMessageClicked
@@ -1578,6 +1583,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			dropPinActions()
 			dropRoomSuccessor()
 			resetMentionSuggest()
+			activePollDialog?.dismiss()
 			activeReactionSendersDialog?.dismiss()
 			activeReactionSendersDialog = null
 			activeForwardDialog?.dismiss()
@@ -1639,6 +1645,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			adapter.onReactClicked =
 				if (reactionSender != null || reactionRemover != null) ::onReactClicked else null
 			bindReactionChipActions()
+			bindPollVoteAction()
 			adapter.editsOwnText = connector is ConnectorMessageEditor
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID && textSender != null) {
 				adapter.onForwardClicked = ::onForwardMessageClicked
@@ -3635,6 +3642,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeDownloadedFilesDialog?.dismiss()
 		activeForwardDialog?.dismiss()
 		activeCopyDialog?.dismiss()
+		activePollDialog?.dismiss()
 		activeReactionSendersDialog?.dismiss()
 		activeDownloadNoticeDialog?.dismiss()
 		adapter.dismissMessageViews()
@@ -4239,6 +4247,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			it.dismiss()
 		}
 		resetMentionSuggest()
+		activePollDialog?.dismiss()
 		activeReactionSendersDialog?.dismiss()
 		activeReactionSendersDialog = null
 		activeForwardDialog?.dismiss()
@@ -7290,6 +7299,81 @@ class ConnectorConversationActivity : BriarActivity() {
 		} catch (_: RuntimeException) {
 			inFlightReactions.remove(flightKey)
 			showFailure()
+		}
+	}
+
+	private fun bindPollVoteAction() {
+		pollResponder = connector as? ConnectorPollResponder
+		adapter.onPollVoteClicked = if (pollResponder == null) null else ::onPollVoteClicked
+	}
+
+	internal fun onPollVoteClicked(item: ConnectorConversationMessageItem) {
+		val poll = item.poll?.takeIf { it.canVote } ?: return
+		val targetThreadId = item.connectorThreadId
+		val messageId = item.connectorMessageId
+		if ("$targetThreadId:$messageId" in inFlightPollVotes) return
+		val labels = poll.answers.map {
+			BidiFormatter.getInstance()
+				.unicodeWrap(ConnectorConversationAdapter.pollAnswerLabel(resources, it.text))
+		}.toTypedArray<CharSequence>()
+		val own = poll.answers.indexOfFirst { it.isOwn }
+		activePollDialog?.dismiss()
+		activePollDialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(BidiFormatter.getInstance().unicodeWrap(item.text))
+			.setSingleChoiceItems(labels, own) { dialog, index ->
+				dialog.dismiss()
+				if (index != own) sendPollVote(targetThreadId, messageId, poll.answers[index].id)
+			}
+			.setNegativeButton(R.string.cancel, null)
+			.show()
+	}
+
+	private fun sendPollVote(targetThreadId: String, messageId: String, answerId: String) {
+		val responder = pollResponder ?: return
+		val sourceConnector = connector ?: return
+		if (threadId != targetThreadId) return
+		fun showFailure(retry: Boolean) {
+			if (isFinishing || isDestroyed || !::list.isInitialized) return
+			val sameRoom = threadId == targetThreadId && connector === sourceConnector
+			val expired = sameRoom && sourceConnector.isSessionExpired()
+			val builder = BriarSnackbarBuilder()
+			if (expired) {
+				builder.setAction(R.string.connector_reconnect) { launchReconnect() }
+			} else if (retry && sameRoom && sourceConnector.isAuthorized()) {
+				builder.setAction(R.string.connector_conversation_retry_refresh) {
+					sendPollVote(targetThreadId, messageId, answerId)
+				}
+			}
+			val message = if (expired) {
+				getString(R.string.connector_conversation_session_expired, sourceName)
+			} else {
+				getString(R.string.connector_poll_vote_failed)
+			}
+			reactionFailedSnackbar = builder.make(list, message, Snackbar.LENGTH_LONG)
+				.apply { show() }
+		}
+		// The poll may have ended or been edited while the answers were being picked.
+		val current = messageState.messages.firstOrNull { it.connectorMessageId == messageId }
+		if (current != null &&
+			current.poll?.takeIf { it.canVote }?.answers?.none { it.id == answerId } != false
+		) {
+			showFailure(retry = false)
+			return
+		}
+		val flightKey = "$targetThreadId:$messageId"
+		if (!inFlightPollVotes.add(flightKey)) return
+		try {
+			ioExecutor.execute {
+				val sent = try {
+					responder.sendPollResponse(targetThreadId, messageId, answerId)
+				} finally {
+					inFlightPollVotes.remove(flightKey)
+				}
+				if (!sent) runOnUiThread { showFailure(retry = true) }
+			}
+		} catch (_: RuntimeException) {
+			inFlightPollVotes.remove(flightKey)
+			showFailure(retry = true)
 		}
 	}
 

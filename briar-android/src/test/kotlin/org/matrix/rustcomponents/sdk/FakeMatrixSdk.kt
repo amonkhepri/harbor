@@ -436,6 +436,11 @@ class Timeline {
 		FakeMatrixSdkState.editFailureToThrow?.let { throw it }
 	}
 
+	suspend fun sendPollResponse(pollStartEventId: String, answers: List<String>) {
+		FakeMatrixSdkState.pollResponses.add(pollStartEventId to answers)
+		FakeMatrixSdkState.sendFailureToThrow?.let { throw it }
+	}
+
 	suspend fun toggleReaction(eventOrTransactionId: EventOrTransactionId, key: String): Boolean {
 		FakeMatrixSdkState.toggleReactionCallCount++
 		FakeMatrixSdkState.lastReactionEventId =
@@ -797,6 +802,7 @@ sealed class MsgLikeKind {
 		val kind: PollKind = PollKind.DISCLOSED,
 		val answers: List<PollAnswer> = emptyList(),
 		val votes: Map<String, List<String>> = emptyMap(),
+		val maxSelections: ULong = 1uL,
 	) : MsgLikeKind() {
 		override fun destroy() = Unit
 	}
@@ -1839,6 +1845,7 @@ object FakeMatrixSdkState {
 	var lastSentContent: RoomMessageEventContentWithoutRelation? = null
 	var lastReplyToEventId: String? = null
 	var sendFailureToThrow: ClientException? = null
+	val pollResponses = mutableListOf<Pair<String, List<String>>>()
 	var eventItemsById: Map<String, FakeTimelineEventSpec> = emptyMap()
 	var editCallCount = 0
 	var lastEditedEventId: String? = null
@@ -1962,6 +1969,7 @@ object FakeMatrixSdkState {
 	val successorRooms = mutableMapOf<String, String>()
 
 	fun reset() {
+		pollResponses.clear()
 		directoryRooms = emptyList()
 		directoryError = null
 		onDirectorySearch = {}

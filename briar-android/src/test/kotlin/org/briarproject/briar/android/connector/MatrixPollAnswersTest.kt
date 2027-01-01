@@ -62,8 +62,12 @@ class MatrixPollAnswersTest {
 
 		assertEquals(
 			ConnectorPoll(
-				listOf(ConnectorPollAnswer("Pizza", null), ConnectorPollAnswer("Sushi", null)),
+				listOf(
+					ConnectorPollAnswer("Pizza", null, "a"),
+					ConnectorPollAnswer("Sushi", null, "b"),
+				),
 				isEnded = false,
+				isSingleChoice = true,
 			),
 			rows[1].poll,
 		)

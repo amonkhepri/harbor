@@ -36,10 +36,22 @@ data class ConnectorMessage(
 		get() = isEmote
 }
 
-data class ConnectorPoll(val answers: List<ConnectorPollAnswer>, val isEnded: Boolean)
+data class ConnectorPoll(
+	val answers: List<ConnectorPollAnswer>,
+	val isEnded: Boolean,
+	val isSingleChoice: Boolean = false,
+) {
+	val canVote: Boolean
+		get() = isSingleChoice && !isEnded
+}
 
 /** [votes] is null while results are hidden. Voter IDs are never carried here. */
-data class ConnectorPollAnswer(val text: String, val votes: Int?)
+data class ConnectorPollAnswer(
+	val text: String,
+	val votes: Int?,
+	val id: String = "",
+	val isOwn: Boolean = false,
+)
 
 data class ConnectorReactionSummary(
 	val key: String,
