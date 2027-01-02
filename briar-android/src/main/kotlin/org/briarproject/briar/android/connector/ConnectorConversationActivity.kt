@@ -25,6 +25,7 @@ import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputFilter
 import android.text.Selection
+import android.text.InputType
 import android.text.Spannable
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
@@ -80,6 +81,7 @@ import androidx.core.text.BidiFormatter
 import androidx.core.widget.TextViewCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.fragment.app.DialogFragment
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -103,6 +105,8 @@ import org.briarproject.briar.android.connector.ConnectorForwardTargetPicker.For
 import org.briarproject.briar.android.contact.MATRIX_ROOM_ACTION_PREFIX
 import org.briarproject.briar.android.contact.normalizeMatrixUserId
 import org.briarproject.briar.android.matrix.MatrixSetupActivity
+import org.briarproject.briar.android.matrix.isRoomJoinDestination
+import org.briarproject.briar.android.matrix.isSafeText
 import org.briarproject.briar.android.matrix.isDirectChatUserId
 import org.briarproject.briar.android.matrix.signedInUserId
 import org.briarproject.briar.android.widget.LinkDialogFragment
@@ -140,6 +144,7 @@ import org.briarproject.briar.api.connector.ConnectorMessageDeleter
 import org.briarproject.briar.api.connector.ConnectorMessageReporter
 import org.briarproject.briar.api.connector.ConnectorMessageReporter.ReportResult
 import org.briarproject.briar.api.connector.ConnectorMessageEditor
+import org.briarproject.briar.api.connector.ConnectorPollResponder
 import org.briarproject.briar.api.connector.ConnectorReactionRemover
 import org.briarproject.briar.api.connector.ConnectorReactionSender
 import org.briarproject.briar.api.connector.ConnectorMessageReadResult
@@ -154,6 +159,13 @@ import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer.RenameResult
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
+import org.briarproject.briar.api.connector.ConnectorRoomTopicEditor
+import org.briarproject.briar.api.connector.ConnectorRoomMemberBanner
+import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
+import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
+import org.briarproject.briar.api.connector.ConnectorPinnedMessages
+import org.briarproject.briar.api.connector.ConnectorPinnedMessages.PinResult
+import org.briarproject.briar.api.connector.ConnectorRoomSuccessor
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Member
 import org.briarproject.briar.api.connector.ConnectorRoomMembers.Membership
@@ -355,6 +367,12 @@ internal fun canShareText(item: ConnectorConversationMessageItem): Boolean =
 		item.type == ConnectorMessageType.TEXT &&
 		item.text.isNotBlank()
 
+internal const val COPY_SEVERAL_MAX_MESSAGES = 50
+internal const val COPY_SEVERAL_MAX_CHARS = 100_000
+
+private fun canCopyInBatch(item: ConnectorConversationMessageItem, room: String): Boolean =
+	canShareText(item) && item.connectorThreadId == room && item.membershipChange == null
+
 internal fun formatPlainQuotation(item: ConnectorConversationMessageItem): String? {
 	if (!canCopyAsQuote(item)) return null
 	val author = ConnectorConversationActivity.normalizeHeaderText(item.sender)
@@ -391,6 +409,7 @@ internal fun newIncomingMessageIds(
 			!item.isOutgoing &&
 			item.localEchoStatus == null &&
 			item.type != ConnectorMessageType.DELETED &&
+			item.type.isMessage &&
 			// Without any overlap the whole recent window moved on, so compare dates.
 			if (lastKnown >= 0) index > lastKnown else item.dateMillis > newest
 	}.map { it.stableId }
@@ -445,6 +464,25 @@ internal class ConnectorConversationRetryOwner {
 class ConnectorConversationActivity : BriarActivity() {
 
 	companion object {
+		private val REMOVE_TEXT = ExpelText(
+			R.string.matrix_member_remove_action,
+			R.string.matrix_member_remove_confirm,
+			R.string.matrix_member_removed,
+			R.string.matrix_member_remove_forbidden,
+			R.string.matrix_member_remove_offline,
+			R.string.matrix_member_remove_failed,
+			R.string.matrix_member_remove_session_lost,
+		)
+		private val BAN_TEXT = ExpelText(
+			R.string.matrix_member_ban_action,
+			R.string.matrix_member_ban_confirm,
+			R.string.matrix_member_banned,
+			R.string.matrix_member_ban_forbidden,
+			R.string.matrix_member_ban_offline,
+			R.string.matrix_member_ban_failed,
+			R.string.matrix_member_ban_session_lost,
+		)
+
 		internal val READ_MARKER_LOG: java.util.logging.Logger =
 			java.util.logging.Logger.getLogger(ConnectorConversationActivity::class.java.name)
 		const val SOURCE_ID = "connector.SOURCE_ID"
@@ -626,6 +664,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		internal const val ROOM_MEMBERS_PAGE_SIZE = 50
 		private const val REFRESH_INTERVAL_MS = 15_000L
 		internal const val TYPING_EXPIRY_MS = 5_000L
+		private const val STATE_ACCOUNT_GENERATION = "accountGeneration"
 		private const val STATE_LAYOUT_MANAGER = "layoutManager"
 		private const val DEFAULT_IMAGE_FILE_EXTENSION = "jpg"
 		private const val STATE_UNSEEN_MESSAGES = "unseenMessageIds"
@@ -641,9 +680,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		private const val STATE_LAST_MENTION_ID = "lastMentionId"
 		private const val PREF_EXACT_TIMES = "connector.EXACT_TIMES"
 		private const val STATE_MEMBERS_ROOM = "membersRoom"
+		private const val STATE_PINNED_ROOM = "pinnedRoom"
+		internal const val MAX_PINNED_ROWS = 50
 		private const val STATE_MEMBERS_FILTER = "membersFilter"
 		private const val STATE_MEMBERS_STATUS = "membersStatus"
 		private const val STATE_MEMBERS_SERVER = "membersServer"
+		private const val STATE_COPY_ROOM = "copySeveralRoom"
+		private const val STATE_COPY_IDS = "copySeveralIds"
 		private const val STATE_DOWNLOADS_ROOM = "downloadsRoom"
 		private const val STATE_ALIAS_ROOM = "aliasRoom"
 		private const val STATE_ROOM_ALIAS = "roomAlias"
@@ -851,12 +894,17 @@ class ConnectorConversationActivity : BriarActivity() {
 			onReplyPreviewClicked = ::onReplyPreviewClicked,
 			onCopyClicked = ::onCopyMessageClicked,
 			onForwardClicked = ::onForwardMessageClicked,
-		)
+		).apply { onThreadLabelClicked = ::showThreadRoot }
 	private val activeDownloads = ConcurrentHashMap<String, AtomicBoolean>()
 	private val downloadDirs = ConcurrentHashMap<String, File>()
 	internal val ownedDownloadDirs = Collections.synchronizedSet(LinkedHashSet<File>())
 
 	private var pendingDownloads: DownloadsView? = null
+
+	private var copySelection = linkedSetOf<String>()
+	private var pendingCopy: List<String>? = null
+	internal var activeCopyDialog: AlertDialog? = null
+	private var copySeveralItem: MenuItem? = null
 	private var restoredRows = emptyList<ConnectorConversationMessageItem>() // Until a load.
 	private val replyAuthors = HashMap<String?, String>()
 	private var ignoreObservation: AutoCloseable? = null
@@ -885,6 +933,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var reactionSender: ConnectorReactionSender? = null
 	private var reactionRemover: ConnectorReactionRemover? = null
 	private val inFlightReactions = Collections.synchronizedSet(mutableSetOf<String>())
+	private var pollResponder: ConnectorPollResponder? = null
+	private var activePollDialog: AlertDialog? = null
+	private val inFlightPollVotes = Collections.synchronizedSet(mutableSetOf<String>())
 	private var replyBar: View? = null
 	private var replyPreview: TextView? = null
 	private var replyTarget: ConnectorReplyTarget? = null
@@ -950,6 +1001,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	private var mentionMembersLoading = false
 	private var mentionRoster: Pair<PreparedMembers, List<Pair<Member, String>>>? = null
 	private var mentionFailed: Pair<PreparedMembers, Int>? = null
+	private val unsynced = mutableMapOf<Pair<String, String>, Long>() // Removed member to expiry.
 	private val mentionWatcher = object : android.text.SpanWatcher {
 		override fun onSpanAdded(t: Spannable, w: Any, s: Int, e: Int) = onMentionSpan(t, w)
 		override fun onSpanRemoved(t: Spannable, w: Any, s: Int, e: Int) = Unit
@@ -958,6 +1010,36 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 	private lateinit var composeText: EditText
 	private var typing: ConnectorTypingController? = null
+	private val draftSource get() = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+	private var accountGeneration: Long? = null
+	private var sourceClear: Int? = null
+
+	internal fun restoreAccountGeneration(state: Bundle?): Boolean {
+		accountGeneration = state?.takeIf { it.containsKey(STATE_ACCOUNT_GENERATION) }
+			?.getLong(STATE_ACCOUNT_GENERATION)
+		return !finishIfAccountCleared()
+	}
+
+	internal fun saveAccountGeneration(state: Bundle) {
+		accountGeneration?.let { state.putLong(STATE_ACCOUNT_GENERATION, it) }
+	}
+
+	private fun accountCleared(): Boolean {
+		val current = ConnectorDraftStore.lastClear(draftSource)
+		if (sourceClear != null) return sourceClear != current
+		val generation = ConnectorDraftStore.generation(this, draftSource)
+		if (accountGeneration != null && accountGeneration != generation) return true
+		accountGeneration = generation
+		sourceClear = current
+		return false
+	}
+
+	private fun finishIfAccountCleared(): Boolean {
+		if (!accountCleared()) return false
+		finish()
+		return true
+	}
+
 	private var composerResumed = false
 	private lateinit var sendButton: Button
 	private lateinit var attachButton: ImageButton
@@ -1053,7 +1135,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	private val roomRename by lazy { ViewModelProvider(this)[ConnectorRoomRenameState::class.java] }
 	private var renamableRoomId: String? = null
 	private var storedRoomName = ""
+	internal var activeTopicDialog: AlertDialog? = null
+	private var editableTopic: Pair<String, String>? = null // Room ID and stored topic.
 	internal var activeIgnoreDialog: AlertDialog? = null
+	internal var activeRemoveDialog: AlertDialog? = null
 	private var activeReactionSendersDialog: AlertDialog? = null
 	private var membersSessionValid: (() -> Boolean)? = null
 	private var lastLoadFailed = false
@@ -1118,6 +1203,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onCreate(state: Bundle?) {
 		super.onCreate(state)
+		if (!restoreAccountGeneration(state)) return
 		onBackPressedDispatcher.addCallback(this, findBackCallback)
 		imageUpload = ViewModelProvider(this)[ConnectorImageUploadState::class.java]
 		val missingRestoredCapture = restorePhotoCapture(state)
@@ -1139,6 +1225,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		reactionRemover = connector as? ConnectorReactionRemover
 		if (reactionSender != null || reactionRemover != null) adapter.onReactClicked = ::onReactClicked
 		bindReactionChipActions()
+		bindPollVoteAction()
 		adapter.editsOwnText = connector is ConnectorMessageEditor
 		if (connector?.source?.id == ConnectorSources.MATRIX_ID && textSender != null) {
 			adapter.onForwardClicked = ::onForwardMessageClicked
@@ -1158,6 +1245,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		adapter.onCopyMessageLinkClicked =
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID) ::onCopyMessageLinkClicked else null
 		adapter.onRemoveFailedClicked = ::onRemoveFailedClicked
+		adapter.pinChoice = ::pinChoice
+		adapter.onPinClicked = ::confirmPinMessage
 		bindReportAction()
 		bindDirectChatAction()
 		bindShowSenderMemberAction()
@@ -1191,6 +1280,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		list = findViewById(R.id.connectorConversationList)
 		roomRename.outcome.observe(this, ::onRoomRenamed)
+		roomRename.topicOutcome.observe(this, ::onTopicSaved)
 		layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
 		list.setLayoutManager(layoutManager)
 		list.setAdapter(adapter)
@@ -1425,6 +1515,9 @@ class ConnectorConversationActivity : BriarActivity() {
 				it.getBoolean(STATE_DOWNLOADS_LARGEST),
 			)
 		}
+		pendingCopy = state?.takeIf { it.getString(STATE_COPY_ROOM) == threadId }
+			?.getStringArrayList(STATE_COPY_IDS)
+		pinnedRestore = state?.getString(STATE_PINNED_ROOM) == threadId
 		loadMessages(isInitialOpen = true)
 		refreshRoomMutedState()
 		if (state?.getString(STATE_MEMBERS_ROOM) == threadId) {
@@ -1486,11 +1579,16 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onNewIntent(newIntent: Intent) {
 		super.onNewIntent(newIntent)
+		if (finishIfAccountCleared()) return
 		val newThreadId = newIntent.getStringExtra(THREAD_ID) ?: ""
 		val newSourceId = newIntent.getStringExtra(SOURCE_ID)
 		val switching = newSourceId != connector?.source?.id || newThreadId != threadId
 		if (switching) saveDraft()
 		if (switching) pendingUnsent.clear()
+		if (newSourceId != draftSource) {
+			sourceClear = ConnectorDraftStore.lastClear(newSourceId)
+			accountGeneration = ConnectorDraftStore.generation(this, newSourceId)
+		}
 		intent = newIntent
 		if (switching) {
 			roomGeneration++
@@ -1518,7 +1616,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			lastMentionId = null
 			activeMembersDialog?.dismiss()
 			activeMembersDialog = null
+			dismissPinnedMessages()
+			dropPinActions()
+			dropRoomSuccessor()
 			resetMentionSuggest()
+			activePollDialog?.dismiss()
 			activeReactionSendersDialog?.dismiss()
 			activeReactionSendersDialog = null
 			activeForwardDialog?.dismiss()
@@ -1540,6 +1642,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			activeDownloadedFilesDialog?.dismiss()
 			activeDownloadedFilesDialog = null
 			pendingDownloads = null
+			dismissCopySeveral()
 			restoredRows = emptyList()
 			replyAuthors.clear()
 			activeDiscardDraftDialog?.dismiss()
@@ -1547,6 +1650,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			resetRoomMuteState()
 			renamableRoomId = null
 			activeRenameDialog?.dismiss()
+			activeTopicDialog?.dismiss()
 			closeFind()
 			synchronized(unreadAnchorLock) {
 				loadOwner.invalidate()
@@ -1578,6 +1682,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			adapter.onReactClicked =
 				if (reactionSender != null || reactionRemover != null) ::onReactClicked else null
 			bindReactionChipActions()
+			bindPollVoteAction()
 			adapter.editsOwnText = connector is ConnectorMessageEditor
 			if (connector?.source?.id == ConnectorSources.MATRIX_ID && textSender != null) {
 				adapter.onForwardClicked = ::onForwardMessageClicked
@@ -1644,6 +1749,20 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal var activeDownloadedFilesDialog: AlertDialog? = null
 	private var discardDraftItem: MenuItem? = null
 	internal var activeDiscardDraftDialog: AlertDialog? = null
+	private var pinnedMessagesItem: MenuItem? = null
+	internal var activePinnedDialog: AlertDialog? = null
+	private var pinnedShown = emptyList<ConnectorConversationMessageItem>()
+	private var pinnedRequested = false
+	private var pinnedRestore = false
+	private var pinnedGeneration = 0
+	private var pinAccess:
+		Pair<ConnectorPinnedMessages.PreparedPinned, ConnectorPinnedMessages.PinState>? =
+		null
+	private var pinReadGeneration = 0
+	private var successorGeneration = 0
+	private var successorOpenGeneration = 0
+	private val pinWrites = HashSet<String>()
+	internal var activePinMessageDialog: AlertDialog? = null
 	private var pinRoomItem: MenuItem? = null
 	internal var activePinRoomDialog: AlertDialog? = null
 
@@ -1663,11 +1782,20 @@ class ConnectorConversationActivity : BriarActivity() {
 			jumpToNextMention()
 			true
 		}
+		copySeveralItem = menu.add(R.string.matrix_copy_several)
+			.setOnMenuItemClickListener {
+				showCopySeveral()
+				true
+			}
 		downloadedFilesItem = menu.add(R.string.connector_downloaded_files)
 			.setOnMenuItemClickListener {
 				showDownloadedFiles()
 				true
 			}
+		pinnedMessagesItem = menu.add(R.string.matrix_pinned_messages).setOnMenuItemClickListener {
+			showPinnedMessages()
+			true
+		}
 		exactTimesItem = menu.add(R.string.connector_show_exact_times)
 			.setCheckable(true)
 			.setOnMenuItemClickListener {
@@ -1780,6 +1908,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onSaveInstanceState(outState: Bundle) {
 		super.onSaveInstanceState(outState)
+		saveAccountGeneration(outState)
 		val stateToSave =
 			layoutManagerStateToSave(layoutManagerState, layoutManager.onSaveInstanceState())
 		outState.putParcelable(STATE_LAYOUT_MANAGER, stateToSave)
@@ -1795,6 +1924,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		outState.putBoolean(STATE_UNREAD_CAPTURED, unreadCaptured)
 		outState.putString(STATE_UNREAD_ANCHOR, unreadAnchorId)
 		outState.putString(STATE_LAST_MENTION_ID, lastMentionId)
+		if (activePinnedDialog != null || pinnedRequested || pinnedRestore) {
+			outState.putString(STATE_PINNED_ROOM, threadId)
+		}
 		activeMembersDialog?.takeIf { it.isShowing && membersSessionValid?.invoke() == true }?.let {
 			outState.putString(STATE_MEMBERS_ROOM, threadId)
 			val membersView = MemberListView.findIn(it)
@@ -1810,6 +1942,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			outState.putString(STATE_DOWNLOADS_FILTER, it.filter)
 			outState.putString(STATE_DOWNLOADS_KIND, it.kind.name)
 			outState.putBoolean(STATE_DOWNLOADS_LARGEST, it.largestFirst)
+		}
+		val copying = if (activeCopyDialog?.isShowing == true) copySelection else pendingCopy
+		copying?.let {
+			outState.putString(STATE_COPY_ROOM, threadId)
+			outState.putStringArrayList(STATE_COPY_IDS, ArrayList(it))
 		}
 		// Only the source message and filters survive, never a chosen target or confirmation.
 		val openForward = activeForwardDialog?.takeIf { it.isShowing }
@@ -1837,15 +1974,14 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	override fun onRestoreInstanceState(savedInstanceState: Bundle) {
 		// View state can be older than the stored draft, and the watcher saves over the draft.
-		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+		val sourceId = draftSource
 		val draft = ConnectorDraftStore.getDraft(sourceId, threadId)
 		val reply = ConnectorDraftStore.getReply(sourceId, threadId)
 		withoutMentionSuggest { super.onRestoreInstanceState(savedInstanceState) }
 		layoutManagerState = savedInstanceState.getParcelable(STATE_LAYOUT_MANAGER)
 		if (draft != null && draft != composeText.text?.toString()) {
 			setReplyTarget(reply)
-			ConnectorDraftStore.setDraft(sourceId, threadId, draft)
-			ConnectorDraftStore.setReply(sourceId, threadId, reply)
+			saveCurrentDraft(draft, reply)
 			restoreDraft(null)
 		}
 	}
@@ -1895,6 +2031,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun reloadOnResume() {
+		if (finishIfAccountCleared()) return
 		showRestoredDraft()
 		val returningFromBackground = consumeForegroundReturn()
 		if (connector?.isSessionExpired() == false &&
@@ -1918,7 +2055,7 @@ class ConnectorConversationActivity : BriarActivity() {
 	/** Fills an idle composer that is empty or shows the [replaced] draft (MX-277). */
 	private fun showRestoredDraft(replaced: String? = null) {
 		if (!::composeText.isInitialized || sendInFlight) return
-		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+		val sourceId = draftSource
 		val own = ConnectorDraftStore.getDraft(sourceId, threadId)
 		val shown = composeText.text?.toString().orEmpty()
 		if (shown.isEmpty() || (own != null && shown == replaced)) restoreDraft(null)
@@ -1938,10 +2075,11 @@ class ConnectorConversationActivity : BriarActivity() {
 	}
 
 	internal fun restoreDraft(state: Bundle?) {
+		if (accountCleared()) return
 		ConnectorDraftStore.addRestoreListener(draftRestoreListener)
 		ConnectorDraftStore.mergeListeners.add(unsentListener)
 		if (state == null && ::composeText.isInitialized) {
-			val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+			val sourceId = draftSource
 			// Read before replacing the text, since the watcher saves even an empty edit.
 			val draft = ConnectorDraftStore.getDraft(sourceId, threadId).orEmpty()
 			val reply = ConnectorDraftStore.getReply(sourceId, threadId)
@@ -1958,9 +2096,16 @@ class ConnectorConversationActivity : BriarActivity() {
 
 	internal fun saveDraft() {
 		if (::composeText.isInitialized && !sendInFlight) {
-			val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
-			ConnectorDraftStore.setDraft(sourceId, threadId, composeText.text?.toString())
-			ConnectorDraftStore.setReply(sourceId, threadId, replyTarget)
+			saveCurrentDraft(composeText.text?.toString(), replyTarget)
+		}
+	}
+
+	// Account cleanup runs on the setup executor. Keep the check and both writes atomic.
+	private fun saveCurrentDraft(text: String?, reply: ConnectorReplyTarget?) {
+		synchronized(ConnectorDraftStore) {
+			if (accountCleared()) return
+			ConnectorDraftStore.setDraft(draftSource, threadId, text)
+			ConnectorDraftStore.setReply(draftSource, threadId, reply)
 		}
 	}
 
@@ -2008,10 +2153,13 @@ class ConnectorConversationActivity : BriarActivity() {
 			messageState.messages.any { it.stableId == unreadAnchorId }
 		jumpToMentionItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
 			messageState.messages.any(::isLoadedMention)
+		copySeveralItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
+			messageState.messages.any { canCopyInBatch(it, threadId) }
 		downloadedFilesItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID &&
 			connector?.isEnabled() == true &&
 			hasValidThreadId(threadId) &&
 			loadedDownloadedFiles(messageState.messages, threadId).isNotEmpty()
+		pinnedMessagesItem?.isVisible = canListPinnedMessages()
 		exactTimesItem?.isVisible = connector?.source?.id == ConnectorSources.MATRIX_ID
 		exactTimesItem?.isChecked = adapter.showExactTimes
 		updateDiscardDraftItem()
@@ -2091,6 +2239,318 @@ class ConnectorConversationActivity : BriarActivity() {
 			return true
 		}
 		return super.onOptionsItemSelected(item)
+	}
+
+	private fun canListPinnedMessages(): Boolean = connector is ConnectorPinnedMessages &&
+		connector?.source?.id == ConnectorSources.MATRIX_ID &&
+		connector?.isAuthorized() == true &&
+		hasValidThreadId(threadId)
+
+	/** Reads the pinned IDs off the main thread, then lists the ones that are already loaded. */
+	internal fun showPinnedMessages() {
+		val owner = connector ?: return
+		if (!canListPinnedMessages() || pinnedRequested || activePinnedDialog != null) return
+		val room = threadId
+		val prepared = (owner as ConnectorPinnedMessages).preparePinnedMessages(room) ?: return
+		val generation = ++pinnedGeneration
+		pinnedRequested = true
+		fun finish(ids: List<String>?) = runOnUiThread {
+			if (generation != pinnedGeneration || isDestroyed) return@runOnUiThread
+			pinnedRequested = false
+			if (connector !== owner || threadId != room || !prepared.isCurrent()) {
+				return@runOnUiThread
+			}
+			when {
+				ids == null -> showPinnedToast(R.string.matrix_pinned_unavailable)
+				else -> showPinnedDialog(ids, prepared)
+			}
+		}
+		try {
+			ioExecutor.execute {
+				finish(runCatching { prepared.pinnedMessageIds() }.getOrNull())
+			}
+		} catch (_: RuntimeException) {
+			finish(null)
+		}
+	}
+
+	private fun showPinnedDialog(
+		ids: List<String>,
+		prepared: ConnectorPinnedMessages.PreparedPinned,
+	) {
+		val owner = connector
+		val room = threadId
+		fun mine(item: ConnectorConversationMessageItem) = item.localEchoStatus == null &&
+			item.connectorSource == owner?.source &&
+			item.connectorThreadId == room &&
+			item.type.isMessage
+		val shown = messageState.messages.filter(::mine).associateBy { it.connectorMessageId }
+		// Loaded rows that the ignore list hides are neither listed nor counted as not loaded.
+		val loaded = unfilteredRows.filter(::mine).map { it.connectorMessageId }.toHashSet()
+		val listed = ids.mapNotNull { shown[it] }
+		val rows = listed.take(MAX_PINNED_ROWS)
+		val notLoaded = ids.count { it !in shown && it !in loaded }
+		val notListed = listed.size - rows.size
+		val notes = listOfNotNull(
+			notListed.takeIf { it > 0 }?.let {
+				resources.getQuantityString(R.plurals.matrix_pinned_not_listed, it, it)
+			},
+			notLoaded.takeIf { it > 0 }?.let {
+				resources.getQuantityString(R.plurals.matrix_pinned_not_loaded, it, it)
+			},
+		)
+		val labels = rows.map(::formatPinnedLabel) + notes
+		val builder = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.matrix_pinned_messages)
+			.setNegativeButton(R.string.close, null)
+		if (labels.isEmpty()) {
+			builder.setMessage(R.string.matrix_pinned_none)
+		} else {
+			val adapter = object : ArrayAdapter<String>(
+				builder.context,
+				android.R.layout.simple_list_item_1,
+				labels,
+			) {
+				override fun areAllItemsEnabled() = false
+				override fun isEnabled(position: Int) = position < rows.size
+			}
+			builder.setAdapter(adapter) { _, i ->
+				val row = rows.getOrNull(i) ?: return@setAdapter
+				if (connector === owner && threadId == room && prepared.isCurrent()) {
+					jumpToPinned(row.connectorMessageId)
+				}
+			}
+		}
+		val dialog = builder.create()
+		dialog.setOnDismissListener {
+			if (activePinnedDialog === dialog) activePinnedDialog = null
+		}
+		pinnedShown = rows
+		activePinnedDialog = dialog
+		dialog.show()
+	}
+
+	private fun formatPinnedLabel(item: ConnectorConversationMessageItem): String {
+		val bidi = BidiFormatter.getInstance()
+		val raw = if (item.isOutgoing) getString(R.string.you) else normalizeHeaderText(item.sender)
+		val sender = (raw ?: normalizeHeaderText(item.senderId))
+			?.let { bidi.unicodeWrap(boundFindText(it, 40)) }
+		val body = when (item.type) {
+			ConnectorMessageType.DELETED -> getString(R.string.connector_message_deleted)
+			ConnectorMessageType.UNDECRYPTABLE -> getString(R.string.connector_message_undecryptable)
+			ConnectorMessageType.PHOTO -> getString(R.string.connector_message_photo)
+			ConnectorMessageType.STICKER -> getString(R.string.connector_message_sticker)
+			ConnectorMessageType.FILE -> downloadedFileName(item)
+			ConnectorMessageType.POLL -> item.text.takeIf { it.isNotBlank() }
+				?.let { getString(R.string.connector_message_poll_row, it) }
+				?: getString(R.string.connector_message_poll)
+			else -> item.withLocationLabel(resources).text
+		}
+		val excerpt = bidi.unicodeWrap(boundFindExcerpt(body, null))
+		return listOfNotNull(sender, excerpt).joinToString("\n")
+	}
+
+	private fun jumpToPinned(messageId: String) {
+		val index = adapter.currentList.indexOfFirst {
+			(it as? ConnectorConversationRow.Message)?.item?.connectorMessageId == messageId
+		}
+		if (index >= 0) {
+			layoutManager.scrollToPositionWithOffset(index, 0)
+		} else {
+			showPinnedToast(R.string.matrix_pinned_gone)
+		}
+	}
+
+	private fun showPinnedToast(message: Int) =
+		Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+	/** Drops an open list and any read in flight. */
+	private fun dismissPinnedMessages() {
+		pinnedGeneration++
+		pinnedRequested = false
+		pinnedRestore = false
+		activePinnedDialog?.dismiss()
+		activePinnedDialog = null
+	}
+
+	/** Re-reads permission and pins off the main thread; the latest read wins. */
+	private fun refreshPinAccess() {
+		val owner = connector
+		if (owner !is ConnectorPinnedMessages || !canListPinnedMessages()) return dropPinActions()
+		val prepared = owner.preparePinnedMessages(threadId) ?: return dropPinActions()
+		val room = threadId
+		val generation = ++pinReadGeneration
+		fun finish(state: ConnectorPinnedMessages.PinState?) = runOnUiThread {
+			if (generation != pinReadGeneration || isDestroyed) return@runOnUiThread
+			pinAccess = state
+				?.takeIf { connector === owner && threadId == room && prepared.isCurrent() }
+				?.let { prepared to it }
+		}
+		try {
+			ioExecutor.execute { finish(runCatching { prepared.pinState() }.getOrNull()) }
+		} catch (_: RuntimeException) {
+			finish(null)
+		}
+	}
+
+	/** Reads the replacement off the main thread. [open] acts on what that fresh read says. */
+	private fun refreshRoomSuccessor(open: Boolean = false) {
+		val owner = connector
+		val room = threadId
+		val prepared = (owner as? ConnectorRoomSuccessor)?.prepareRoomSuccessor(room)
+			?: return hideRoomSuccessor()
+		val generation = ++successorGeneration
+		// Counted apart, so that a timeline refresh does not discard a tap still being read.
+		val openGeneration = if (open) ++successorOpenGeneration else 0
+		fun finish(successor: ConnectorRoomSuccessor.Successor?) = runOnUiThread {
+			val latest = generation == successorGeneration
+			val opening = open && openGeneration == successorOpenGeneration
+			if (!latest && !opening || isDestroyed) return@runOnUiThread
+			if (connector !== owner || threadId != room || !prepared.isCurrent()) {
+				return@runOnUiThread hideRoomSuccessor()
+			}
+			if (latest) showRoomSuccessor(successor?.takeIf { it.roomId != room })
+			// A late result must not start an activity over whatever replaced this one.
+			if (opening && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+				successor?.let(::openRoomSuccessor)
+			}
+		}
+		try {
+			ioExecutor.execute { finish(runCatching { prepared.successor() }.getOrNull()) }
+		} catch (_: RuntimeException) {
+			finish(null)
+		}
+	}
+
+	private fun showRoomSuccessor(successor: ConnectorRoomSuccessor.Successor?) {
+		if (successor == null) return hideRoomSuccessor()
+		val openable = isOpenableSuccessor(successor)
+		findViewById<View>(R.id.connectorConversationSuccessorBar).visibility = View.VISIBLE
+		findViewById<TextView>(R.id.connectorConversationSuccessorText).setText(
+			if (openable) {
+				R.string.matrix_room_replaced
+			} else {
+				R.string.matrix_room_replaced_unavailable
+			},
+		)
+		findViewById<Button>(R.id.connectorConversationSuccessorAction).apply {
+			visibility = if (openable) View.VISIBLE else View.GONE
+			setText(
+				if (successor.joined) {
+					R.string.matrix_room_replaced_open
+				} else {
+					R.string.matrix_join_room
+				},
+			)
+			setOnClickListener { refreshRoomSuccessor(open = true) }
+		}
+	}
+
+	/** Joining needs a server name, which newer room IDs lack. Opening a joined room does not. */
+	private fun isOpenableSuccessor(successor: ConnectorRoomSuccessor.Successor): Boolean {
+		val id = successor.roomId
+		return id.length <= 255 &&
+			id.length > 1 &&
+			id.startsWith('!') &&
+			isSafeText(id) &&
+			id.none(Char::isWhitespace) &&
+			(successor.joined || isRoomJoinDestination(id))
+	}
+
+	private fun openRoomSuccessor(successor: ConnectorRoomSuccessor.Successor) {
+		val sourceId = connector?.source?.id ?: return
+		if (!isOpenableSuccessor(successor)) return
+		startActivity(
+			if (successor.joined) {
+				ConnectorConversationActivity.intent(this, sourceId, successor.roomId)
+			} else {
+				// Setup only fills in the ID; joining still takes a tap and a confirmation.
+				MatrixSetupActivity.identifierIntent(this, successor.roomId)
+			},
+		)
+	}
+
+	/** For a room switch or session loss, which also cancel a pending open. */
+	private fun dropRoomSuccessor() {
+		successorOpenGeneration++
+		hideRoomSuccessor()
+	}
+
+	private fun hideRoomSuccessor() {
+		successorGeneration++
+		findViewById<View>(R.id.connectorConversationSuccessorBar)?.visibility = View.GONE
+	}
+
+	private fun dropPinActions() {
+		pinReadGeneration++
+		pinAccess = null
+		activePinMessageDialog?.dismiss()
+		activePinMessageDialog = null
+	}
+
+	/** True offers Pin, false offers Unpin. A deleted message can only be unpinned. */
+	private fun pinChoice(item: ConnectorConversationMessageItem): Boolean? {
+		val (prepared, state) = pinAccess ?: return null
+		val id = item.connectorMessageId
+		if (!state.canPin ||
+			!prepared.isCurrent() ||
+			item.connectorThreadId != threadId ||
+			item.localEchoStatus != null ||
+			!id.startsWith("$") ||
+			id in pinWrites
+		) {
+			return null
+		}
+		val pin = id !in state.pinnedIds
+		return pin.takeUnless { it && item.type == ConnectorMessageType.DELETED }
+	}
+
+	private fun confirmPinMessage(item: ConnectorConversationMessageItem, pin: Boolean) {
+		val prepared = pinAccess?.first ?: return showPinnedToast(R.string.matrix_pin_session_lost)
+		if (isFinishing || isDestroyed || item.connectorThreadId != threadId) return
+		activePinMessageDialog?.dismiss()
+		activePinMessageDialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setMessage(if (pin) R.string.matrix_pin_confirm else R.string.matrix_unpin_confirm)
+			.setNegativeButton(R.string.cancel, null)
+			.setPositiveButton(
+				if (pin) R.string.matrix_pin_message else R.string.matrix_unpin_message,
+			) { _, _ ->
+				writePin(prepared, item.connectorThreadId, item.connectorMessageId, pin)
+			}
+			.show()
+	}
+
+	private fun writePin(
+		prepared: ConnectorPinnedMessages.PreparedPinned,
+		room: String,
+		messageId: String,
+		pin: Boolean,
+	) {
+		if (threadId != room || !prepared.isCurrent()) {
+			return showPinnedToast(R.string.matrix_pin_session_lost)
+		}
+		val deleted = messageState.messages.any {
+			it.connectorMessageId == messageId && it.type == ConnectorMessageType.DELETED
+		}
+		if (pin && deleted) return showPinnedToast(R.string.matrix_pin_deleted)
+		if (!pinWrites.add(messageId)) return
+		fun finish(result: PinResult) = runOnUiThread {
+			pinWrites.remove(messageId)
+			showPinnedToast(
+				when (result) {
+					PinResult.CHANGED -> R.string.matrix_pin_done
+					PinResult.UNCHANGED -> R.string.matrix_pin_unchanged
+					PinResult.FORBIDDEN -> R.string.matrix_pin_forbidden
+					PinResult.FAILED -> R.string.matrix_pin_failed
+					PinResult.SESSION_LOST -> R.string.matrix_pin_session_lost
+				},
+			)
+			if (!isDestroyed && threadId == room) refreshPinAccess()
+		}
+		val write = Runnable {
+			finish(runCatching { prepared.setPinned(messageId, pin) }.getOrDefault(PinResult.FAILED))
+		}
+		if (runCatching { ioExecutor.execute(write) }.isFailure) finish(PinResult.FAILED)
 	}
 
 	private fun canViewRoomMembers(): Boolean = connector is ConnectorRoomMembers &&
@@ -2356,9 +2816,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		return if (valid) start..end else null
 	}
 
+	private fun hidden(room: String, userId: String) =
+		(unsynced[room to userId] ?: 0) > android.os.SystemClock.elapsedRealtime()
+
 	private fun updateMentionSuggestions(allowLoad: Boolean = true) {
 		val range = activeMentionRange() ?: return hideMentionSuggestions(clearFailed = true)
-		mentionRoster?.let { (prepared, members) ->
+		mentionRoster?.let { (prepared, all) ->
+			val members = all.filterNot { hidden(threadId, it.first.userId) }
 			when {
 				!prepared.isCurrent() -> resetMentionSuggest()
 				members.isEmpty() -> return hideMentionSuggestions()
@@ -2551,6 +3015,14 @@ class ConnectorConversationActivity : BriarActivity() {
 			visibility = View.GONE
 		}
 		val ignore = Button(context).apply { visibility = View.GONE }
+		val remove = Button(context).apply {
+			setText(R.string.matrix_member_remove_action)
+			visibility = View.GONE
+		}
+		val ban = Button(context).apply {
+			setText(R.string.matrix_member_ban_action)
+			visibility = View.GONE
+		}
 		val scroll = ScrollView(context)
 		private val scrollContent = LinearLayout(context).apply { orientation = VERTICAL }
 		private var filterWatcher: TextWatcher? = null
@@ -2601,6 +3073,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				addView(mentionSeveral)
 				addView(directChat)
 				addView(ignore)
+				addView(remove)
+				addView(ban)
 			}
 			addView(
 				HorizontalScrollView(context).apply { addView(actions) },
@@ -2702,11 +3176,57 @@ class ConnectorConversationActivity : BriarActivity() {
 						if (displayedRows.any { it.member == row.member }) updateSelection(row.member)
 					}
 				}
-				memberRows.addView(itemView, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+				val item = withRole(itemView, row.member.role)
+				memberRows.addView(item, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 			}
 			setOptionalText(footer, footerText)
 			updateSelection(preserved)
 			scroll.scrollTo(0, 0)
+		}
+
+		/**
+		 * Shows a privileged role under the name, within that member's item. Every row is spoken
+		 * role first, so that no display name can pass for a role.
+		 */
+		private fun withRole(row: CheckedTextView, role: ConnectorRoomMembers.Role): View {
+			val (spoken, shown) = when (role) {
+				ConnectorRoomMembers.Role.ADMIN ->
+					R.string.matrix_member_spoken_admin to R.string.matrix_member_role_admin
+				ConnectorRoomMembers.Role.MODERATOR ->
+					R.string.matrix_member_spoken_moderator to R.string.matrix_member_role_moderator
+				ConnectorRoomMembers.Role.MEMBER -> R.string.matrix_member_spoken_member to null
+			}
+			row.contentDescription = context.getString(spoken, row.text)
+			if (shown == null) return row
+			val verticalPadding = row.paddingBottom
+			row.gravity = Gravity.BOTTOM
+			row.setPadding(0, verticalPadding, 0, 0)
+			val caption = TextView(context).apply {
+				setText(shown)
+				textSize = 12f
+				setTypeface(typeface, Typeface.BOLD)
+				setPadding(0, 0, 0, verticalPadding)
+				importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+			}
+			return LinearLayout(context).apply {
+				orientation = VERTICAL
+				addView(row, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+				addView(caption, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+				// A tap on the role selects the member too, and press feedback covers the whole item.
+				val feedback = row.background
+				row.background = null // First, as this clears the drawable's callback.
+				background = feedback
+				setAddStatesFromChildren(true)
+				setOnClickListener { row.performClick() }
+				isFocusable = false
+				importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+			}
+		}
+
+		/** The selectable row of each member, whether or not it has a role under it. */
+		private fun rowViews() = (0 until memberRows.childCount).map {
+			val item = memberRows.getChildAt(it)
+			item as? CheckedTextView ?: (item as LinearLayout).getChildAt(0) as CheckedTextView
 		}
 
 		val hasOnlyMember: Boolean
@@ -2720,8 +3240,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			if (memberRows.visibility != View.VISIBLE || memberRows.childCount == 0) {
 				return results.text.toString()
 			}
-			val lines = (0 until memberRows.childCount)
-				.joinToString("\n") { (memberRows.getChildAt(it) as TextView).text.toString() }
+			val lines = rowViews().joinToString("\n") { it.text.toString() }
 			return when {
 				results.visibility == View.VISIBLE && results.text.isNotEmpty() -> "${results.text}\n$lines"
 				footer.visibility == View.VISIBLE && footer.text.isNotEmpty() -> "$lines\n\n${footer.text}"
@@ -2736,8 +3255,7 @@ class ConnectorConversationActivity : BriarActivity() {
 
 		private fun updateSelection(member: ConnectorRoomMembers.Member?) {
 			selectedMember = member
-			for (index in 0 until memberRows.childCount) {
-				val rowView = memberRows.getChildAt(index) as? CheckedTextView ?: continue
+			rowViews().forEachIndexed { index, rowView ->
 				val checked = displayedRows.getOrNull(index)?.member == member
 				rowView.isChecked = checked
 				rowView.isSelected = checked
@@ -2773,6 +3291,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		val prepared = active.prepareRoomMembers(room) ?: return
 		val preparedInvite = (owner as? ConnectorRoomInviter)?.prepareRoomInvite(room)
 		val preparedIgnore = (owner as? ConnectorUserIgnorer)?.prepareUserIgnore()
+		val removal = (owner as? ConnectorRoomMemberRemover)?.prepareMemberRemoval(room)
+		val banning = (owner as? ConnectorRoomMemberBanner)?.prepareMemberBan(room)
 		val cancelled = AtomicBoolean(false)
 		val requestId = AtomicLong(0)
 		val builder = AlertDialog.Builder(this)
@@ -2794,6 +3314,9 @@ class ConnectorConversationActivity : BriarActivity() {
 		var loadedIgnored: Set<String>? = null
 		var invitePending = false
 		var ignorePending = false
+		var removable = false
+		var bannable = false
+		var removePending = false
 		var ownUserId: String? = null
 		fun directChatUserId(member: ConnectorRoomMembers.Member?): String? =
 			canonicalMemberUserId(member?.userId)?.takeIf { it != ownUserId }
@@ -2828,6 +3351,13 @@ class ConnectorConversationActivity : BriarActivity() {
 			)
 			content.ignore.visibility = if (hasIgnore) View.VISIBLE else View.GONE
 			content.ignore.isEnabled = hasIgnore && loadedIgnored != null && !ignorePending && target != null
+			content.remove.visibility = if (loadedMembers && removable) View.VISIBLE else View.GONE
+			content.remove.isEnabled =
+				!removePending &&
+				ownUserId != null &&
+				ignoreTargetId(selected) != null
+			content.ban.visibility = if (loadedMembers && bannable) View.VISIBLE else View.GONE
+			content.ban.isEnabled = content.remove.isEnabled
 			content.copyLink.visibility = if (loadedMembers) View.VISIBLE else View.GONE
 			content.copyLink.isEnabled = loadedMembers && memberLink(selected) != null
 			content.shareLink.visibility = content.copyLink.visibility
@@ -2845,6 +3375,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			mentionPicker?.dismiss()
 			activeInviteDialog?.dismiss()
 			activeIgnoreDialog?.dismiss()
+			activeRemoveDialog?.dismiss()
 			if (activeMembersDialog === dialog) activeMembersDialog = null
 		}
 		fun isSessionValid() = connector === owner &&
@@ -2875,14 +3406,16 @@ class ConnectorConversationActivity : BriarActivity() {
 						dialog.dismiss()
 						return@runOnUiThread
 					}
-					loadedPage = page
+					val shown =
+						page?.copy(members = page.members.filterNot { hidden(room, it.userId) })
+					loadedPage = shown
 					loadedIgnored = ignored
-					if (page == null) {
+					if (shown == null) {
 						content.showStatus(getString(R.string.connector_room_members_failed))
 						retryButton?.visibility = View.VISIBLE
 						retryButton?.isEnabled = true
 					} else {
-						bindMemberFilter(content, page, ownUserId, ignored.orEmpty())
+						bindMemberFilter(content, shown, ownUserId, ignored.orEmpty())
 						retryButton?.visibility = View.GONE
 						retryButton?.isEnabled = false
 					}
@@ -2910,6 +3443,8 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 				val ignored = page?.let { preparedIgnore?.takeIf { it.isCurrent() } }
 					?.let { runCatching { it.ignoredUsers() }.getOrNull() }
+				removable = page != null && runCatching { removal?.canRemove() }.getOrNull() == true
+				bannable = page != null && runCatching { banning?.canBan() }.getOrNull() == true
 				complete(page, ignored)
 			}
 			try {
@@ -3003,9 +3538,11 @@ class ConnectorConversationActivity : BriarActivity() {
 		content.invite.setOnClickListener {
 			onAction {
 				val inviter = preparedInvite?.takeUnless { invitePending } ?: return@onAction
-				openRoomInvite(inviter, loadedPage?.members.orEmpty(), ownUserId) { busy, ok ->
+				openRoomInvite(inviter, loadedPage?.members.orEmpty(), ownUserId) { busy, invited ->
 					invitePending = busy
-					if (ok && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
+					val back = invited?.let(::normalizeMatrixUserId)
+					unsynced.keys.removeAll { it.first == room && normalizeMatrixUserId(it.second) == back }
+					if (invited != null && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
 					if (dialog.isShowing) updateMemberActions(content.selectedMember)
 				}
 			}
@@ -3031,7 +3568,90 @@ class ConnectorConversationActivity : BriarActivity() {
 				}
 			}
 		}
+		fun confirmExpulsion(ban: Boolean) = onAction {
+			if (removePending) return@onAction
+			val member = content.selectedMember ?: return@onAction
+			if (ownUserId == null || ignoreTargetId(member) == null) return@onAction
+			val onState = { busy: Boolean, result: RemoveResult? ->
+				removePending = busy
+				val expiry = android.os.SystemClock.elapsedRealtime() + 60_000 // Sync catch-up.
+				if (result == RemoveResult.REMOVED) unsynced[room to member.userId] = expiry
+				val stale = result == RemoveResult.REMOVED || result == RemoveResult.NOT_MEMBER
+				if (stale) resetMentionSuggest()
+				if (stale && !cancelled.get() && dialog.isShowing && isSessionValid()) load()
+				if (!stale && dialog.isShowing) updateMemberActions(content.selectedMember)
+			}
+			if (ban) {
+				val banner = banning ?: return@onAction
+				openMemberExpelConfirm(BAN_TEXT, member, banner::isCurrent, banner::ban, onState)
+			} else {
+				val remover = removal ?: return@onAction
+				openMemberExpelConfirm(REMOVE_TEXT, member, remover::isCurrent, remover::remove, onState)
+			}
+		}
+		content.remove.setOnClickListener { confirmExpulsion(false) }
+		content.ban.setOnClickListener { confirmExpulsion(true) }
 		load()
+	}
+
+	private class ExpelText(
+		val action: Int,
+		val confirm: Int,
+		val done: Int,
+		val forbidden: Int,
+		val offline: Int,
+		val failed: Int,
+		val sessionLost: Int,
+	)
+
+	private fun openMemberExpelConfirm(
+		text: ExpelText,
+		member: Member,
+		isCurrent: () -> Boolean,
+		expel: (String) -> RemoveResult,
+		onState: (Boolean, RemoveResult?) -> Unit,
+	) {
+		val (room, owner) = threadId to connector
+		val name = listOf(member.label, member.userId).distinct().joinToString(" · ")
+		val roomName = supportActionBar?.title?.toString().orEmpty()
+		fun active() = !isFinishing && !isDestroyed && connector === owner && threadId == room
+		fun toast(res: Int) = Toast.makeText(this, getString(res, name), Toast.LENGTH_LONG).show()
+		fun onSessionLost() {
+			activeMembersDialog?.dismiss()
+			if (active()) toast(text.sessionLost)
+		}
+		fun finish(result: RemoveResult) = runOnUiThread {
+			if (!active()) return@runOnUiThread
+			if (result == RemoveResult.SESSION_LOST || !isCurrent()) {
+				return@runOnUiThread onSessionLost()
+			}
+			toast(
+				when (result) {
+					RemoveResult.REMOVED -> text.done
+					RemoveResult.NOT_MEMBER -> R.string.matrix_member_remove_not_member
+					RemoveResult.FORBIDDEN -> text.forbidden
+					RemoveResult.OFFLINE -> text.offline
+					else -> text.failed
+				},
+			)
+			onState(false, result)
+		}
+		val confirm = AlertDialog.Builder(this)
+			.setTitle(text.action)
+			.setMessage(getString(text.confirm, name, roomName))
+			.setPositiveButton(text.action, null)
+			.setNegativeButton(android.R.string.cancel, null)
+			.create()
+		activeRemoveDialog?.dismiss()
+		activeRemoveDialog = confirm
+		confirm.show()
+		confirm.getButton(DialogInterface.BUTTON_POSITIVE)?.setOnClickListener {
+			confirm.dismiss()
+			if (!active() || membersSessionValid?.invoke() != true) return@setOnClickListener onSessionLost()
+			onState(true, null)
+			fun run() = runCatching { expel(member.userId) }.getOrDefault(RemoveResult.FAILED)
+			if (runCatching { ioExecutor.execute { finish(run()) } }.isFailure) finish(RemoveResult.FAILED)
+		}
 	}
 
 	private fun confirmedIgnored() = (connector as? ConnectorUserIgnorer)?.confirmedIgnored().orEmpty()
@@ -3061,11 +3681,14 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
-	private fun applyIgnoreChange() {
+	internal fun applyIgnoreChange() {
 		if (isDestroyed) return
 		dismissFindResultsDialog()
+		dismissPinnedMessages()
 		activeDownloadedFilesDialog?.dismiss()
 		activeForwardDialog?.dismiss()
+		activeCopyDialog?.dismiss()
+		activePollDialog?.dismiss()
 		activeReactionSendersDialog?.dismiss()
 		activeDownloadNoticeDialog?.dismiss()
 		adapter.dismissMessageViews()
@@ -3147,7 +3770,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		inviter: ConnectorRoomInviter.PreparedInvite,
 		members: List<Member>,
 		ownUserId: String?,
-		onState: (Boolean, Boolean) -> Unit,
+		onState: (Boolean, String?) -> Unit,
 	) {
 		val room = threadId
 		val owner = connector
@@ -3185,7 +3808,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				else -> getString(R.string.matrix_room_invite_failed)
 			}
 			Toast.makeText(this, msg, if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
-			onState(false, ok)
+			onState(false, target.takeIf { ok })
 		}
 		val input = EditText(this).apply {
 			id = android.R.id.edit
@@ -3214,7 +3837,7 @@ class ConnectorConversationActivity : BriarActivity() {
 			show(confirm, R.string.matrix_room_invite_confirm) { cd ->
 				cd.dismiss()
 				if (!active() || membersSessionValid?.invoke() != true) return@show onSessionLost()
-				onState(true, false)
+				onState(true, null)
 				val run = Runnable {
 					val r = runCatching {
 						if (inviter.isCurrent()) inviter.invite(target) else InviteResult.SESSION_LOST
@@ -3318,6 +3941,97 @@ class ConnectorConversationActivity : BriarActivity() {
 			RenameResult.OFFLINE -> R.string.matrix_room_invite_offline
 			RenameResult.SESSION_LOST -> R.string.matrix_room_invite_session_lost
 			RenameResult.FAILED -> R.string.connector_rename_room_failed
+		}
+		Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+	}
+
+	private fun canEditTopic(): Boolean = editableTopic?.first == threadId &&
+		!roomRename.topicPending &&
+		connector is ConnectorRoomTopicEditor &&
+		connector?.isEnabled() == true &&
+		connector?.isAuthorized() == true
+
+	// Runs on ioExecutor.
+	private fun checkTopicEdit(owner: ReadOnlyConnector, room: String) {
+		if (owner !is ConnectorRoomTopicEditor) return
+		val topic = owner.prepareTopicEdit(room)?.currentTopic()
+		runOnUiThread {
+			if (isFinishing || isDestroyed || connector !== owner || threadId != room) return@runOnUiThread
+			editableTopic = topic?.let { room to it }
+			val draft = roomRename.topicDraft?.takeIf { it.first == room && topic != null }
+				?: return@runOnUiThread
+			roomRename.topicDraft = null
+			showTopicEdit(draft.second, roomRename.topicBaseline)
+		}
+	}
+
+	private fun showTopicEdit(initial: String, baseline: String = initial) {
+		if (!canEditTopic() || isFinishing || isDestroyed) return
+		val owner = connector ?: return
+		val room = threadId
+		val prepared = (owner as ConnectorRoomTopicEditor).prepareTopicEdit(room) ?: return
+		roomRename.topicBaseline = baseline
+		val input = EditText(this).apply {
+			id = android.R.id.edit
+			inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+				InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+			minLines = 3
+			maxLines = 8
+			isSaveEnabled = false
+			setText(initial)
+			setSelection(text.length)
+		}
+		val dialog = AlertDialog.Builder(this)
+			.setTitle(R.string.connector_edit_topic)
+			.setPositiveButton(android.R.string.ok, null)
+			.setNegativeButton(android.R.string.cancel, null)
+			.create()
+		val pad = (24 * resources.displayMetrics.density).toInt()
+		dialog.setView(input, pad, pad / 2, pad, 0)
+		dialog.setOnDismissListener {
+			if (activeTopicDialog === dialog) activeTopicDialog = null
+		}
+		fun submit() {
+			if (!dialog.isShowing || connector !== owner || threadId != room) return
+			val typed = input.text.toString()
+			val topic = ConnectorRoomTopicEditor.normalizeTopic(typed)
+			if (typed == baseline) return dialog.dismiss()
+			if (topic == null) {
+				input.error = getString(R.string.connector_edit_topic_too_long)
+				return
+			}
+			if (topic == ConnectorRoomTopicEditor.normalizeTopic(baseline)) return dialog.dismiss()
+			dialog.dismiss()
+			val state = roomRename
+			state.topicPending = true
+			val run = Runnable {
+				val result = prepared.setTopic(topic)
+				state.topicOutcome.postValue(ConnectorRoomRenameState.Outcome(room, topic, result))
+			}
+			if (runCatching { ioExecutor.execute(run) }.isFailure) {
+				onTopicSaved(ConnectorRoomRenameState.Outcome(room, topic, RenameResult.FAILED))
+			}
+		}
+		activeTopicDialog = dialog
+		dialog.show()
+		dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener { submit() }
+	}
+
+	private fun onTopicSaved(outcome: ConnectorRoomRenameState.Outcome?) {
+		if (outcome == null) return
+		roomRename.topicOutcome.value = null
+		roomRename.topicPending = false
+		if (outcome.roomId != threadId) return
+		if (outcome.result == RenameResult.RENAMED) {
+			editableTopic = outcome.roomId to outcome.name
+			bindRoomDetails(outcome.name, roomAlias)
+		}
+		val message = when (outcome.result) {
+			RenameResult.RENAMED -> R.string.connector_edit_topic_done
+			RenameResult.FORBIDDEN -> R.string.connector_edit_topic_forbidden
+			RenameResult.OFFLINE -> R.string.matrix_room_invite_offline
+			RenameResult.SESSION_LOST -> R.string.matrix_room_invite_session_lost
+			RenameResult.FAILED -> R.string.connector_edit_topic_failed
 		}
 		Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 	}
@@ -3561,6 +4275,8 @@ class ConnectorConversationActivity : BriarActivity() {
 		findDatePickerDialog?.dismiss()
 		findDatePickerDialog = null
 		dismissFindResultsDialog()
+		dismissPinnedMessages()
+		dropPinActions()
 		activeMembersDialog?.dismiss()
 		activeMembersDialog = null
 		activeRenameDialog?.let {
@@ -3569,7 +4285,15 @@ class ConnectorConversationActivity : BriarActivity() {
 			}
 			it.dismiss()
 		}
+		activeTopicDialog?.let {
+			if (isChangingConfigurations) {
+				val typed = it.findViewById<EditText>(android.R.id.edit)!!.text.toString()
+				roomRename.topicDraft = threadId to typed
+			}
+			it.dismiss()
+		}
 		resetMentionSuggest()
+		activePollDialog?.dismiss()
 		activeReactionSendersDialog?.dismiss()
 		activeReactionSendersDialog = null
 		activeForwardDialog?.dismiss()
@@ -3580,6 +4304,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		activeDownloadedFilesDialog = null
 		activeDiscardDraftDialog?.dismiss()
 		activeDiscardDraftDialog = null
+		dismissCopySeveral()
 		activeImageSourceDialog?.dismiss()
 		activeImageSourceDialog = null
 		if (isFinishing && ::imageUpload.isInitialized) imageUpload.clearCaptures()
@@ -3718,6 +4443,7 @@ class ConnectorConversationActivity : BriarActivity() {
 						}
 						showMessages(loadGeneration, state, EMPTY, topic, isEncrypted, memberCount, alias)
 						checkRoomRename(activeConnector, roomId)
+						checkTopicEdit(activeConnector, roomId)
 						if (isInitialOpen || result.messages.isNotEmpty()) {
 							markThreadRead(loadGeneration)
 						}
@@ -4006,10 +4732,13 @@ class ConnectorConversationActivity : BriarActivity() {
 		header.setOnClickListener {
 			if (isFinishing || isDestroyed) return@setOnClickListener
 			if (roomDetailsDialog?.isShowing == true) return@setOnClickListener
+			val editable = canEditTopic()
 			val dialog = AlertDialog.Builder(this)
 				.setTitle(R.string.connector_room_details)
 				.setMessage(message)
-				.setPositiveButton(android.R.string.ok, null)
+				.setPositiveButton(
+					if (editable) R.string.connector_edit_topic else android.R.string.ok,
+				) { _, _ -> editableTopic?.takeIf { editable }?.let { showTopicEdit(it.second) } }
 				.setNegativeButton(R.string.connector_room_copy_topic) { _, _ -> copyRoomTopic() }
 				.apply {
 					if (roomDetailsCopy != null) {
@@ -4114,10 +4843,23 @@ class ConnectorConversationActivity : BriarActivity() {
 					getString(emptyTextForState(availabilityState), sourceName),
 				)
 				submitMessageState(nextState)
+				if (availabilityState == SESSION_EXPIRED) {
+					dismissPinnedMessages()
+					dropPinActions()
+					dropRoomSuccessor()
+				} else {
+					refreshPinAccess()
+					refreshRoomSuccessor()
+				}
+				if (availabilityState == EMPTY && pinnedRestore) {
+					pinnedRestore = false
+					showPinnedMessages()
+				}
 				// A failed load keeps the request so that a retry can still find the message.
 				if (availabilityState != LOAD_FAILED) restoreForwardPicker(messageState.messages)
 				if (availabilityState == EMPTY) {
 					if (state.messages.isNotEmpty()) restoreDownloadedFiles()
+					if (state.messages.isNotEmpty()) pendingCopy?.let { showCopySeveral(it) }
 				} else if (availabilityState != LOAD_FAILED) {
 					// The session ended, so no history may return with a later one.
 					olderRows = emptyList()
@@ -4132,6 +4874,7 @@ class ConnectorConversationActivity : BriarActivity() {
 						.forEach { clearMissingCachedDownload(it.stableId) }
 					restoredRows = emptyList()
 					pendingDownloads = null
+					dismissCopySeveral()
 				}
 				if (availabilityState == SESSION_EXPIRED) {
 					lastLoadFailed = false
@@ -4351,6 +5094,16 @@ class ConnectorConversationActivity : BriarActivity() {
 		val previousStatus = messageState.visibleStatusText
 		unseenMessageIds.addAll(newIncomingMessageIds(messageState.messages, state.messages))
 		messageState = state
+		if (activePinnedDialog != null) {
+			val now = state.messages.associateBy { it.stableId }
+			if (pinnedShown.any { row ->
+					val next = now[row.stableId]
+					next == null || next.type != row.type || next.text != row.text
+				}
+			) {
+				dismissPinnedMessages()
+			}
+		}
 		timelineDiffPending = true
 		searchState = searchState.withMessages(state.messages)
 		adapter.submitList(rows) {
@@ -4456,7 +5209,11 @@ class ConnectorConversationActivity : BriarActivity() {
 			?.let { bidi.unicodeWrap(formatDateAbsolute(this, it)) }
 		val header = listOfNotNull(sender, time)
 			.reduceOrNull { a, b -> getString(R.string.connector_file_details, a, b) }
-		val rawBody = if (item.type == ConnectorMessageType.FILE) downloadedFileName(item) else item.text
+		val rawBody = when (item.type) {
+			ConnectorMessageType.FILE -> downloadedFileName(item)
+			ConnectorMessageType.POLL -> item.pollSearchText()
+			else -> item.withLocationLabel(resources).text
+		}
 		val excerpt = bidi.unicodeWrap(boundFindExcerpt(rawBody, searchState.matchRangeIn(rawBody)))
 		return listOfNotNull(header, excerpt).joinToString("\n")
 	}
@@ -4470,7 +5227,9 @@ class ConnectorConversationActivity : BriarActivity() {
 	internal fun showFindDatePicker(isEnd: Boolean): DatePickerDialog? {
 		if (!canUseMatrixFind()) return null
 		val dayStarts = messageState.messages.mapNotNull { msg ->
-			msg.dateMillis.takeIf { it > 0L }?.let { ConnectorSearchDate.fromMillis(it).toDayStartMillis() }
+			msg.dateMillis.takeIf {
+				it > 0L && msg.type.isMessage
+			}?.let { ConnectorSearchDate.fromMillis(it).toDayStartMillis() }
 		}
 		if (dayStarts.isEmpty()) return null
 		val earliest = dayStarts.min()
@@ -4964,13 +5723,15 @@ class ConnectorConversationActivity : BriarActivity() {
 		it.connectorThreadId == threadId &&
 			it.isOutgoing &&
 			it.localEchoStatus == null &&
-			it.type == ConnectorMessageType.TEXT
+			it.type == ConnectorMessageType.TEXT &&
+			!it.isLocation
 	}
 
 	private fun lastReplyableMessage() =
 		messageState.messages.lastOrNull { !it.isOutgoing && canSelectReply(it) }
 
 	private fun onSendClicked() {
+		if (finishIfAccountCleared()) return
 		val sender = textSender ?: return
 		if (sendInFlight) return
 		val composed = composeText.text?.toString().orEmpty()
@@ -4986,7 +5747,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (text.isEmpty()) return
 		sendInFlight = true
 		setComposeEnabled(false)
-		val sourceId = intent?.getStringExtra(SOURCE_ID) ?: connector?.source?.id
+		val sourceId = draftSource
 		ConnectorDraftStore.clearDraft(sourceId, threadId)
 		val sendNumber = ConnectorDraftStore.nextSend()
 		val owner = connector
@@ -5096,6 +5857,18 @@ class ConnectorConversationActivity : BriarActivity() {
 		replyParentNotice = builder.make(list, text, Snackbar.LENGTH_LONG).also { it.show() }
 	}
 
+	/** Scrolls to the thread's first message if it is loaded; never fetches history. */
+	private fun showThreadRoot(item: ConnectorConversationMessageItem) {
+		val rootId = item.threadRootId ?: return
+		val index = replyTargetRowIndex(adapter.currentList, item, rootId)
+		if (index >= 0) {
+			list.scrollToPosition(index)
+		} else {
+			Toast.makeText(this, R.string.connector_thread_root_unavailable, Toast.LENGTH_SHORT)
+				.show()
+		}
+	}
+
 	/** The event that [url] points at, if it is an event link into the open Matrix room. */
 	internal fun linkedEventId(url: String): String? {
 		if (connector?.source?.id != ConnectorSources.MATRIX_ID) return null
@@ -5154,7 +5927,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		} ?: item
 		if (!ConnectorReplyTarget.canReplyTo(resolved)) return
 		val previous = replyTarget
-		val next = ConnectorReplyTarget.from(resolved, resources)
+		val next = ConnectorReplyTarget.from(resolved.withLocationLabel(resources), resources)
 		val switched = previous != null && previous.messageId != next.messageId
 		val selectionStart = composeText.selectionStart
 		val selectionEnd = composeText.selectionEnd
@@ -5187,7 +5960,7 @@ class ConnectorConversationActivity : BriarActivity() {
 		if (!ConnectorReplyTarget.canReplyTo(loaded)) {
 			setReplyTarget(null)
 		} else {
-			val updated = ConnectorReplyTarget.from(loaded, resources)
+			val updated = ConnectorReplyTarget.from(loaded.withLocationLabel(resources), resources)
 			if (updated != currentTarget) {
 				setReplyTarget(updated)
 			}
@@ -5979,6 +6752,84 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private fun dismissCopySeveral() {
+		pendingCopy = null
+		activeCopyDialog?.dismiss()
+		activeCopyDialog = null
+	}
+
+	private fun showCopySeveral(restored: List<String> = emptyList()) {
+		if (isFinishing || isDestroyed) return
+		val room = threadId
+		val choices = messageState.messages.filter { canCopyInBatch(it, room) }
+		val selected = choices.map { it.stableId }.filterTo(linkedSetOf()) { it in restored }
+		if (selected.size < restored.size) showCopyNotice(R.string.matrix_copy_several_unticked)
+		dismissCopySeveral()
+		if (choices.isEmpty()) return
+		copySelection = selected
+		// The dialog redraws rows from this array, so a rejected tick must be cleared in it too.
+		val ticks = BooleanArray(choices.size) { choices[it].stableId in selected }
+		val dialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(R.string.matrix_copy_several)
+			.setMultiChoiceItems(
+				choices.map(::formatFindResultLabel).toTypedArray(),
+				ticks,
+			) { dialog, index, checked ->
+				val picker = dialog as AlertDialog
+				val id = choices[index].stableId
+				if (!checked) {
+					selected.remove(id)
+				} else if (selected.size < COPY_SEVERAL_MAX_MESSAGES &&
+					formatCopySeveral(choices.filter { it.stableId in selected + id }).length <=
+					COPY_SEVERAL_MAX_CHARS
+				) {
+					selected.add(id)
+				} else {
+					ticks[index] = false
+					picker.listView.setItemChecked(index, false)
+					showCopySeveralLimit()
+				}
+				picker.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = selected.isNotEmpty()
+			}
+			.setNegativeButton(android.R.string.cancel, null)
+			.setPositiveButton(R.string.matrix_copy_several_confirm) { _, _ ->
+				copyMessages(room, selected)
+			}
+			.show()
+		activeCopyDialog = dialog
+		dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = selected.isNotEmpty()
+		dialog.listView.setSelection(choices.lastIndex) // The latest are the likeliest choice.
+	}
+
+	private fun formatCopySeveral(items: List<ConnectorConversationMessageItem>): String =
+		items.joinToString("\n") { item ->
+			val sender = normalizeHeaderText(item.sender)
+				?: if (item.isOutgoing) getString(R.string.you) else item.senderId.orEmpty()
+			val body = item.text.replace(QUOTE_LINE_BREAK, "\n    ") // No forged senders.
+			val line = if (item.isEmote) "* $sender $body" else "$sender: $body"
+			if (item.dateMillis <= 0L) return@joinToString line
+			"[${ConnectorTimestampFormatter.format(item.dateMillis, Locale.getDefault())}] $line"
+		}
+
+	private fun showCopyNotice(message: Int, vararg args: Any) =
+		Toast.makeText(this, getString(message, *args), Toast.LENGTH_LONG).show()
+
+	private fun showCopySeveralLimit() =
+		showCopyNotice(R.string.matrix_copy_several_limit, COPY_SEVERAL_MAX_MESSAGES)
+
+	private fun copyMessages(room: String, ids: Set<String>) {
+		if (isFinishing || isDestroyed || threadId != room) return
+		val items = messageState.messages.filter { it.stableId in ids && canCopyInBatch(it, room) }
+		if (items.isEmpty()) return showCopyNotice(R.string.matrix_copy_several_gone)
+		val text = formatCopySeveral(items)
+		if (text.length > COPY_SEVERAL_MAX_CHARS) return showCopySeveralLimit()
+		val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+		clipboard.copySensitiveText(text)
+		if (items.size < ids.size || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+			showCopyNotice(R.string.matrix_copy_several_done, items.size, ids.size)
+		}
+	}
+
 	internal fun onCopyFileNameClicked(
 		item: ConnectorConversationMessageItem,
 		sdkInt: Int = Build.VERSION.SDK_INT,
@@ -6366,7 +7217,10 @@ class ConnectorConversationActivity : BriarActivity() {
 	private fun onDeleteMessageClicked(item: ConnectorConversationMessageItem) {
 		if (threadId.isEmpty()) return
 		// MX-058: own text messages open an edit dialog that also offers Delete when supported.
-		if (connector is ConnectorMessageEditor && item.type == ConnectorMessageType.TEXT) {
+		if (connector is ConnectorMessageEditor &&
+			item.type == ConnectorMessageType.TEXT &&
+			!item.isLocation
+		) {
 			showEditDialog(item)
 			return
 		}
@@ -6507,6 +7361,80 @@ class ConnectorConversationActivity : BriarActivity() {
 		}
 	}
 
+	private fun bindPollVoteAction() {
+		pollResponder = connector as? ConnectorPollResponder
+		adapter.onPollVoteClicked = if (pollResponder == null) null else ::onPollVoteClicked
+	}
+
+	internal fun onPollVoteClicked(item: ConnectorConversationMessageItem) {
+		val poll = item.poll?.takeIf { it.canVote } ?: return
+		val targetThreadId = item.connectorThreadId
+		val messageId = item.connectorMessageId
+		if ("$targetThreadId:$messageId" in inFlightPollVotes) return
+		val labels = poll.answers.map {
+			BidiFormatter.getInstance()
+				.unicodeWrap(ConnectorConversationAdapter.pollAnswerLabel(resources, it.text))
+		}.toTypedArray<CharSequence>()
+		activePollDialog?.dismiss()
+		activePollDialog = AlertDialog.Builder(this, R.style.BriarDialogTheme)
+			.setTitle(BidiFormatter.getInstance().unicodeWrap(item.text))
+			.setSingleChoiceItems(labels, poll.answers.indexOfFirst { it.isOwn }) { dialog, index ->
+				dialog.dismiss()
+				sendPollVote(targetThreadId, messageId, poll.answers[index].id)
+			}
+			.setNegativeButton(R.string.cancel, null)
+			.show()
+	}
+
+	private fun sendPollVote(targetThreadId: String, messageId: String, answerId: String) {
+		val responder = pollResponder ?: return
+		val sourceConnector = connector ?: return
+		if (threadId != targetThreadId) return
+		fun showFailure(retry: Boolean) {
+			if (isFinishing || isDestroyed || !::list.isInitialized) return
+			val sameRoom = threadId == targetThreadId && connector === sourceConnector
+			val expired = sameRoom && sourceConnector.isSessionExpired()
+			val builder = BriarSnackbarBuilder()
+			if (expired) {
+				builder.setAction(R.string.connector_reconnect) { launchReconnect() }
+			} else if (retry && sameRoom && sourceConnector.isAuthorized()) {
+				builder.setAction(R.string.connector_conversation_retry_refresh) {
+					sendPollVote(targetThreadId, messageId, answerId)
+				}
+			}
+			val message = if (expired) {
+				getString(R.string.connector_conversation_session_expired, sourceName)
+			} else {
+				getString(R.string.connector_poll_vote_failed)
+			}
+			reactionFailedSnackbar = builder.make(list, message, Snackbar.LENGTH_LONG)
+				.apply { show() }
+		}
+		// The poll may have ended or been edited while the answers were being picked.
+		val current = messageState.messages.firstOrNull { it.connectorMessageId == messageId }
+		if (current != null &&
+			current.poll?.takeIf { it.canVote }?.answers?.none { it.id == answerId } != false
+		) {
+			showFailure(retry = false)
+			return
+		}
+		val flightKey = "$targetThreadId:$messageId"
+		if (!inFlightPollVotes.add(flightKey)) return
+		try {
+			ioExecutor.execute {
+				val sent = try {
+					responder.sendPollResponse(targetThreadId, messageId, answerId)
+				} finally {
+					inFlightPollVotes.remove(flightKey)
+				}
+				if (!sent) runOnUiThread { showFailure(retry = true) }
+			}
+		} catch (_: RuntimeException) {
+			inFlightPollVotes.remove(flightKey)
+			showFailure(retry = true)
+		}
+	}
+
 	private fun bindReportAction() {
 		adapter.onReportClicked =
 			if (connector is ConnectorMessageReporter) ::onReportMessageClicked else null
@@ -6565,7 +7493,7 @@ class ConnectorConversationActivity : BriarActivity() {
 				it.connectorMessageId == connectorMessageId &&
 				it.localEchoStatus == null &&
 				it.type != ConnectorMessageType.DELETED
-		}?.let { ConnectorReplyTarget.from(it, resources).preview }
+		}?.let { ConnectorReplyTarget.from(it.withLocationLabel(resources), resources).preview }
 		ConnectorDeleteMessageDialogFragment
 			.newInstance(targetThreadId, connectorMessageId, preview)
 			.show(supportFragmentManager, ConnectorDeleteMessageDialogFragment.TAG)
@@ -8794,4 +9722,8 @@ class ConnectorRoomRenameState : ViewModel() {
 	var pending = false
 	var baseline = "" // Stored name when the dialog was opened.
 	var draft: Pair<String, String>? = null // Room ID and typed name.
+	val topicOutcome = MutableLiveData<Outcome?>()
+	var topicPending = false
+	var topicBaseline = ""
+	var topicDraft: Pair<String, String>? = null // Room ID and typed topic.
 }

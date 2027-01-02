@@ -1,10 +1,14 @@
 package org.briarproject.briar.android.connector
 
+import android.content.res.Resources
+import org.briarproject.briar.R
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
 import org.briarproject.briar.api.connector.ConnectorFileDownloader
+import org.briarproject.briar.api.connector.ConnectorMembershipChange
 import org.briarproject.briar.api.connector.ConnectorMessage
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorPoll
 import org.briarproject.briar.api.connector.ConnectorReplyReference
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorSource
@@ -38,6 +42,11 @@ data class ConnectorConversationMessageItem(
 	val replyReference: ConnectorReplyReference? = null,
 	val decryptionSessionId: String? = null,
 	val senderId: String? = null,
+	val membershipChange: ConnectorMembershipChange? = null,
+	val isLocation: Boolean = false,
+	val locationUri: String? = null,
+	val poll: ConnectorPoll? = null,
+	val threadRootId: String? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
@@ -75,6 +84,8 @@ data class ConnectorConversationMessageItem(
 						it.type == ConnectorMessageType.UNDECRYPTABLE ||
 						it.type == ConnectorMessageType.STICKER ||
 						it.type == ConnectorMessageType.POLL ||
+						it.type == ConnectorMessageType.CALL ||
+						it.isLocation ||
 						it.text.trim().isNotEmpty()
 				}
 				.map { from(it) }
@@ -126,7 +137,11 @@ data class ConnectorConversationMessageItem(
 					isEmote = false,
 					isHighlighted = false,
 					isNotice = false,
+					isLocation = false,
+					locationUri = null,
+					poll = null,
 					replyReference = null,
+					threadRootId = null,
 					decryptionSessionId = null,
 				)
 			}
@@ -152,6 +167,7 @@ data class ConnectorConversationMessageItem(
 				attachment = attachment,
 				isReply = isReply,
 				replyReference = base.replyReference ?: first.replyReference ?: second.replyReference,
+				threadRootId = base.threadRootId ?: first.threadRootId ?: second.threadRootId,
 				downloadState = downloadState,
 				downloadedFile = downloadedFile,
 				downloadFailureCause = downloadFailureCause,
@@ -179,12 +195,32 @@ data class ConnectorConversationMessageItem(
 				receiptState = message.receiptState,
 				sender = message.sender,
 				senderId = message.senderId,
+				membershipChange = message.membershipChange,
 				isEmote = !isDeleted && message.isEmote,
 				isHighlighted = !isDeleted && message.isHighlighted,
 				isNotice = !isDeleted && message.isNotice,
+				isLocation = !isDeleted && message.isLocation,
+				locationUri = if (isDeleted) null else message.locationUri,
+				poll = if (isDeleted) null else message.poll,
 				replyReference = if (isDeleted) null else message.replyReference,
+				threadRootId = if (isDeleted) null else message.threadRootId,
 				decryptionSessionId = if (isDeleted) null else message.decryptionSessionId,
 			)
 		}
 	}
 }
+
+/** For previews and result lists: a location without a body would otherwise show nothing. */
+internal fun ConnectorConversationMessageItem.withLocationLabel(
+	res: Resources,
+): ConnectorConversationMessageItem = if (isLocation && text.isBlank()) {
+	copy(text = res.getString(R.string.connector_message_location))
+} else {
+	this
+}
+
+/** A poll's question and answer texts, one per line, without labels or vote counts. */
+internal fun ConnectorConversationMessageItem.pollSearchText(): String =
+	(listOf(text) + poll?.answers.orEmpty().map { it.text })
+		.filter { it.isNotBlank() }
+		.joinToString("\n")

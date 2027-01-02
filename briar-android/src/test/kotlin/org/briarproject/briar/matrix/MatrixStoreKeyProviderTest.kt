@@ -4,6 +4,13 @@ import org.briarproject.bramble.api.account.AccountManager
 import org.briarproject.bramble.api.crypto.KeyStrengthener
 import org.briarproject.bramble.api.crypto.SecretKey
 import org.briarproject.bramble.api.db.DatabaseConfig
+import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.INVALID_CREDENTIALS
+import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.NONE
+import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail.SESSION_EXPIRED
+import org.briarproject.briar.api.matrix.MatrixAuthState
+import org.briarproject.briar.api.matrix.MatrixHomeserverDiscoveryClient
+import org.briarproject.briar.api.matrix.MatrixHomeserverDiscoveryClient.DiscoveryResult
+import org.briarproject.briar.matrix.MatrixAuthSessionImplTest.FakeLoginClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -199,6 +206,46 @@ class MatrixStoreKeyProviderTest {
 		assertEquals("active", File(activeConfigOnColdStart.directory, "active-sentinel").readText())
 		val secondColdStartConfig = checkNotNull(secondColdStartProvider.getStoreConfiguration())
 		assertEquals(activeStoreName, secondColdStartConfig.directory.name)
+	}
+
+	@Test
+	fun accountChangeDetectedAfterFailedReconnectOrExpiredRestore() {
+		val discovery = object : MatrixHomeserverDiscoveryClient {
+			override fun discover(serverName: String) = DiscoveryResult.Resolved("https://matrix.example.org")
+		}
+		fun signIn(client: FakeLoginClient, username: String): MatrixAuthSessionImpl {
+			val provider = ProtectedMatrixStoreConfigurationProvider(
+				config(), fakeAccountManager(), keyProvider(ByteArray(32)),
+			)
+			return MatrixAuthSessionImpl(discovery, client, provider).apply {
+				start()
+				submitHomeserver("matrix.example.org")
+				submitCredentials(username, "pass")
+				assertEquals(MatrixAuthState.READY, getSnapshot().authState)
+			}
+		}
+
+		for (username in listOf("alice", "bob")) {
+			val client = FakeLoginClient(NONE)
+			val first = signIn(client, "alice")
+			assertEquals(false, first.getSnapshot().replacedExpiredAccount)
+			first.expireSession()
+			client.result = INVALID_CREDENTIALS
+			first.submitCredentials("alice", "wrong")
+			assertEquals(INVALID_CREDENTIALS, first.getSnapshot().errorDetail)
+			first.close()
+
+			val next = signIn(FakeLoginClient(NONE), username)
+			assertEquals(username != "alice", next.getSnapshot().replacedExpiredAccount)
+			next.logout()
+		}
+		val afterLogout = signIn(FakeLoginClient(NONE), "alice")
+		assertEquals(false, afterLogout.getSnapshot().replacedExpiredAccount)
+		afterLogout.close()
+
+		val expired = MatrixLoginClient.RestoreResult.Failed(SESSION_EXPIRED, "https://matrix.example.org")
+		val replacement = signIn(FakeLoginClient(NONE, expired), "bob")
+		assertEquals(true, replacement.getSnapshot().replacedExpiredAccount)
 	}
 
 	private fun config(

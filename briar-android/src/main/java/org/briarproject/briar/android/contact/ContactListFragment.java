@@ -265,6 +265,16 @@ public class ContactListFragment extends BaseFragment
 	}
 
 	@Override
+	public boolean canToggleConnectorThreadFavourite(ConnectorInboxThreadItem item) {
+		return viewModel != null && viewModel.canToggleFavourite(item);
+	}
+
+	@Override
+	public void onToggleConnectorThreadFavourite(ConnectorInboxThreadItem item) {
+		if (viewModel != null) viewModel.toggleThreadFavourite(item);
+	}
+
+	@Override
 	public boolean canToggleConnectorThreadMute(ConnectorInboxThreadItem item) {
 		return viewModel != null && viewModel.canToggleMute(item);
 	}

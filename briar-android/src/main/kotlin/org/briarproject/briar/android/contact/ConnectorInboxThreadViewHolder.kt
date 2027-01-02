@@ -72,6 +72,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 	private val badge: TextView = view.findViewById(R.id.connectorThreadBadge)
 	private val preview: TextView = view.findViewById(R.id.connectorThreadPreview)
 	internal val unreadBadge: TextView = view.findViewById(R.id.connectorThreadUnreadBadge)
+	private val mentionMarker: TextView = view.findViewById(R.id.connectorThreadMentionMarker)
 	internal var copyMenu: PopupMenu? = null
 		private set
 	internal var discardDraftDialog: AlertDialog? = null
@@ -79,6 +80,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 	private var copyMenuRoomId: String? = null
 	private var copyMenuInvited = false
 	private var copyMenuMuted: Boolean? = null
+	private var copyMenuFavourite: Boolean? = null
 	private var copyMenuHasDraft = false
 	private var boundItem: ConnectorInboxThreadItem? = null
 
@@ -162,6 +164,8 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		canMarkRead: (ConnectorInboxThreadItem) -> Boolean,
 		onLeave: ((ConnectorInboxThreadItem) -> Unit)?,
 		canLeave: (ConnectorInboxThreadItem) -> Boolean = { onLeave != null },
+		onToggleFavourite: ((ConnectorInboxThreadItem) -> Unit)? = null,
+		canToggleFavourite: (ConnectorInboxThreadItem) -> Boolean = { onToggleFavourite != null },
 	) {
 		title.text = titleText(title.resources, item)
 		date.visibility = dateVisibility(item)
@@ -200,6 +204,14 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		} else {
 			null
 		}
+		if (matrix && !item.isInvited && item.isFavourite == true) {
+			val description = badge.contentDescription ?: badge.text
+			badge.text = badge.resources.getString(R.string.matrix_inbox_favourite_badge, badge.text)
+			badge.contentDescription = badge.resources.getString(
+				R.string.matrix_inbox_favourite_content_description,
+				description,
+			)
+		}
 		val unreadCount = item.unreadCount
 		if (!item.isInvited &&
 			item.connectorSource.id == ConnectorSources.MATRIX_ID &&
@@ -223,6 +235,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			unreadBadge.text = ""
 			unreadBadge.contentDescription = null
 		}
+		bindMentionMarker(item)
 		val previousRoomId = boundItem?.connectorThreadId
 		boundItem = item
 		val hasDraft = bindPreview(item)
@@ -239,7 +252,20 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 			canMarkRead,
 			onLeave,
 			canLeave,
+			onToggleFavourite,
+			canToggleFavourite,
 		)
+	}
+
+	/** Shown for muted rooms too: muting does not make a mention less relevant to the reader. */
+	private fun bindMentionMarker(item: ConnectorInboxThreadItem) {
+		val count = item.unreadMentionCount?.takeIf {
+			!item.isInvited && item.connectorSource.id == ConnectorSources.MATRIX_ID && it > 0
+		}
+		mentionMarker.visibility = if (count == null) View.GONE else View.VISIBLE
+		mentionMarker.contentDescription = count?.let {
+			mentionMarker.resources.getQuantityString(R.plurals.matrix_inbox_unread_mentions, it, it)
+		}
 	}
 
 	private fun bindPreview(item: ConnectorInboxThreadItem): Boolean {
@@ -307,6 +333,8 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		canMarkRead: (ConnectorInboxThreadItem) -> Boolean,
 		onLeave: ((ConnectorInboxThreadItem) -> Unit)?,
 		canLeave: (ConnectorInboxThreadItem) -> Boolean,
+		onToggleFavourite: ((ConnectorInboxThreadItem) -> Unit)?,
+		canToggleFavourite: (ConnectorInboxThreadItem) -> Boolean,
 	) {
 		val roomId = item.connectorThreadId.takeIf {
 			item.connectorSource.id == ConnectorSources.MATRIX_ID
@@ -314,6 +342,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		// An open menu must not stay anchored to a row that now shows something else
 		if (roomId != copyMenuRoomId ||
 			item.isMuted != copyMenuMuted ||
+			item.isFavourite != copyMenuFavourite ||
 			item.isInvited != copyMenuInvited ||
 			hasDraft != copyMenuHasDraft
 		) {
@@ -352,6 +381,10 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 				val muteId = if (muted) R.string.matrix_inbox_unmute else R.string.matrix_inbox_mute
 				this[muteId] = { onToggleMute(item) }
 			}
+			item.isFavourite?.takeIf { !item.isInvited && canToggleFavourite(item) }?.let {
+				val id = if (it) R.string.matrix_inbox_remove_favourite else R.string.matrix_inbox_favourite
+				this[id] = { onToggleFavourite?.invoke(item) }
+			}
 			if (matrixDraftPreview(item) != null) {
 				this[R.string.connector_discard_draft] = { showDiscardDraftDialog(item) }
 			}
@@ -378,6 +411,7 @@ class ConnectorInboxThreadViewHolder(view: View) : RecyclerView.ViewHolder(view)
 		copyMenuRoomId = item.connectorThreadId
 		copyMenuInvited = item.isInvited
 		copyMenuMuted = item.isMuted
+		copyMenuFavourite = item.isFavourite
 		copyMenuHasDraft = R.string.connector_discard_draft in actions
 		popup.show()
 	}

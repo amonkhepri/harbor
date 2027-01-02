@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_edit_topic">Edit topic</string>
+	<string name="connector_edit_topic_too_long">This topic is too long.</string>
+	<string name="connector_edit_topic_done">Topic updated</string>
+	<string name="connector_edit_topic_forbidden">You do not have permission to change the topic.</string>
+	<string name="connector_edit_topic_failed">Could not change the topic. Try again.</string>
+</resources>

@@ -42,6 +42,21 @@
 			android:text="@string/matrix_copy_homeserver"
 			android:visibility="gone" />
 		<EditText
+			android:id="@+id/matrixDisplayName"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:hint="@string/matrix_display_name"
+			android:inputType="textPersonName"
+			android:imeOptions="actionDone"
+			android:singleLine="true"
+			android:visibility="gone" />
+		<Button
+			android:id="@+id/matrixChangeDisplayName"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_change_display_name"
+			android:visibility="gone" />
+		<EditText
 			android:id="@+id/matrixHomeserver"
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
@@ -109,6 +124,36 @@
 			android:text="@string/matrix_join_room"
 			android:visibility="gone" />
 		<EditText
+			android:id="@+id/matrixDirectoryQuery"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:hint="@string/matrix_directory_query"
+			android:inputType="textNoSuggestions"
+			android:imeOptions="actionSearch|flagNoPersonalizedLearning"
+			android:importantForAutofill="no"
+			android:maxLength="100"
+			android:saveEnabled="false"
+			android:singleLine="true"
+			android:visibility="gone" />
+		<Button
+			android:id="@+id/matrixDirectorySearch"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_directory_search"
+			android:visibility="gone" />
+		<TextView
+			android:id="@+id/matrixDirectoryStatus"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:accessibilityLiveRegion="polite"
+			android:visibility="gone" />
+		<LinearLayout
+			android:id="@+id/matrixDirectoryResults"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:orientation="vertical"
+			android:visibility="gone" />
+		<EditText
 			android:id="@+id/matrixGroupName"
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
@@ -132,6 +177,23 @@
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
 			android:text="@string/matrix_recovery_unavailable"
+			android:visibility="gone" />
+		<EditText
+			android:id="@+id/matrixRecoveryKey"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:hint="@string/matrix_recovery_key"
+			android:importantForAutofill="no"
+			android:saveEnabled="false"
+			android:inputType="textPassword"
+			android:imeOptions="actionGo|flagNoExtractUi|flagNoPersonalizedLearning"
+			android:singleLine="true"
+			android:visibility="gone" />
+		<Button
+			android:id="@+id/matrixRecoverKeys"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_recover_keys"
 			android:visibility="gone" />
 		<Button
 			android:id="@+id/matrixVerifyDevice"
@@ -169,6 +231,12 @@
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
 			android:text="@string/cancel"
+			android:visibility="gone" />
+		<Button
+			android:id="@+id/matrixMarkAllRead"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:text="@string/matrix_mark_all_read"
 			android:visibility="gone" />
 		<Button
 			android:id="@+id/matrixSignOut"

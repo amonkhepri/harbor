@@ -5,6 +5,8 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.contact.MatrixPostedNotifications
+import org.briarproject.briar.api.connector.ConnectorReadMarker.PreparedMarkAllRead
+import org.briarproject.briar.api.connector.ConnectorRoomDirectory
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -40,6 +42,13 @@ internal fun connectedHomeserverUrl(snapshot: MatrixAuthSession.Snapshot?): Stri
 internal fun signedInUserId(snapshot: MatrixAuthSession.Snapshot?): String? =
 	snapshot?.takeIf { setupStep(it) == MatrixSetupStep.READY }?.userId?.takeIf { it.isNotBlank() }
 
+/** The last submitted directory search. [rooms] is null while searching or after a failure. */
+internal data class MatrixDirectoryState(
+	val query: String = "",
+	val searching: Boolean = false,
+	val rooms: List<ConnectorRoomDirectory.Entry>? = null,
+)
+
 internal data class MatrixSetupState(
 	val snapshot: MatrixAuthSession.Snapshot? = null,
 	val busy: Boolean = false,
@@ -50,6 +59,10 @@ internal data class MatrixSetupState(
 	val started: Boolean = false,
 	val roomJoined: Boolean = false,
 	val openedRoomId: String? = null,
+	val displayNameChanged: Boolean? = null,
+	val keysRecovered: Boolean? = null,
+	val markingAllRead: Boolean = false,
+	val markedAllRead: Boolean? = null,
 	val deviceTrustState: MatrixDeviceTrustState = MatrixDeviceTrustState.UNVERIFIED,
 	val verificationState: MatrixVerificationState = MatrixVerificationState.Idle,
 )
@@ -62,9 +75,16 @@ internal class MatrixSetupViewModel(
 		androidx.arch.core.executor.ArchTaskExecutor.getInstance().postToMainThread(command)
 	},
 	private val onSignOut: () -> Unit = {},
+	private val prepareMarkAllRead: () -> PreparedMarkAllRead? = { null },
+	private val prepareDirectorySearch: () -> ConnectorRoomDirectory.PreparedSearch? = { null },
+	private val searchExecutor: Executor = executor,
+	private val appContext: android.content.Context? = null,
 ) : ViewModel() {
 	private val mutableState = MutableLiveData(MatrixSetupState())
 	val state: LiveData<MatrixSetupState> = mutableState
+	private val mutableDirectory = MutableLiveData(MatrixDirectoryState())
+	val directory: LiveData<MatrixDirectoryState> = mutableDirectory
+	private val directoryAttempt = AtomicLong(0)
 
 	@Volatile
 	private var verificationHandle: MatrixVerificationSessionHandle? = null
@@ -83,7 +103,7 @@ internal class MatrixSetupViewModel(
 	fun submitCredentials(username: String, password: String) {
 		if (currentStep() != MatrixSetupStep.CREDENTIALS) return
 		// Credentials live only in this in-flight action, never in observable or saved state.
-		runAction { session.submitCredentials(username.trim(), password) }
+		runAction(signingIn = true) { session.submitCredentials(username.trim(), password) }
 	}
 
 	fun changeHomeserver() {
@@ -124,12 +144,74 @@ internal class MatrixSetupViewModel(
 		runAction(joiningRoom = true) { check(join?.invoke() == true) }
 	}
 
+	/** Apart from [state] and its serial [executor]: a slow search must not delay anything. */
+	fun searchDirectory(query: String) {
+		val trimmed = query.trim()
+		val ready = state.value?.busy != true && currentStep() == MatrixSetupStep.READY
+		if (!enabled || trimmed.isEmpty() || !ready) return
+		val attempt = directoryAttempt.incrementAndGet()
+		val prepared = runCatching { prepareDirectorySearch() }.getOrNull()
+		mutableDirectory.value = MatrixDirectoryState(trimmed, searching = true)
+		try {
+			searchExecutor.execute {
+				if (directoryAttempt.get() != attempt) return@execute
+				// Failures are not logged: they may repeat the query.
+				val rooms = runCatching { prepared?.search(trimmed, DIRECTORY_LIMIT) }.getOrNull()
+				val snapshot = runCatching { session.getSnapshot() }.getOrNull()
+				mainExecutor.execute {
+					if (directoryAttempt.get() != attempt) return@execute
+					mutableDirectory.value = MatrixDirectoryState(trimmed, rooms = rooms)
+					// A search that found the session gone must leave the signed-in screen.
+					if (snapshot != null && setupStep(snapshot) != MatrixSetupStep.READY) {
+						mutableState.value = state.value?.copy(snapshot = snapshot)
+					}
+				}
+			}
+		} catch (_: RuntimeException) {
+			mutableDirectory.value = MatrixDirectoryState(trimmed)
+		}
+	}
+
+	fun clearDirectorySearch() {
+		directoryAttempt.incrementAndGet()
+		val none = MatrixDirectoryState()
+		if (directory.value != none) mutableDirectory.value = none
+	}
+
 	fun createGroup(name: String) {
 		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
 		val create = runCatching { session.prepareCreateGroup(name) }.getOrNull()
 		var createdRoomId: String? = null
 		runAction(creatingGroup = true, openingRoomId = { createdRoomId }) {
 			createdRoomId = checkNotNull(create?.invoke())
+		}
+	}
+
+	fun changeDisplayName(name: String) {
+		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
+		val change = runCatching { session.prepareDisplayNameChange(name) }.getOrNull()
+		var changed = false
+		// A refused change is not thrown, so the snapshot is re-read and shows an expired session.
+		runAction(displayName = { changed }) { changed = change?.invoke() == true }
+	}
+
+	fun recoverKeys(recoveryKey: String) {
+		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
+		// The key lives only in this prepared call, never in observable or saved state.
+		val recover = runCatching { session.prepareKeyRecovery(recoveryKey) }.getOrNull()
+		var recovered = false
+		runAction(keyRecovery = { recovered }) { recovered = recover?.invoke() == true }
+	}
+
+	fun markAllRead() {
+		if (!enabled || state.value?.busy == true || currentStep() != MatrixSetupStep.READY) return
+		val prepared = runCatching { prepareMarkAllRead() }.getOrNull()
+		var marked = false
+		runAction(markAllRead = { marked }) {
+			marked = prepared?.markAllRead { roomId ->
+				// On the main thread, so it cannot interleave with a pending alert post.
+				mainExecutor.execute { MatrixPostedNotifications.cancel(roomId) }
+			} == true
 		}
 	}
 
@@ -297,23 +379,31 @@ internal class MatrixSetupViewModel(
 
 	fun logout(confirmed: Boolean) {
 		if (!confirmed || currentStep() != MatrixSetupStep.READY) return
+		clearDirectorySearch()
 		verificationAttempt.incrementAndGet()
 		val handle = verificationHandle
 		verificationHandle = null
 		runAction(reconcileLogoutFailure = true) {
+			var loggedOut = false
 			try {
 				handle?.cancel()
 				session.logout()
-				// On the main thread, so it cannot interleave with a pending alert post.
-				mainExecutor.execute { MatrixPostedNotifications.cancelAll() }
+				loggedOut = true
 			} finally {
-				onSignOut()
-				ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID)
+				clearAccountData(cancelAlerts = loggedOut)
 			}
 		}
 	}
 
+	private fun clearAccountData(cancelAlerts: Boolean = true) {
+		ConnectorDraftStore.clearSource(ConnectorSources.MATRIX_ID, appContext)
+		// On the main thread, so it cannot interleave with a pending alert post.
+		if (cancelAlerts) mainExecutor.execute { MatrixPostedNotifications.cancelAll() }
+		onSignOut()
+	}
+
 	public override fun onCleared() {
+		directoryAttempt.incrementAndGet()
 		verificationAttempt.incrementAndGet()
 		verificationHandle?.cancel()
 		verificationHandle = null
@@ -325,9 +415,13 @@ internal class MatrixSetupViewModel(
 	private fun runAction(
 		reconcileLogoutFailure: Boolean = false,
 		startingSession: Boolean = false,
+		signingIn: Boolean = false,
 		joiningRoom: Boolean = false,
 		openingRoomId: (() -> String?)? = null,
 		creatingGroup: Boolean = false,
+		displayName: (() -> Boolean)? = null,
+		markAllRead: (() -> Boolean)? = null,
+		keyRecovery: (() -> Boolean)? = null,
 		action: () -> Unit,
 	) {
 		if (!enabled || state.value?.busy == true) return
@@ -344,6 +438,10 @@ internal class MatrixSetupViewModel(
 				roomJoined = false,
 				groupFailed = false,
 				openedRoomId = null,
+				displayNameChanged = null,
+				keysRecovered = null,
+				markingAllRead = markAllRead != null,
+				markedAllRead = null,
 			)
 		try {
 			executor.execute {
@@ -360,12 +458,16 @@ internal class MatrixSetupViewModel(
 						LOG.warning("Matrix setup failed: step=$step detail=${snapshot.errorDetail}")
 					}
 					val ready = !reconcileLogoutFailure && setupStep(snapshot) == MatrixSetupStep.READY
+					if (signingIn && ready && snapshot.replacedExpiredAccount) clearAccountData()
 					val keepVerification = ready && previous.snapshot?.authState == MatrixAuthState.READY
 					MatrixSetupState(
 						snapshot,
 						started = true,
 						roomJoined = joiningRoom,
 						openedRoomId = openingRoomId?.invoke(),
+						displayNameChanged = displayName?.invoke(),
+						markedAllRead = markAllRead?.invoke(),
+						keysRecovered = keyRecovery?.invoke(),
 						deviceTrustState = when {
 							!ready -> MatrixDeviceTrustState.UNVERIFIED
 							!keepVerification -> trust ?: MatrixDeviceTrustState.UNVERIFIED
@@ -405,7 +507,12 @@ internal class MatrixSetupViewModel(
 						failureState(
 							current.copy(started = stillStarted),
 							directChatFailed = openingRoomId != null,
-						).copy(groupFailed = creatingGroup)
+						).copy(
+							groupFailed = creatingGroup,
+							displayNameChanged = displayName?.let { false },
+							markedAllRead = markAllRead?.let { false },
+							keysRecovered = keyRecovery?.let { false },
+						)
 					}
 				}
 				mutableState.postValue(result)
@@ -427,7 +534,13 @@ internal class MatrixSetupViewModel(
 			mutableState.value = failureState(
 				stateToFail,
 				directChatFailed = openingRoomId != null,
-			).copy(logoutFailed = reconcileLogoutFailure, groupFailed = creatingGroup)
+			).copy(
+				logoutFailed = reconcileLogoutFailure,
+				groupFailed = creatingGroup,
+				displayNameChanged = displayName?.let { false },
+				markedAllRead = markAllRead?.let { false },
+				keysRecovered = keyRecovery?.let { false },
+			)
 		}
 	}
 
@@ -453,6 +566,7 @@ internal class MatrixSetupViewModel(
 		)
 
 	private companion object {
+		const val DIRECTORY_LIMIT = 20
 		val LOG: Logger = Logger.getLogger(MatrixSetupViewModel::class.java.name)
 	}
 }

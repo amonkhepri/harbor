@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_mark_all_read">Mark all Matrix rooms read</string>
+	<string name="matrix_mark_all_read_confirmation">Mark every Matrix room as read? This cannot be undone.</string>
+	<string name="matrix_marking_all_read">Marking Matrix rooms read…</string>
+	<string name="matrix_all_read">All Matrix rooms marked read</string>
+	<string name="matrix_mark_all_read_failed">Some Matrix rooms could not be marked read. Try again.</string>
+</resources>

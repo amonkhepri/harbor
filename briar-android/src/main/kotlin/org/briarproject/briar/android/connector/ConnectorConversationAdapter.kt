@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.res.Resources
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -36,6 +37,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
 import androidx.core.os.ConfigurationCompat
+import androidx.core.text.BidiFormatter
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
@@ -46,8 +48,10 @@ import org.briarproject.briar.R
 import org.briarproject.briar.android.matrix.isDirectChatUserId
 import org.briarproject.briar.android.util.UiUtils.formatDate
 import org.briarproject.briar.android.util.UiUtils.formatDateFull
+import org.briarproject.briar.api.connector.ConnectorMembershipChange
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorPoll
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorSources
 import java.util.Calendar
@@ -91,6 +95,10 @@ internal class ConnectorConversationAdapter(
 	/** Tapping an own reaction chip withdraws it; null without that capability. */
 	var onReactionRemoveClicked: ((ConnectorConversationMessageItem, String) -> Unit)? = null
 
+	/** Opens the answer picker of an open single-choice poll; null without that capability. */
+	var onPollVoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+	var onThreadLabelClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+
 	/** Sees each opened sender list and may later supply labels keyed by sender ID. */
 	var onReactionSendersShown: ((AlertDialog, (Map<String, String>) -> Unit) -> Unit)? = null
 
@@ -105,6 +113,10 @@ internal class ConnectorConversationAdapter(
 
 	/** Reports an incoming message to the homeserver; null without that capability. */
 	var onReportClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+
+	/** Asked at long press: true offers Pin, false offers Unpin, null offers neither. */
+	var pinChoice: ((ConnectorConversationMessageItem) -> Boolean?)? = null
+	var onPinClicked: ((ConnectorConversationMessageItem, Boolean) -> Unit)? = null
 
 	/** Read at each day separator bind to decide Today and Yesterday; replaced in tests. */
 	var clock: () -> Long = System::currentTimeMillis
@@ -153,7 +165,11 @@ internal class ConnectorConversationAdapter(
 	}
 
 	override fun getItemViewType(position: Int): Int = when (getItem(position)) {
-		is ConnectorConversationRow.Message -> VIEW_TYPE_MESSAGE
+		is ConnectorConversationRow.Message -> if (isEventLine(position)) {
+			VIEW_TYPE_EVENT
+		} else {
+			VIEW_TYPE_MESSAGE
+		}
 		is ConnectorConversationRow.DaySeparator,
 		ConnectorConversationRow.NewMessages,
 		-> VIEW_TYPE_DAY_SEPARATOR
@@ -169,6 +185,11 @@ internal class ConnectorConversationAdapter(
 
 	override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
 		val inflater = LayoutInflater.from(parent.context)
+		if (viewType == VIEW_TYPE_EVENT) {
+			return EventLineViewHolder(
+				inflater.inflate(R.layout.list_item_connector_day_separator, parent, false),
+			)
+		}
 		if (viewType == VIEW_TYPE_DAY_SEPARATOR) {
 			return DaySeparatorViewHolder(
 				inflater.inflate(R.layout.list_item_connector_day_separator, parent, false),
@@ -199,7 +220,14 @@ internal class ConnectorConversationAdapter(
 		}
 	}
 
+	private fun isEventLine(position: Int): Boolean =
+		(getItem(position) as? ConnectorConversationRow.Message)?.item?.type?.isMessage == false
+
 	override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+		if (holder is EventLineViewHolder) {
+			holder.bind((getItem(position) as ConnectorConversationRow.Message).item)
+			return
+		}
 		when (val row = getItem(position)) {
 			is ConnectorConversationRow.Message -> (holder as MessageViewHolder).let {
 				it.onReplyClicked = onReplyClicked
@@ -213,6 +241,7 @@ internal class ConnectorConversationAdapter(
 				}
 				it.editsOwnText = editsOwnText
 				it.onReplyPreviewClicked = onReplyPreviewClicked
+				it.onThreadLabelClicked = onThreadLabelClicked
 				it.onLinkClicked = onLinkClicked
 				it.onLinkLongClicked = onLinkLongClicked
 				it.onCopyClicked = onCopyClicked
@@ -227,10 +256,18 @@ internal class ConnectorConversationAdapter(
 				it.onShowSenderMemberClicked = onShowSenderMemberClicked
 				it.onForwardClicked = onForwardClicked
 				it.onReportClicked = onReportClicked
+				it.pinChoice = pinChoice
+				it.onPinClicked = onPinClicked
 				it.onSaveCopyClicked = onSaveCopyClicked
 				it.onExpandToggleClicked = ::toggleExpanded
 				val highlightRange = searchHighlight?.takeIf { mark -> mark.rowId == row.rowId }?.range
 				it.bind(row.item, isExpanded(row.item), showExactTimes, highlightRange)
+				val vote = holder.itemView.findViewById<View>(R.id.connectorPollVote)
+				val voteAction = onPollVoteClicked?.takeIf { row.item.poll?.canVote == true }
+				vote.visibility = if (voteAction == null) View.GONE else View.VISIBLE
+				vote.setOnClickListener(
+					voteAction?.let { action -> View.OnClickListener { action(row.item) } },
+				)
 				val retry = holder.itemView.findViewById<View>(R.id.connectorDecryptRetry)
 				retry.visibility = if (row.item.type == ConnectorMessageType.UNDECRYPTABLE &&
 					!row.item.decryptionSessionId.isNullOrBlank() &&
@@ -260,9 +297,46 @@ internal class ConnectorConversationAdapter(
 	override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
 		(holder as? MessageViewHolder)?.let {
 			it.itemView.findViewById<View>(R.id.connectorDecryptRetry).setOnClickListener(null)
+			it.itemView.findViewById<View>(R.id.connectorPollVote).setOnClickListener(null)
 			it.recycle()
 		}
 		super.onViewRecycled(holder)
+	}
+
+	/** A compact line for a membership change or a call. */
+	class EventLineViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+		private val label: TextView = itemView.findViewById(R.id.connectorDaySeparatorText)
+
+		fun bind(item: ConnectorConversationMessageItem) {
+			if (item.type == ConnectorMessageType.CALL) {
+				label.text = callLabel(item)
+				return
+			}
+			val change = when (item.membershipChange) {
+				ConnectorMembershipChange.JOINED -> R.string.connector_membership_joined
+				ConnectorMembershipChange.LEFT -> R.string.connector_membership_left
+				ConnectorMembershipChange.INVITED -> R.string.connector_membership_invited
+				ConnectorMembershipChange.REMOVED -> R.string.connector_membership_removed
+				null -> null
+			}
+			label.text = change?.let {
+				itemView.context.getString(it, BidiFormatter.getInstance().unicodeWrap(item.text))
+			}
+		}
+
+		private fun callLabel(item: ConnectorConversationMessageItem): String {
+			val context = itemView.context
+			val sender = if (item.isOutgoing) {
+				context.getString(R.string.you)
+			} else {
+				BidiFormatter.getInstance().unicodeWrap(item.sender ?: item.senderId.orEmpty())
+			}
+			return context.getString(
+				R.string.connector_call_row,
+				sender,
+				formatDate(context, item.dateMillis),
+			)
+		}
 	}
 
 	class DaySeparatorViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -298,6 +372,7 @@ internal class ConnectorConversationAdapter(
 			this(itemView, onDeleteClicked, null, null, null, null, false, null, null, null, null)
 
 		var onReplyPreviewClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var onThreadLabelClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onCopyQuoteClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onRemoveFailedClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		var onCopyFileNameClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
@@ -312,6 +387,8 @@ internal class ConnectorConversationAdapter(
 		var onShowSenderMemberClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
 		internal var latestPopupMenu: PopupMenu? = null
 		var onReportClicked: ((ConnectorConversationMessageItem) -> Unit)? = null
+		var pinChoice: ((ConnectorConversationMessageItem) -> Boolean?)? = null
+		var onPinClicked: ((ConnectorConversationMessageItem, Boolean) -> Unit)? = null
 		internal var onMessageViewShown: ((() -> Unit) -> AutoCloseable)? = null
 		var onLinkClicked: ((String) -> Unit)? = null
 		var onLinkLongClicked: ((String) -> Unit)? = null
@@ -319,6 +396,7 @@ internal class ConnectorConversationAdapter(
 		private val sender: TextView =
 			itemView.findViewById(R.id.connectorMessageSender)
 		private val replyPreview: TextView = itemView.findViewById(R.id.connectorReplyPreview)
+		private val threadLabel: TextView = itemView.findViewById(R.id.connectorThreadLabel)
 		private val text: TextView =
 			itemView.findViewById(R.id.connectorMessageText)
 		private val expandToggle: Button =
@@ -376,6 +454,9 @@ internal class ConnectorConversationAdapter(
 			replyPreview.setOnClickListener(null)
 			replyPreview.text = ""
 			replyPreview.visibility = View.GONE
+			threadLabel.setOnClickListener(null)
+			threadLabel.isClickable = false
+			threadLabel.visibility = View.GONE
 			text.movementMethod = null
 			text.isFocusable = false
 			text.isClickable = false
@@ -415,6 +496,12 @@ internal class ConnectorConversationAdapter(
 					}
 				},
 			)
+			val inThread = item.threadRootId != null
+			threadLabel.visibility = if (inThread) View.VISIBLE else View.GONE
+			threadLabel.setOnClickListener(
+				if (inThread) View.OnClickListener { onThreadLabelClicked?.invoke(item) } else null,
+			)
+			threadLabel.isClickable = inThread
 			thumbnailCancellation?.cancel()
 			thumbnailCancellation = null
 			boundThreadId = item.connectorThreadId
@@ -508,21 +595,33 @@ internal class ConnectorConversationAdapter(
 					item.text
 				}
 			}
-			val noticeText = if (item.isNotice && item.type == ConnectorMessageType.TEXT) {
-				text.resources.getString(R.string.connector_message_notice, messageText)
-			} else {
-				messageText
+
+			// Row labels around the body; also used to find where the body starts.
+			fun decorate(body: String): String {
+				val noticeText = if (item.isLocation && item.type == ConnectorMessageType.TEXT) {
+					if (item.text.isBlank()) {
+						text.resources.getString(R.string.connector_message_location)
+					} else {
+						text.resources.getString(R.string.connector_message_location_row, body)
+					}
+				} else if (item.isNotice && item.type == ConnectorMessageType.TEXT) {
+					text.resources.getString(R.string.connector_message_notice, body)
+				} else {
+					body
+				}
+				val replyText = if (item.isReply) {
+					text.resources.getString(R.string.connector_message_reply, noticeText)
+				} else {
+					noticeText
+				}
+				return if (item.isEdited) {
+					text.resources.getString(R.string.connector_message_edited, replyText)
+				} else {
+					replyText
+				}
 			}
-			val replyText = if (item.isReply) {
-				text.resources.getString(R.string.connector_message_reply, noticeText)
-			} else {
-				noticeText
-			}
-			val decoratedText = if (item.isEdited) {
-				text.resources.getString(R.string.connector_message_edited, replyText)
-			} else {
-				replyText
-			}
+			// Appended after the row labels, so "(edited)" stays with the question.
+			val decoratedText = decorate(messageText) + pollAnswerLines(text.resources, item.poll)
 			val showChips = item.connectorSource == ConnectorSources.MATRIX &&
 				item.reactions.any { it.senderIds.isNotEmpty() || it.isOwn }
 			clearReactionChips()
@@ -688,7 +787,8 @@ internal class ConnectorConversationAdapter(
 			} else {
 				defaultTypeface
 			}
-			val bodyStart = text.text.indexOf(messageText)
+			// Not the first occurrence of the body: a row label may contain the same letters.
+			val bodyStart = decorate("\u0000").indexOf('\u0000')
 			if (highlightRange != null && bodyStart >= 0 && highlightRange.last < item.text.length) {
 				// Emotes prefix the actor inside messageText; the other decorations wrap around it.
 				val offset = bodyStart + messageText.length - item.text.length
@@ -788,7 +888,12 @@ internal class ConnectorConversationAdapter(
 				itemView.isClickable = false
 			}
 			val canReply = onReplyClicked != null && ConnectorReplyTarget.canReplyTo(item)
-			val canCopy = onCopyClicked != null && item.type == ConnectorMessageType.TEXT
+			// A location may arrive without any body, leaving nothing to copy or forward.
+			val blankLocation = item.isLocation && item.text.isBlank()
+			val canCopy = onCopyClicked != null &&
+				item.type == ConnectorMessageType.TEXT &&
+				!blankLocation
+			val mapUri = ConnectorMessageLinks.locationMapUri(item)
 			clearMessageActions()
 			if (item.type == ConnectorMessageType.TEXT && canReply) {
 				addMessageAction(R.string.connector_conversation_reply) {
@@ -798,6 +903,11 @@ internal class ConnectorConversationAdapter(
 			if (canCopy) {
 				addMessageAction(R.string.connector_conversation_copy_text) {
 					onCopyClicked?.invoke(item)
+				}
+			}
+			if (mapUri != null) {
+				addMessageAction(R.string.connector_message_open_in_maps) {
+					ConnectorMessageLinks.showLinkDialog(itemView, mapUri)
 				}
 			}
 			itemView.setOnLongClickListener {
@@ -810,6 +920,7 @@ internal class ConnectorConversationAdapter(
 				val canReact = onReactClicked != null && acceptsReactions(item)
 				val canCopyQuote = onCopyQuoteClicked != null && canCopyAsQuote(item)
 				val canForward = onForwardClicked != null &&
+					!blankLocation &&
 					(item.type == ConnectorMessageType.TEXT || canForwardAttachment(item))
 				val canShare = onShareTextClicked != null && canShareText(item)
 				val canSaveCopy = onSaveCopyClicked != null &&
@@ -843,6 +954,7 @@ internal class ConnectorConversationAdapter(
 					canCopySenderId &&
 					isDirectChatUserId(item.senderId.orEmpty())
 				val canReport = onReportClicked != null && !item.isOutgoing && canCopyMessageLink(item)
+				val pin = if (onPinClicked != null) pinChoice?.invoke(item) else null
 				val actionCount =
 					(if (canDelete) 1 else 0) +
 						(if (canReply) 1 else 0) +
@@ -860,7 +972,9 @@ internal class ConnectorConversationAdapter(
 						(if (canStartDirectChat) 1 else 0) +
 						(if (canShowSenderMember) 1 else 0) +
 						(if (canRemoveFailed) 1 else 0) +
-						(if (canReport) 1 else 0)
+						(if (canReport) 1 else 0) +
+						(if (pin != null) 1 else 0) +
+						(if (mapUri != null) 1 else 0)
 				when {
 					// Removal always goes through the menu so a long press alone drops nothing.
 					actionCount > 1 || canRemoveFailed || canReport ->
@@ -885,6 +999,8 @@ internal class ConnectorConversationAdapter(
 							canStartDirectChat = canStartDirectChat,
 							canShowSenderMember = canShowSenderMember,
 							canReport = canReport,
+							mapUri = mapUri,
+							pin = pin,
 						)
 					canDelete -> onDeleteClicked?.invoke(item)
 					canReply -> onReplyClicked?.invoke(item)
@@ -899,6 +1015,8 @@ internal class ConnectorConversationAdapter(
 					canCopyMessageLink -> onCopyMessageLinkClicked?.invoke(item)
 					canFindFromSender -> onFindFromSenderClicked?.invoke(item)
 					canCopySenderId -> item.senderId?.let { copySenderId(it) }
+					mapUri != null -> ConnectorMessageLinks.showLinkDialog(itemView, mapUri)
+					pin != null -> onPinClicked?.invoke(item, pin)
 				}
 				actionCount > 0
 			}
@@ -907,6 +1025,7 @@ internal class ConnectorConversationAdapter(
 		private fun clearMessageActions() {
 			ViewCompat.removeAccessibilityAction(itemView, R.string.connector_conversation_reply)
 			ViewCompat.removeAccessibilityAction(itemView, R.string.connector_conversation_copy_text)
+			ViewCompat.removeAccessibilityAction(itemView, R.string.connector_message_open_in_maps)
 		}
 
 		private fun addMessageAction(labelId: Int, invoke: () -> Unit) {
@@ -1190,6 +1309,8 @@ internal class ConnectorConversationAdapter(
 			canStartDirectChat: Boolean = false,
 			canShowSenderMember: Boolean = false,
 			canReport: Boolean = false,
+			mapUri: String? = null,
+			pin: Boolean? = null,
 		): PopupMenu {
 			val popup = PopupMenu(itemView.context, itemView)
 			latestPopupMenu = popup
@@ -1199,6 +1320,14 @@ internal class ConnectorConversationAdapter(
 				popup.dismiss()
 			}
 			popup.setOnDismissListener { registration?.close() }
+			if (mapUri != null) {
+				popup.menu.add(
+					Menu.NONE,
+					ACTION_OPEN_IN_MAPS,
+					0,
+					R.string.connector_message_open_in_maps,
+				)
+			}
 			if (canReact) {
 				popup.menu.add(Menu.NONE, ACTION_REACT, 0, R.string.connector_conversation_react)
 			}
@@ -1300,7 +1429,10 @@ internal class ConnectorConversationAdapter(
 				)
 			}
 			if (canDelete) {
-				val ownAction = if (editsOwnText && item.type == ConnectorMessageType.TEXT) {
+				val ownAction = if (editsOwnText &&
+					item.type == ConnectorMessageType.TEXT &&
+					!item.isLocation
+				) {
 					R.string.connector_conversation_edit
 				} else {
 					R.string.delete
@@ -1318,8 +1450,13 @@ internal class ConnectorConversationAdapter(
 			if (canReport) {
 				popup.menu.add(Menu.NONE, ACTION_REPORT, 8, R.string.matrix_report_action)
 			}
+			if (pin != null) {
+				val label = if (pin) R.string.matrix_pin_message else R.string.matrix_unpin_message
+				popup.menu.add(Menu.NONE, ACTION_PIN, 5, label)
+			}
 			popup.setOnMenuItemClickListener { menuItem ->
 				when (menuItem.itemId) {
+					ACTION_PIN -> pin?.let { onPinClicked?.invoke(item, it) }
 					ACTION_REACT -> onReactClicked?.invoke(item)
 					ACTION_REPLY -> onReplyClicked?.invoke(item)
 					ACTION_COPY -> onCopyClicked?.invoke(item)
@@ -1338,6 +1475,9 @@ internal class ConnectorConversationAdapter(
 					ACTION_OWN -> onDeleteClicked?.invoke(item)
 					ACTION_REMOVE_FAILED -> onRemoveFailedClicked?.invoke(item)
 					ACTION_REPORT -> onReportClicked?.invoke(item)
+					ACTION_OPEN_IN_MAPS -> mapUri?.let {
+						ConnectorMessageLinks.showLinkDialog(itemView, it)
+					}
 				}
 				true
 			}
@@ -1364,6 +1504,8 @@ internal class ConnectorConversationAdapter(
 			const val ACTION_START_DIRECT_CHAT = 16
 			const val ACTION_SHOW_SENDER_MEMBER = 17
 			const val ACTION_REPORT = 18
+			const val ACTION_OPEN_IN_MAPS = 19
+			const val ACTION_PIN = 20
 		}
 	}
 
@@ -1395,6 +1537,7 @@ internal class ConnectorConversationAdapter(
 				i1.isEdited == i2.isEdited &&
 				i1.isReply == i2.isReply &&
 				i1.replyReference == i2.replyReference &&
+				i1.threadRootId == i2.threadRootId &&
 				i1.reactions == i2.reactions &&
 				i1.localEchoStatus == i2.localEchoStatus &&
 				i1.attachment == i2.attachment &&
@@ -1403,13 +1546,28 @@ internal class ConnectorConversationAdapter(
 				i1.downloadFailureCause == i2.downloadFailureCause &&
 				i1.receiptState == i2.receiptState &&
 				i1.isHighlighted == i2.isHighlighted &&
-				i1.isNotice == i2.isNotice
+				i1.isNotice == i2.isNotice &&
+				i1.isLocation == i2.isLocation &&
+				i1.locationUri == i2.locationUri &&
+				i1.poll == i2.poll
 		}
 	}
 
 	internal companion object {
 		private const val VIEW_TYPE_MESSAGE = 0
 		private const val VIEW_TYPE_DAY_SEPARATOR = 1
+		private const val MAX_POLL_ANSWER_CHARS = 300
+
+		// ZWNJ keeps Persian and Indic letters apart; ZWJ builds emoji sequences.
+		private val JOINERS = setOf(0x200C, 0x200D)
+
+		// A subdivision flag: black flag, tag digits or letters, then the cancel tag.
+		private val FLAG_TAG_SEQUENCE =
+			Regex("\\x{1F3F4}[\\x{E0030}-\\x{E0039}\\x{E0061}-\\x{E007A}]+\\x{E007F}")
+
+		// Hangul fillers and the blank Braille pattern draw nothing despite being "characters".
+		private val BLANK_LETTERS = setOf(0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
+		private const val VIEW_TYPE_EVENT = 2
 		private const val MAX_EXPANDED_EVENTS = 200
 		const val COLLAPSED_MAX_LINES = 8
 		const val COLLAPSE_CHAR_THRESHOLD = 480
@@ -1446,6 +1604,77 @@ internal class ConnectorConversationAdapter(
 					Toast.LENGTH_SHORT,
 				).show()
 			}
+		}
+
+		/** Numbered rather than bulleted so that screen readers announce each answer clearly. */
+		private fun pollAnswerLines(res: Resources, poll: ConnectorPoll?): String {
+			if (poll == null) return ""
+			val bidi = BidiFormatter.getInstance()
+			val lines = poll.answers.mapIndexed { index, answer ->
+				val numbered = res.getString(
+					R.string.connector_poll_answer,
+					index + 1,
+					bidi.unicodeWrap(pollAnswerLabel(res, answer.text)),
+				)
+				val counted = answer.votes?.let { votes ->
+					val count = res.getQuantityString(R.plurals.connector_poll_votes, votes, votes)
+					res.getString(R.string.connector_poll_answer_votes, numbered, count)
+				} ?: numbered
+				if (answer.isOwn) {
+					res.getString(R.string.connector_poll_answer_own, counted)
+				} else {
+					counted
+				}
+			}
+			val footer = when {
+				poll.isEnded -> res.getString(R.string.connector_poll_ended)
+				poll.answers.any { it.votes == null } ->
+					res.getString(R.string.connector_poll_results_hidden)
+				else -> null
+			}
+			return (lines + listOfNotNull(footer)).joinToString("") { "\n$it" }
+		}
+
+		internal fun pollAnswerLabel(res: Resources, raw: String): String =
+			boundPollAnswer(raw).ifEmpty { res.getString(R.string.connector_poll_answer_empty) }
+
+		// The answer shares its line with the vote count, so it may not break the line or carry
+		// bidi controls that reorder it. Joiners and flag tags are part of the answer's spelling.
+		private fun boundPollAnswer(raw: String): String {
+			val text = StringBuilder()
+			var visible = false
+			var index = 0
+			val flag = FLAG_TAG_SEQUENCE.toPattern().matcher(raw)
+			while (index < raw.length) {
+				if (flag.region(index, raw.length).lookingAt()) {
+					text.append(flag.group())
+					index = flag.end()
+					visible = true
+					continue
+				}
+				val point = raw.codePointAt(index)
+				index += Character.charCount(point)
+				val type = Character.getType(point).toByte()
+				if (Character.isWhitespace(point) || Character.isSpaceChar(point) || point == 0x85) {
+					if (text.isNotEmpty() && text.last() != ' ') text.append(' ')
+				} else if (point in JOINERS ||
+					type != Character.CONTROL &&
+					type != Character.FORMAT &&
+					type != Character.SURROGATE
+				) {
+					text.appendCodePoint(point)
+					visible = visible ||
+						point !in JOINERS &&
+						type != Character.NON_SPACING_MARK &&
+						point !in BLANK_LETTERS
+				}
+			}
+			if (!visible) return ""
+			val line = text.toString().trim()
+			if (line.length <= MAX_POLL_ANSWER_CHARS) return line
+			var end = MAX_POLL_ANSWER_CHARS
+			if (Character.isHighSurrogate(line[end - 1])) end--
+			return line.substring(0, end) + "\u2026"
 		}
 
 		internal fun expandKey(item: ConnectorConversationMessageItem): Pair<String, String>? {

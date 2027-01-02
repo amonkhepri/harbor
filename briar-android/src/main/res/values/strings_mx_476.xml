@@ -1,0 +1,12 @@
+<resources>
+	<string name="matrix_pin_message">Pin</string>
+	<string name="matrix_unpin_message">Unpin</string>
+	<string name="matrix_pin_confirm">Pin this message for everyone in the room?</string>
+	<string name="matrix_unpin_confirm">Unpin this message for everyone in the room?</string>
+	<string name="matrix_pin_done">Pinned messages updated</string>
+	<string name="matrix_pin_unchanged">Nothing to change in pinned messages</string>
+	<string name="matrix_pin_failed">Couldn\'t change the pinned message</string>
+	<string name="matrix_pin_forbidden">You don\'t have permission to change pinned messages</string>
+	<string name="matrix_pin_deleted">That message was deleted</string>
+	<string name="matrix_pin_session_lost">Session ended. Reconnect and try again</string>
+</resources>

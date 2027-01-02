@@ -12,4 +12,15 @@ interface ConnectorReadMarker {
 	 * never throws -- so callers can retry silently without a checked exception boundary.
 	 */
 	fun markThreadRead(threadId: String): Boolean
+
+	/** Captures the current session before queued work; null if unsupported or signed out. */
+	fun prepareMarkAllRead(): PreparedMarkAllRead? = null
+
+	fun interface PreparedMarkAllRead {
+		/**
+		 * Blocking; marks every unread room read, continuing past a room that fails. [onRead] gets
+		 * each room confirmed read. Returns true only if none failed; never throws.
+		 */
+		fun markAllRead(onRead: (String) -> Unit): Boolean
+	}
 }

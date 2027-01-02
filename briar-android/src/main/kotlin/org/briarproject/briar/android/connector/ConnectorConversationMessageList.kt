@@ -157,6 +157,7 @@ internal data class ConnectorConversationMessageListState(
 					it.isOutgoing &&
 					it.type == echo.item.type &&
 					it.isEmote == echo.item.isEmote &&
+					!it.isLocation &&
 					(echo.item.type != ConnectorMessageType.TEXT || it.text == echo.item.text) &&
 					(
 						it.dateMillis / 1000 >= echo.item.dateMillis / 1000 ||
@@ -292,8 +293,10 @@ private fun Calendar.startOfDay(millis: Long): Long {
 }
 
 internal fun unreadAnchor(messages: List<ConnectorConversationMessageItem>, count: Int?): String? =
-	if (count == null || count <= 0 || messages.isEmpty()) {
+	if (count == null || count <= 0) {
 		null
 	} else {
-		messages[(messages.size - count).coerceAtLeast(0)].stableId
+		// The server's unread count covers messages only.
+		val counted = messages.filter { it.type.isMessage }
+		counted.getOrNull((counted.size - count).coerceAtLeast(0))?.stableId
 	}

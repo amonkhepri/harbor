@@ -26,6 +26,9 @@ interface ConnectorInboxThreadItem : InboxThreadItem {
 	val isMarkedUnread: Boolean?
 		get() = null
 
+	val unreadMentionCount: Int?
+		get() = null
+
 	val isDirect: Boolean?
 		get() = null
 
@@ -33,6 +36,9 @@ interface ConnectorInboxThreadItem : InboxThreadItem {
 		get() = false
 
 	val isMuted: Boolean?
+		get() = null
+
+	val isFavourite: Boolean?
 		get() = null
 
 	override val stableId: String

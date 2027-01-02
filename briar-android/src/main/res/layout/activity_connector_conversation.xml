@@ -145,6 +145,34 @@
 		</LinearLayout>
 	</LinearLayout>
 
+	<LinearLayout
+		android:id="@+id/connectorConversationSuccessorBar"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:background="@color/card_background"
+		android:gravity="center_vertical"
+		android:orientation="horizontal"
+		android:paddingStart="16dp"
+		android:paddingEnd="8dp"
+		android:visibility="gone">
+
+		<TextView
+			android:id="@+id/connectorConversationSuccessorText"
+			android:layout_width="0dp"
+			android:layout_height="wrap_content"
+			android:layout_weight="1"
+			android:paddingTop="8dp"
+			android:paddingBottom="8dp"
+			android:accessibilityLiveRegion="polite" />
+
+		<Button
+			android:id="@+id/connectorConversationSuccessorAction"
+			style="?android:attr/borderlessButtonStyle"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content" />
+
+	</LinearLayout>
+
 	<FrameLayout
 		android:layout_width="match_parent"
 		android:layout_height="0dp"

@@ -40,6 +40,7 @@ sealed class ErrorKind {
 	data class LimitExceeded(val retryAfterMs: ULong?) : ErrorKind()
 	object Forbidden : ErrorKind()
 	object ConnectionFailed : ErrorKind()
+	object UnknownToken : ErrorKind()
 }
 
 sealed class ClientException(message: String) : Exception(message) {
@@ -72,7 +73,10 @@ data class RoomMember(
 	val userId: String,
 	val displayName: String? = null,
 	val membership: MembershipState = MembershipState.Join,
+	val suggestedRoleForPowerLevel: RoomMemberRole? = null,
 )
+
+enum class RoomMemberRole { CREATOR, ADMINISTRATOR, MODERATOR, USER, UNRECOGNIZED }
 
 class RoomMembersIterator(private val members: List<RoomMember>) : AutoCloseable {
 	private var cursor = 0
@@ -138,11 +142,16 @@ class RoomInfo(
 	val numUnreadMessages: ULong = 0uL,
 	val isMarkedUnread: Boolean = false,
 	val joinedMembersCount: ULong = 0uL,
+	val isFavourite: Boolean = false,
+	val successorRoom: SuccessorRoom? = null,
+	val numUnreadMentions: ULong = 0uL,
 ) {
 	fun destroy() {
 		FakeMatrixSdkState.roomInfoDestroyCount++
 	}
 }
+
+class SuccessorRoom(val roomId: String)
 
 /** Mirrors the pinned AAR's real shape: synchronous `id()`/`displayName()`/`isSpace()`/`membership()`. */
 class Room(
@@ -179,6 +188,9 @@ class Room(
 			unreadMessagesCount ?: 0uL,
 			FakeMatrixSdkState.markedUnreadRooms[roomId] == true,
 			joinedMembersCount ?: 0uL,
+			roomId in FakeMatrixSdkState.favouriteRooms,
+			FakeMatrixSdkState.successorRooms[roomId]?.let(::SuccessorRoom),
+			FakeMatrixSdkState.unreadMentions[roomId] ?: 0uL,
 		)
 	}
 
@@ -207,6 +219,14 @@ class Room(
 		FakeMatrixSdkState.lastMarkAsReadRoomId = roomId
 		FakeMatrixSdkState.lastMarkAsReadReceiptType = receiptType
 		FakeMatrixSdkState.markAsReadFailureToThrow?.let { throw it }
+		if (roomId in FakeMatrixSdkState.markAsReadFailingRooms) {
+			throw ClientException.Generic("failed", "failed")
+		}
+	}
+
+	suspend fun sendRaw(eventType: String, content: String) {
+		FakeMatrixSdkState.rawSends.add(eventType to content)
+		FakeMatrixSdkState.sendFailureToThrow?.let { throw it }
 	}
 
 	suspend fun typingNotice(typing: Boolean) {
@@ -228,6 +248,17 @@ class Room(
 
 	suspend fun setUnreadFlag(newValue: Boolean) {
 		FakeMatrixSdkState.markedUnreadRooms[roomId] = newValue
+	}
+
+	suspend fun setIsFavourite(isFavourite: Boolean, tagOrder: Double?) {
+		FakeMatrixSdkState.favouriteWrites.add(Triple(roomId, isFavourite, tagOrder))
+		FakeMatrixSdkState.favouriteFailureToThrow?.let { throw it }
+		if (FakeMatrixSdkState.favouriteSyncDelayed) return
+		if (isFavourite) {
+			FakeMatrixSdkState.favouriteRooms.add(roomId)
+		} else {
+			FakeMatrixSdkState.favouriteRooms.remove(roomId)
+		}
 	}
 
 	suspend fun join() {
@@ -255,12 +286,32 @@ class Room(
 		FakeMatrixSdkState.setNameFailureToThrow?.let { throw it }
 	}
 
+	suspend fun setTopic(topic: String) = with(FakeMatrixSdkState) {
+		roomTopicWrites.add(roomId to topic)
+		setTopicFailureToThrow?.let { throw it }
+		roomsToReturn = roomsToReturn.map {
+			if (it.roomId == roomId) it.copy(topic = topic) else it
+		}
+	}
+
 	suspend fun inviteUserById(userId: String) = with(FakeMatrixSdkState) {
 		invitedUsers.add(roomId to userId)
 		inviteUserFailureToThrow?.let { throw it }
 		roomMembersByRoom += roomId to
 			(roomMembersByRoom[roomId].orEmpty() + RoomMember(userId, null, MembershipState.Invite))
 	}
+
+	suspend fun kickUser(userId: String, reason: String?) = with(FakeMatrixSdkState) {
+		kickedUsers.add(Triple(roomId, userId, reason))
+		kickUserFailureToThrow?.let { throw it }
+	}
+
+	suspend fun banUser(userId: String, reason: String?) = with(FakeMatrixSdkState) {
+		bannedUsers.add(Triple(roomId, userId, reason))
+		banUserFailureToThrow?.let { throw it }
+	}
+
+	suspend fun getPowerLevels() = RoomPowerLevels(FakeMatrixSdkState.canBan)
 
 	suspend fun reportContent(eventId: String, reason: String?) = with(FakeMatrixSdkState) {
 		reportedContent.add(Triple(roomId, eventId, reason))
@@ -281,6 +332,11 @@ class Room(
 		}
 		return iterator
 	}
+}
+
+class RoomPowerLevels(private val ban: Boolean) {
+	fun canOwnUserBan() = ban
+	fun destroy() = Unit
 }
 
 interface TimelineListener {
@@ -533,9 +589,12 @@ data class FakeTimelineEventSpec(
 	val mentions: Mentions? = null,
 	val sticker: Boolean = false,
 	val poll: MsgLikeKind.Poll? = null,
+	val membership: TimelineItemContent.RoomMembership? = null,
+	val contentOverride: TimelineItemContent? = null,
+	val threadRoot: String? = null,
 ) {
 	fun toEventTimelineItem(): EventTimelineItem {
-		val content = if (redacted) {
+		val content = contentOverride ?: membership ?: if (redacted) {
 			TimelineItemContent.MsgLike(MsgLikeContent(MsgLikeKind.Redacted))
 		} else if (decryptionSessionId != null) {
 			TimelineItemContent.MsgLike(
@@ -547,7 +606,7 @@ data class FakeTimelineEventSpec(
 			)
 		} else if (poll != null) {
 			TimelineItemContent.MsgLike(
-				MsgLikeContent(poll, inReplyTo = null, reactions = reactions),
+				MsgLikeContent(poll, reactions = reactions, threadRoot = threadRoot),
 			)
 		} else if (sticker) {
 			TimelineItemContent.MsgLike(
@@ -555,6 +614,7 @@ data class FakeTimelineEventSpec(
 					MsgLikeKind.Sticker(body.orEmpty()),
 					inReplyTo = if (isReply) InReplyToDetails() else null,
 					reactions = reactions,
+					threadRoot = threadRoot,
 				),
 			)
 		} else if (body == null) {
@@ -565,6 +625,7 @@ data class FakeTimelineEventSpec(
 					MsgLikeKind.Message(MessageContent(messageType, body, edited, mentions)),
 					inReplyTo = if (isReply) InReplyToDetails() else null,
 					reactions = reactions,
+					threadRoot = threadRoot,
 				),
 			)
 		}
@@ -617,8 +678,45 @@ class EventTimelineItem(
 	}
 }
 
+enum class MembershipChange {
+	NONE,
+	ERROR,
+	JOINED,
+	LEFT,
+	BANNED,
+	UNBANNED,
+	KICKED,
+	INVITED,
+	KICKED_AND_BANNED,
+	INVITATION_ACCEPTED,
+	INVITATION_REJECTED,
+	INVITATION_REVOKED,
+	KNOCKED,
+	KNOCK_ACCEPTED,
+	KNOCK_RETRACTED,
+	KNOCK_DENIED,
+	NOT_IMPLEMENTED,
+}
+
 sealed class TimelineItemContent {
 	abstract fun destroy()
+
+	class RoomMembership(
+		val userId: String,
+		val userDisplayName: String?,
+		val change: MembershipChange?,
+		val reason: String? = null,
+	) : TimelineItemContent() {
+		override fun destroy() = Unit
+	}
+
+	object CallInvite : TimelineItemContent() {
+		override fun destroy() = Unit
+	}
+
+	class RtcNotification : TimelineItemContent() {
+		override fun destroy() = Unit
+	}
 
 	class MsgLike(val content: MsgLikeContent) : TimelineItemContent() {
 		override fun destroy() = content.destroy()
@@ -635,6 +733,7 @@ class MsgLikeContent(
 	val kind: MsgLikeKind,
 	private val inReplyTo: InReplyToDetails? = null,
 	val reactions: List<Reaction> = emptyList(),
+	val threadRoot: String? = null,
 ) {
 	fun getInReplyTo(): InReplyToDetails? = inReplyTo
 
@@ -681,6 +780,10 @@ sealed class EncryptedMessage {
 	class MegolmV1AesSha2(val sessionId: String) : EncryptedMessage()
 }
 
+enum class PollKind { DISCLOSED, UNDISCLOSED }
+
+data class PollAnswer(val id: String, val text: String)
+
 sealed class MsgLikeKind {
 	class UnableToDecrypt(val msg: EncryptedMessage) : MsgLikeKind() {
 		override fun destroy() = Unit
@@ -696,8 +799,15 @@ sealed class MsgLikeKind {
 		override fun destroy() = Unit
 	}
 
-	class Poll(val question: String, val endTime: ULong? = null, val hasBeenEdited: Boolean = false) :
-		MsgLikeKind() {
+	class Poll(
+		val question: String,
+		val endTime: ULong? = null,
+		val hasBeenEdited: Boolean = false,
+		val kind: PollKind = PollKind.DISCLOSED,
+		val answers: List<PollAnswer> = emptyList(),
+		val votes: Map<String, List<String>> = emptyMap(),
+		val maxSelections: ULong = 1uL,
+	) : MsgLikeKind() {
 		override fun destroy() = Unit
 	}
 
@@ -1062,6 +1172,8 @@ class Client internal constructor(
 
 	fun encryption(): Encryption = clientEncryption
 
+	fun roomDirectorySearch() = RoomDirectorySearch()
+
 	@Suppress("UNUSED_PARAMETER")
 	suspend fun joinRoomByIdOrAlias(identifier: String, servers: List<String>): Room {
 		FakeMatrixSdkState.joinCalls++
@@ -1172,6 +1284,11 @@ class Client internal constructor(
 	}
 
 	fun userId(): String = session?.userId ?: throw ClientException.Generic("no session", "no session")
+
+	suspend fun setDisplayName(name: String) {
+		FakeMatrixSdkState.displayNameWrites.add(name)
+		FakeMatrixSdkState.setDisplayNameFailureToThrow?.let { throw it }
+	}
 
 	suspend fun ignoredUsers(): List<String> = FakeMatrixSdkState.ignoredUsersFailureToThrow
 		?.let { throw it } ?: FakeMatrixSdkState.ignoredUsers.toList()
@@ -1554,6 +1671,11 @@ class Encryption {
 		if (FakeMatrixSdkState.verified) VerificationState.VERIFIED else VerificationState.UNVERIFIED
 
 	fun verificationStateListener(listener: VerificationStateListener): TaskHandle = TaskHandle()
+
+	suspend fun recover(recoveryKey: String) {
+		FakeMatrixSdkState.recoveryKeys.add(recoveryKey)
+		FakeMatrixSdkState.onRecover?.invoke()
+	}
 }
 
 class SyncService : AutoCloseable {
@@ -1587,7 +1709,48 @@ class SyncSettingsV2(val timeoutMs: ULong? = null, val fullState: Boolean = fals
 
 class SyncResponseV2
 
+enum class PublicRoomJoinRule { PUBLIC, KNOCK, INVITE }
+
+data class RoomDescription(
+	val roomId: String,
+	val name: String? = null,
+	val topic: String? = null,
+	val alias: String? = null,
+	val joinRule: PublicRoomJoinRule? = PublicRoomJoinRule.PUBLIC,
+	val joinedMembers: ULong = 1uL,
+)
+
+sealed class RoomDirectorySearchEntryUpdate {
+	data class Reset(val values: List<RoomDescription>) : RoomDirectorySearchEntryUpdate()
+}
+
+interface RoomDirectorySearchEntriesListener {
+	fun onUpdate(roomEntriesUpdate: List<RoomDirectorySearchEntryUpdate>)
+}
+
+class RoomDirectorySearch {
+	private var loaded = emptyList<RoomDescription>()
+
+	suspend fun search(filter: String?, batchSize: UInt, viaServerName: String?) {
+		FakeMatrixSdkState.directorySearches.add(Triple(filter, batchSize.toInt(), viaServerName))
+		FakeMatrixSdkState.onDirectorySearch(filter)
+		FakeMatrixSdkState.directoryError?.let { throw it }
+		loaded = FakeMatrixSdkState.directoryRooms
+	}
+
+	suspend fun results(listener: RoomDirectorySearchEntriesListener): TaskHandle {
+		listener.onUpdate(listOf(RoomDirectorySearchEntryUpdate.Reset(loaded)))
+		return TaskHandle { FakeMatrixSdkState.directoryCancelCount++ }
+	}
+}
+
 object FakeMatrixSdkState {
+	var directoryRooms: List<RoomDescription> = emptyList()
+	var directoryError: Exception? = null
+	var onDirectorySearch: (String?) -> Unit = {}
+	val directorySearches = mutableListOf<Triple<String?, Int, String?>>()
+	var directoryCancelCount = 0
+
 	var decryptionRetryCount = 0
 	val builds = mutableListOf<Thread>()
 	fun awaitBuilds() {
@@ -1691,6 +1854,7 @@ object FakeMatrixSdkState {
 	var lastSentContent: RoomMessageEventContentWithoutRelation? = null
 	var lastReplyToEventId: String? = null
 	var sendFailureToThrow: ClientException? = null
+	val rawSends = mutableListOf<Pair<String, String>>()
 	var eventItemsById: Map<String, FakeTimelineEventSpec> = emptyMap()
 	var editCallCount = 0
 	var lastEditedEventId: String? = null
@@ -1729,9 +1893,15 @@ object FakeMatrixSdkState {
 	var joinDelayMs = 0L
 	var sendAttachmentJoinHandleCloseCount = 0
 	var markAsReadCallCount = 0
+	val markAsReadFailingRooms = mutableSetOf<String>()
 	val typingCalls = mutableListOf<Boolean>()
 	var typingOperation: suspend (Boolean) -> Unit = {}
 	val markedUnreadRooms = mutableMapOf<String, Boolean>()
+	val favouriteRooms = mutableSetOf<String>()
+	val unreadMentions = mutableMapOf<String, ULong>()
+	val favouriteWrites = mutableListOf<Triple<String, Boolean, Double?>>()
+	var favouriteFailureToThrow: Exception? = null
+	var favouriteSyncDelayed = false
 	var lastMarkAsReadRoomId: String? = null
 	var lastMarkAsReadReceiptType: ReceiptType? = null
 	var markAsReadFailureToThrow: ClientException? = null
@@ -1745,9 +1915,20 @@ object FakeMatrixSdkState {
 	var roomMembersFailureToThrow: Exception? = null
 	val invitedUsers = mutableListOf<Pair<String, String>>()
 	var inviteUserFailureToThrow: Exception? = null
+	val kickedUsers = mutableListOf<Triple<String, String, String?>>()
+	var kickUserFailureToThrow: Exception? = null
+	val bannedUsers = mutableListOf<Triple<String, String, String?>>()
+	var banUserFailureToThrow: Exception? = null
+	var canBan = true
 	val roomNameWrites = mutableListOf<Pair<String, String>>()
 	var setNameFailureToThrow: Exception? = null
 	var rawNameFailureToThrow: Exception? = null
+	val roomTopicWrites = mutableListOf<Pair<String, String>>()
+	var setTopicFailureToThrow: Exception? = null
+	val displayNameWrites = mutableListOf<String>()
+	var setDisplayNameFailureToThrow: Exception? = null
+	val recoveryKeys = mutableListOf<String>()
+	var onRecover: (() -> Unit)? = null
 	val reportedContent = mutableListOf<Triple<String, String, String?>>()
 	var reportContentFailureToThrow: Exception? = null
 	var afterIgnoreWrite: (() -> Unit)? = null
@@ -1796,7 +1977,16 @@ object FakeMatrixSdkState {
 	var customVerificationRequestSenderId: String? = null
 	var failVerificationRequest = false
 
+	val successorRooms = mutableMapOf<String, String>()
+
 	fun reset() {
+		rawSends.clear()
+		directoryRooms = emptyList()
+		directoryError = null
+		onDirectorySearch = {}
+		directorySearches.clear()
+		directoryCancelCount = 0
+		successorRooms.clear()
 		decryptionRetryCount = 0
 		awaitBuilds()
 		failVerificationRequest = false
@@ -1841,9 +2031,20 @@ object FakeMatrixSdkState {
 		roomMembersFailureToThrow = null
 		invitedUsers.clear()
 		inviteUserFailureToThrow = null
+		kickedUsers.clear()
+		kickUserFailureToThrow = null
+		bannedUsers.clear()
+		banUserFailureToThrow = null
+		canBan = true
 		roomNameWrites.clear()
 		setNameFailureToThrow = null
 		rawNameFailureToThrow = null
+		roomTopicWrites.clear()
+		setTopicFailureToThrow = null
+		displayNameWrites.clear()
+		setDisplayNameFailureToThrow = null
+		recoveryKeys.clear()
+		onRecover = null
 		reportedContent.clear()
 		reportContentFailureToThrow = null
 		ignoredUsers.clear()
@@ -1973,6 +2174,12 @@ object FakeMatrixSdkState {
 		typingCalls.clear()
 		typingOperation = {}
 		markedUnreadRooms.clear()
+		markAsReadFailingRooms.clear()
+		favouriteRooms.clear()
+		unreadMentions.clear()
+		favouriteWrites.clear()
+		favouriteFailureToThrow = null
+		favouriteSyncDelayed = false
 		lastMarkAsReadRoomId = null
 		lastMarkAsReadReceiptType = null
 		markAsReadFailureToThrow = null

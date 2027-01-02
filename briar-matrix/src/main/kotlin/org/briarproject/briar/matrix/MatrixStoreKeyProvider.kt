@@ -7,6 +7,7 @@ import org.briarproject.briar.connector.ProtectedConnectorStoreKeyProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.UUID
 import java.security.SecureRandom
 
@@ -17,6 +18,8 @@ interface MatrixStoreConfigurationProvider {
 	fun newStoreConfiguration(): MatrixStoreConfiguration? = getStoreConfiguration()
 	fun restoreStoreSelection(configuration: MatrixStoreConfiguration?) = Unit
 	fun invalidateStore() = Unit
+	/** Returns true if the previous account differed. Null clears the marker on logout. */
+	fun updateAccountMarker(userId: String?): Boolean = false
 }
 
 class MatrixStoreConfiguration(
@@ -105,15 +108,33 @@ class ProtectedMatrixStoreConfigurationProvider @JvmOverloads constructor(
 		}
 	}
 
-	private fun select(name: String) {
-		selection.parentFile?.mkdirs()
-		val temp = File.createTempFile("matrix-selection-", ".tmp", selection.parentFile)
+	// Room shortcuts survive SDK store invalidation and process death.
+	override fun updateAccountMarker(userId: String?): Boolean = synchronized(ownershipLock) {
+		val marker = File(databaseConfig.databaseDirectory, "matrix-last-account")
+		val digest = userId?.let { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()) }
+			?: byteArrayOf()
+		try {
+			val previous = if (marker.exists()) marker.readBytes() else byteArrayOf()
+			if (!previous.contentEquals(digest)) {
+				writeAtomically(marker, digest)
+				previous.isNotEmpty()
+			} else false
+		} catch (_: IOException) {
+			true // Clear stale account state if ownership cannot be established.
+		}
+	}
+
+	private fun select(name: String) = writeAtomically(selection, name.toByteArray())
+
+	private fun writeAtomically(target: File, bytes: ByteArray) {
+		target.parentFile?.mkdirs()
+		val temp = File.createTempFile("matrix-selection-", ".tmp", target.parentFile)
 		try {
 			FileOutputStream(temp).use {
-				it.write(name.toByteArray())
+				it.write(bytes)
 				it.fd.sync()
 			}
-			if (!temp.renameTo(selection)) throw IOException("Cannot persist Matrix store selection")
+			if (!temp.renameTo(target)) throw IOException("Cannot persist Matrix store metadata")
 		} finally {
 			temp.delete()
 		}

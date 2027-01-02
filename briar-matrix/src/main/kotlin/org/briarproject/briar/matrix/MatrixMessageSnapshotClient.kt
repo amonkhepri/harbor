@@ -2,8 +2,10 @@ package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.connector.ConnectorReplyReference
 import org.briarproject.briar.api.connector.ConnectorAttachmentMetadata
+import org.briarproject.briar.api.connector.ConnectorMembershipChange
 import org.briarproject.briar.api.connector.ConnectorMessageReceiptState
 import org.briarproject.briar.api.connector.ConnectorMessageType
+import org.briarproject.briar.api.connector.ConnectorPoll
 import org.briarproject.briar.api.connector.ConnectorReactionSummary
 import org.briarproject.briar.api.connector.ConnectorRoomObserver.RoomSubscription
 import org.briarproject.briar.api.connector.ConnectorTypingObserver.TypingSubscription
@@ -98,6 +100,11 @@ data class MatrixMessageSnapshot(
 	val isNotice: Boolean = false,
 	val isAudio: Boolean = false,
 	val decryptionSessionId: String? = null,
+	val membershipChange: ConnectorMembershipChange? = null,
+	val isLocation: Boolean = false,
+	val locationUri: String? = null,
+	val poll: ConnectorPoll? = null,
+	val threadRootId: String? = null,
 ) {
 	val senderName: String?
 		get() = senderDisplayName

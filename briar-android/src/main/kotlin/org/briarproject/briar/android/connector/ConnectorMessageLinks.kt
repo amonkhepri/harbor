@@ -105,6 +105,7 @@ internal object ConnectorMessageLinks {
 	private val GEO_NUMBER = Regex("-?[0-9]+(?:\\.[0-9]+)?")
 	private val GEO_UNCERTAINTY = Regex("[0-9]+(?:\\.[0-9]+)?")
 	private val GEO_PARAM_NAME = Regex("[A-Za-z0-9\\-]+")
+	private const val MAX_GEO_URI_LENGTH = 256
 	private val GEO_PARAM_VALUE = Regex("(?:[A-Za-z0-9\\-_.!~*'()\\[\\]:&+$]|%[0-9A-Fa-f]{2})+")
 	private val TRAILING_PUNCTUATION = Regex("""[\p{P}~`|]""")
 	private val DOTTED_NUMBER = Regex("[0-9.]+")
@@ -221,6 +222,14 @@ internal object ConnectorMessageLinks {
 			found = true
 		}
 		return found
+	}
+
+	/** The URI Open in maps may hand off for a location message, or null if it has none. */
+	fun locationMapUri(item: ConnectorConversationMessageItem): String? {
+		if (!BuildConfig.MATRIX_CONNECTOR_ENABLED) return null
+		if (item.connectorSource != ConnectorSources.MATRIX || !item.isLocation) return null
+		val uri = item.locationUri?.takeIf { it.length <= MAX_GEO_URI_LENGTH } ?: return null
+		return normalizeGeoUri(uri)
 	}
 
 	private fun normalizeGeoUri(uri: String): String? {

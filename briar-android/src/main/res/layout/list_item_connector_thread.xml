@@ -51,6 +51,21 @@
 		app:layout_constraintTop_toTopOf="@+id/connectorThreadIcon"
 		tools:text="123" />
 
+	<TextView
+		android:id="@+id/connectorThreadMentionMarker"
+		android:layout_width="@dimen/unread_bubble_size"
+		android:layout_height="@dimen/unread_bubble_size"
+		android:layout_marginEnd="@dimen/margin_tiny"
+		android:background="@drawable/bubble"
+		android:gravity="center"
+		android:text="@string/matrix_inbox_mention_marker"
+		android:textColor="@color/briar_text_primary_inverse"
+		android:textSize="@dimen/unread_bubble_text_size"
+		android:textStyle="bold"
+		android:visibility="gone"
+		app:layout_constraintEnd_toStartOf="@+id/connectorThreadUnreadBadge"
+		app:layout_constraintTop_toTopOf="@+id/connectorThreadUnreadBadge" />
+
 	<com.vanniktech.emoji.EmojiTextView
 		android:id="@+id/connectorThreadTitle"
 		android:layout_width="0dp"

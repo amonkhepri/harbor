@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_poll_vote">Vote</string>
+	<string name="connector_poll_answer_own">%s (your vote)</string>
+	<string name="connector_poll_vote_failed">Vote not sent</string>
+</resources>

@@ -16,11 +16,13 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.text.method.PasswordTransformationMethod
 import android.view.View
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.TextView.OnEditorActionListener
 import android.widget.Toast
@@ -32,11 +34,15 @@ import org.briarproject.bramble.PoliteExecutor
 import org.briarproject.bramble.api.lifecycle.IoExecutor
 import org.briarproject.briar.BuildConfig
 import org.briarproject.briar.R
+import org.briarproject.briar.android.TestingConstants.PREVENT_SCREENSHOTS
 import org.briarproject.briar.android.activity.ActivityComponent
 import org.briarproject.briar.android.activity.BriarActivity
 import org.briarproject.briar.android.connector.ConnectorConversationActivity
 import org.briarproject.briar.android.connector.ConnectorDraftStore
 import org.briarproject.briar.android.connector.ConnectorRoomShortcut
+import org.briarproject.briar.api.connector.ConnectorReadMarker
+import org.briarproject.briar.api.connector.ConnectorRegistry
+import org.briarproject.briar.api.connector.ConnectorRoomDirectory
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.matrix.MatrixAuthSession
 import org.briarproject.briar.api.matrix.MatrixAuthSession.RecoverableErrorDetail
@@ -68,6 +74,8 @@ class MatrixSetupActivity : BriarActivity() {
 
 	@Inject lateinit var matrixAuthSession: MatrixAuthSession
 
+	@Inject lateinit var connectorRegistry: ConnectorRegistry
+
 	@Inject @IoExecutor
 	lateinit var ioExecutor: Executor
 
@@ -86,12 +94,21 @@ class MatrixSetupActivity : BriarActivity() {
 	private lateinit var connectedHomeserver: TextView
 	private lateinit var copyHomeserver: Button
 	private lateinit var signOut: Button
+	private lateinit var markAllRead: Button
+	private lateinit var displayName: EditText
+	private lateinit var changeDisplayName: Button
 	private lateinit var roomIdentifier: EditText
 	private lateinit var joinRoom: Button
+	private lateinit var directoryQuery: EditText
+	private lateinit var directorySearch: Button
+	private lateinit var directoryStatus: TextView
+	private lateinit var directoryResults: LinearLayout
 	private lateinit var groupName: EditText
 	private lateinit var createGroup: Button
 	private lateinit var deviceTrust: TextView
 	private lateinit var recoveryUnavailable: TextView
+	private lateinit var recoveryKey: EditText
+	private lateinit var recoverKeys: Button
 	private lateinit var verifyDevice: Button
 	private lateinit var verificationData: TextView
 	private lateinit var verificationActions: View
@@ -111,6 +128,7 @@ class MatrixSetupActivity : BriarActivity() {
 		}
 		// Not the activity: the model outlives it across configuration changes.
 		val appContext = applicationContext
+		val registry = connectorRegistry
 		val setupModel = ViewModelProvider(
 			this,
 			object : ViewModelProvider.Factory {
@@ -119,7 +137,20 @@ class MatrixSetupActivity : BriarActivity() {
 					matrixAuthSession,
 					PoliteExecutor("MatrixAuth", ioExecutor, 1),
 					BuildConfig.MATRIX_CONNECTOR_ENABLED,
-					onSignOut = { ConnectorRoomShortcut.disableAll(appContext) },
+					onSignOut = {
+						ConnectorConversationActivity.clipboardDir(appContext.cacheDir).deleteRecursively()
+						ConnectorRoomShortcut.disableAll(appContext)
+					},
+					prepareMarkAllRead = {
+						val matrix = registry.connectors.firstOrNull { it.source == ConnectorSources.MATRIX }
+						(matrix as? ConnectorReadMarker)?.prepareMarkAllRead()
+					},
+					prepareDirectorySearch = {
+						val matrix = registry.connectors.firstOrNull { it.source == ConnectorSources.MATRIX }
+						(matrix as? ConnectorRoomDirectory)?.prepareDirectorySearch()
+					},
+					searchExecutor = ioExecutor,
+					appContext = appContext,
 				) as T
 			},
 		)[MatrixSetupViewModel::class.java]
@@ -151,6 +182,21 @@ class MatrixSetupActivity : BriarActivity() {
 		connectedHomeserver = findViewById(R.id.matrixConnectedHomeserver)
 		copyHomeserver = findViewById(R.id.matrixCopyHomeserver)
 		signOut = findViewById(R.id.matrixSignOut)
+		markAllRead = findViewById(R.id.matrixMarkAllRead)
+		markAllRead.setOnClickListener { showMarkAllReadConfirmation() }
+		displayName = findViewById(R.id.matrixDisplayName)
+		changeDisplayName = findViewById(R.id.matrixChangeDisplayName)
+		changeDisplayName.setOnClickListener {
+			val name = MatrixAuthSession.normalizeDisplayName(displayName.text.toString())
+			if (name == null) {
+				displayName.error = getString(
+					R.string.matrix_display_name_invalid,
+					MatrixAuthSession.MAX_DISPLAY_NAME_LENGTH,
+				)
+			} else {
+				model.changeDisplayName(name)
+			}
+		}
 		roomIdentifier = findViewById(R.id.matrixRoomIdentifier)
 		roomIdentifier.addTextChangedListener(object : TextWatcher {
 			override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -167,6 +213,19 @@ class MatrixSetupActivity : BriarActivity() {
 			?.let(roomIdentifier::setText)
 		joinRoom = findViewById(R.id.matrixJoinRoom)
 		joinRoom.setOnClickListener { handleJoinRoomClick() }
+		directoryQuery = findViewById(R.id.matrixDirectoryQuery)
+		directorySearch = findViewById(R.id.matrixDirectorySearch)
+		directoryStatus = findViewById(R.id.matrixDirectoryStatus)
+		directoryResults = findViewById(R.id.matrixDirectoryResults)
+		// Not saved in instance state; the model carries the query across rotation.
+		directoryQuery.setText(model.directory.value?.query.orEmpty())
+		directorySearch.setOnClickListener {
+			if (directoryQuery.text.isBlank()) {
+				directoryQuery.error = getString(R.string.matrix_directory_query_required)
+			} else {
+				model.searchDirectory(directoryQuery.text.toString())
+			}
+		}
 		groupName = findViewById(R.id.matrixGroupName)
 		createGroup = findViewById(R.id.matrixCreateGroup)
 		createGroup.setOnClickListener {
@@ -179,6 +238,17 @@ class MatrixSetupActivity : BriarActivity() {
 		}
 		deviceTrust = findViewById(R.id.matrixDeviceTrust)
 		recoveryUnavailable = findViewById(R.id.matrixRecoveryUnavailable)
+		recoveryKey = findViewById(R.id.matrixRecoveryKey)
+		recoverKeys = findViewById(R.id.matrixRecoverKeys)
+		recoverKeys.setOnClickListener {
+			if (recoveryKey.text.isBlank()) {
+				recoveryKey.error = getString(R.string.matrix_recovery_key_required)
+			} else {
+				val secret = recoveryKey.text.toString()
+				recoveryKey.text.clear()
+				model.recoverKeys(secret)
+			}
+		}
 		verifyDevice = findViewById(R.id.matrixVerifyDevice)
 		verificationData = findViewById(R.id.matrixVerificationData)
 		verificationActions = findViewById(R.id.matrixVerificationActions)
@@ -190,6 +260,7 @@ class MatrixSetupActivity : BriarActivity() {
 		declineVerification.setOnClickListener { model.declineVerification() }
 		cancelVerification.setOnClickListener { model.cancelVerification() }
 		model.state.observe(this, ::render)
+		model.directory.observe(this, ::renderDirectory)
 		submit.setOnClickListener {
 			val snapshot = model.state.value?.snapshot ?: return@setOnClickListener
 			when (setupStep(snapshot)) {
@@ -211,9 +282,16 @@ class MatrixSetupActivity : BriarActivity() {
 			}
 			isSubmit
 		}
+		directoryQuery.setOnEditorActionListener { _, actionId, _ ->
+			val isSearch = actionId == EditorInfo.IME_ACTION_SEARCH
+			if (isSearch && directorySearch.isEnabled) directorySearch.performClick()
+			isSearch
+		}
 		homeserver.setOnEditorActionListener(clickFromKeyboard(submit))
 		password.setOnEditorActionListener(clickFromKeyboard(submit))
 		roomIdentifier.setOnEditorActionListener(clickFromKeyboard(joinRoom))
+		displayName.setOnEditorActionListener(clickFromKeyboard(changeDisplayName))
+		recoveryKey.setOnEditorActionListener(clickFromKeyboard(recoverKeys))
 		signOut.setOnClickListener {
 			if (model.state.value?.busy == true) return@setOnClickListener
 			MatrixSignOutDialogFragment().show(supportFragmentManager, MatrixSignOutDialogFragment.TAG)
@@ -228,6 +306,17 @@ class MatrixSetupActivity : BriarActivity() {
 		if (start >= 0 && end >= 0) password.setSelection(start, end)
 	}
 
+	private fun showMarkAllReadConfirmation() {
+		if (model.state.value?.busy == true || supportFragmentManager.isStateSaved) return
+		val tag = MatrixMarkAllReadDialogFragment.TAG
+		if (supportFragmentManager.findFragmentByTag(tag) != null) return
+		MatrixMarkAllReadDialogFragment().showNow(supportFragmentManager, tag)
+	}
+
+	internal fun confirmMarkAllRead() {
+		if (::model.isInitialized) model.markAllRead()
+	}
+
 	private fun handleJoinRoomClick() {
 		val current = model.state.value ?: return
 		if (current.busy || current.snapshot?.let(::setupStep) != MatrixSetupStep.READY) return
@@ -239,19 +328,63 @@ class MatrixSetupActivity : BriarActivity() {
 			roomIdentifier.requestFocus()
 			return
 		}
+		showJoinConfirmation(trimmed)
+	}
+
+	private fun showJoinConfirmation(destination: String) {
 		if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return
 		if (supportFragmentManager.findFragmentByTag(MatrixJoinRoomDialogFragment.TAG) != null ||
 			supportFragmentManager.findFragmentByTag(MatrixDirectChatDialogFragment.TAG) != null
 		) {
 			return
 		}
-		if (directChat) {
-			MatrixDirectChatDialogFragment.newInstance(trimmed)
+		if (isDirectChatUserId(destination)) {
+			MatrixDirectChatDialogFragment.newInstance(destination)
 				.showNow(supportFragmentManager, MatrixDirectChatDialogFragment.TAG)
 		} else {
-			MatrixJoinRoomDialogFragment.newInstance(trimmed)
+			MatrixJoinRoomDialogFragment.newInstance(destination)
 				.showNow(supportFragmentManager, MatrixJoinRoomDialogFragment.TAG)
 		}
+	}
+
+	private fun renderDirectory(directory: MatrixDirectoryState) {
+		val rooms = directory.rooms?.mapNotNull { room ->
+			directoryDestination(room)?.let { it to room }
+		}
+		directoryStatus.text = when {
+			directory.query.isEmpty() -> ""
+			directory.searching -> getString(R.string.matrix_directory_searching)
+			rooms == null -> getString(R.string.matrix_directory_failed)
+			rooms.isEmpty() -> getString(R.string.matrix_directory_no_results)
+			else -> resources.getQuantityString(
+				R.plurals.matrix_directory_results,
+				rooms.size,
+				rooms.size,
+			)
+		}
+		directoryResults.removeAllViews()
+		rooms?.forEach { (destination, room) ->
+			val button = Button(this)
+			button.isAllCaps = false
+			button.text = directoryLabel(destination, room)
+			button.setOnClickListener {
+				val current = model.state.value
+				val ready = current?.snapshot?.let(::setupStep) == MatrixSetupStep.READY
+				if (ready && current?.busy == false) showJoinConfirmation(destination)
+			}
+			directoryResults.addView(button)
+		}
+	}
+
+	/** One line per field, so listed text cannot pose as another field or as the address. */
+	private fun directoryLabel(destination: String, room: ConnectorRoomDirectory.Entry): String {
+		val members = room.memberCount.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+		return listOfNotNull(
+			directoryText(room.name),
+			destination,
+			directoryText(room.topic),
+			resources.getQuantityString(R.plurals.matrix_directory_members, members, members),
+		).joinToString("\n")
 	}
 
 	internal fun confirmJoinRoom(destination: String) {
@@ -267,7 +400,6 @@ class MatrixSetupActivity : BriarActivity() {
 	}
 
 	internal fun confirmSignOut(confirmed: Boolean) {
-		if (confirmed) ConnectorConversationActivity.clipboardDir(cacheDir).deleteRecursively()
 		model.logout(confirmed)
 	}
 
@@ -278,6 +410,10 @@ class MatrixSetupActivity : BriarActivity() {
 				?.dismissAllowingStateLoss()
 			(
 				supportFragmentManager.findFragmentByTag(MatrixDirectChatDialogFragment.TAG)
+					as? DialogFragment
+				)?.dismissAllowingStateLoss()
+			(
+				supportFragmentManager.findFragmentByTag(MatrixMarkAllReadDialogFragment.TAG)
 					as? DialogFragment
 				)?.dismissAllowingStateLoss()
 		}
@@ -293,6 +429,28 @@ class MatrixSetupActivity : BriarActivity() {
 		}
 		signOut.visibility = if (step == MatrixSetupStep.READY) View.VISIBLE else View.GONE
 		signOut.isEnabled = !state.busy
+		markAllRead.visibility = signOut.visibility
+		markAllRead.isEnabled = !state.busy
+		displayName.visibility = signOut.visibility
+		changeDisplayName.visibility = signOut.visibility
+		displayName.isEnabled = !state.busy
+		changeDisplayName.isEnabled = !state.busy
+		if (step != MatrixSetupStep.READY) {
+			displayName.text.clear()
+			displayName.error = null
+		}
+		directoryQuery.visibility = signOut.visibility
+		directorySearch.visibility = signOut.visibility
+		directoryStatus.visibility = signOut.visibility
+		directoryResults.visibility = signOut.visibility
+		directoryQuery.isEnabled = !state.busy
+		directorySearch.isEnabled = !state.busy
+		// A null snapshot only means the session has not been read yet, as after rotation.
+		if (step != null && step != MatrixSetupStep.READY) {
+			directoryQuery.text.clear()
+			directoryQuery.error = null
+			model.clearDirectorySearch()
+		}
 		roomIdentifier.visibility = signOut.visibility
 		joinRoom.visibility = signOut.visibility
 		roomIdentifier.isEnabled = !state.busy
@@ -302,6 +460,7 @@ class MatrixSetupActivity : BriarActivity() {
 		createGroup.visibility = signOut.visibility
 		groupName.isEnabled = !state.busy
 		createGroup.isEnabled = !state.busy
+		renderRecoveryKey(step == MatrixSetupStep.READY, state.busy)
 		val openRoom = state.openedRoomId
 		if (openRoom != null) {
 			model.clearOpenedRoom()
@@ -327,11 +486,24 @@ class MatrixSetupActivity : BriarActivity() {
 		submit.setText(if (credentialsVisible) R.string.matrix_sign_in else R.string.matrix_continue)
 		val error = state.snapshot?.errorDetail
 		val message = when {
+			state.busy && state.markingAllRead -> R.string.matrix_marking_all_read
 			state.busy -> R.string.matrix_working
 			state.logoutFailed -> R.string.matrix_sign_out_failed
 			state.groupFailed && step == MatrixSetupStep.READY -> R.string.matrix_group_failed
 			state.directChatFailed && step == MatrixSetupStep.READY ->
 				R.string.matrix_direct_chat_failed
+			state.markedAllRead == true && step == MatrixSetupStep.READY ->
+				R.string.matrix_all_read
+			state.markedAllRead == false && step == MatrixSetupStep.READY ->
+				R.string.matrix_mark_all_read_failed
+			state.displayNameChanged == true && step == MatrixSetupStep.READY ->
+				R.string.matrix_display_name_changed
+			state.displayNameChanged == false && step == MatrixSetupStep.READY ->
+				R.string.matrix_display_name_failed
+			state.keysRecovered == true && step == MatrixSetupStep.READY ->
+				R.string.matrix_recovery_succeeded
+			state.keysRecovered == false && step == MatrixSetupStep.READY ->
+				R.string.matrix_recovery_failed
 			state.actionFailed && step == MatrixSetupStep.READY -> R.string.matrix_join_failed
 			state.roomJoined -> R.string.matrix_room_joined
 			step == MatrixSetupStep.READY -> R.string.matrix_ready
@@ -442,6 +614,19 @@ class MatrixSetupActivity : BriarActivity() {
 		}
 	}
 
+	private fun renderRecoveryKey(ready: Boolean, busy: Boolean) {
+		recoveryKey.visibility = if (ready) View.VISIBLE else View.GONE
+		recoverKeys.visibility = recoveryKey.visibility
+		recoveryKey.isEnabled = !busy
+		recoverKeys.isEnabled = !busy
+		if (ready) {
+			window.addFlags(FLAG_SECURE)
+		} else {
+			recoveryKey.text.clear()
+			if (!PREVENT_SCREENSHOTS) window.clearFlags(FLAG_SECURE)
+		}
+	}
+
 	/** Setting equal text again would make screen readers repeat this live region. */
 	private fun showVerificationText(text: String) {
 		if (verificationData.text.toString() != text) verificationData.text = text
@@ -451,6 +636,7 @@ class MatrixSetupActivity : BriarActivity() {
 		if (::password.isInitialized) {
 			showPassword.isChecked = false
 			password.text.clear()
+			recoveryKey.text.clear()
 		}
 		super.onStop()
 	}
@@ -485,6 +671,22 @@ class MatrixJoinRoomDialogFragment : DialogFragment() {
 					activity.confirmJoinRoom(destination)
 				}
 			}
+			.create()
+	}
+}
+
+class MatrixMarkAllReadDialogFragment : DialogFragment() {
+	companion object {
+		const val TAG = "MatrixMarkAllReadDialogFragment"
+	}
+
+	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+		val activity = requireActivity() as MatrixSetupActivity
+		return AlertDialog.Builder(activity)
+			.setTitle(R.string.matrix_mark_all_read)
+			.setMessage(R.string.matrix_mark_all_read_confirmation)
+			.setNegativeButton(R.string.cancel, null)
+			.setPositiveButton(R.string.matrix_mark_all_read) { _, _ -> activity.confirmMarkAllRead() }
 			.create()
 	}
 }
@@ -711,7 +913,7 @@ internal fun extractHomeserverHost(homeserverUrl: String?): String? {
 }
 
 /** True if [text] is non-empty without whitespace, control or other invisible characters. */
-private fun isSafeText(text: String): Boolean {
+internal fun isSafeText(text: String): Boolean {
 	if (text.isEmpty()) return false
 	var index = 0
 	while (index < text.length) {
@@ -728,6 +930,25 @@ private fun isSafeText(text: String): Boolean {
 		}
 	}
 	return true
+}
+
+private const val MAX_DIRECTORY_TEXT_LENGTH = 100
+
+/** What joining a listed room uses: its alias if usable, else its ID; null if neither is. */
+internal fun directoryDestination(room: ConnectorRoomDirectory.Entry): String? =
+	listOfNotNull(room.alias, room.roomId).firstOrNull {
+		it.length <= 255 && isSafeText(it) && '\uFFFD' !in it && isRoomJoinDestination(it)
+	}
+
+/** Listed text on one bounded line without control or bidirectional characters, or null. */
+internal fun directoryText(text: String?): String? {
+	val cleaned = text.orEmpty().take(MAX_DIRECTORY_TEXT_LENGTH * 4)
+		.replace(Regex("[\\p{Cf}\\p{Cs}\\p{Co}]"), "")
+		.replace(Regex("[\\s\\p{Z}\\p{Cc}]+"), " ")
+		.trim()
+	if (cleaned.length <= MAX_DIRECTORY_TEXT_LENGTH) return cleaned.ifEmpty { null }
+	val cut = cleaned.take(MAX_DIRECTORY_TEXT_LENGTH)
+	return (if (cut.last().isHighSurrogate()) cut.dropLast(1) else cut) + "…"
 }
 
 private const val MAX_RATE_LIMIT_WAIT_SECONDS = 300

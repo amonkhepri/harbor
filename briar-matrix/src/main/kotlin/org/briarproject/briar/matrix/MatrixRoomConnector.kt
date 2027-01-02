@@ -2,7 +2,14 @@ package org.briarproject.briar.matrix
 
 import org.briarproject.briar.api.connector.ConnectorRoomInviter
 import org.briarproject.briar.api.connector.ConnectorRoomInviter.InviteResult
+import org.briarproject.briar.api.connector.ConnectorRoomMemberBanner
+import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover
+import org.briarproject.briar.api.connector.ConnectorRoomMemberRemover.RemoveResult
+import org.briarproject.briar.api.connector.ConnectorPinnedMessages
 import org.briarproject.briar.api.connector.ConnectorRoomMembers
+import org.briarproject.briar.api.connector.ConnectorRoomSuccessor
+import org.briarproject.briar.api.connector.ConnectorRoomFavouriter
+import org.briarproject.briar.api.connector.ConnectorRoomDirectory
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer
 import org.briarproject.briar.api.connector.ConnectorUserIgnorer.IgnoreResult
 import org.briarproject.briar.api.connector.ConnectorRoomNotifications.PreparedNotifications
@@ -36,6 +43,7 @@ import org.briarproject.briar.api.connector.ConnectorRoomInvitationAccepter
 import org.briarproject.briar.api.connector.ConnectorRoomLeaver
 import org.briarproject.briar.api.connector.ConnectorRoomObserver
 import org.briarproject.briar.api.connector.ConnectorRoomRenamer
+import org.briarproject.briar.api.connector.ConnectorRoomTopicEditor
 import org.briarproject.briar.api.connector.ConnectorSource
 import org.briarproject.briar.api.connector.ConnectorSources
 import org.briarproject.briar.api.connector.ConnectorReplySender
@@ -84,8 +92,14 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	private val maxInvitations: Int = DEFAULT_INVITATION_LIMIT,
 ) : MatrixConnector,
 	ConnectorRoomMembers,
+	ConnectorPinnedMessages,
+	ConnectorRoomSuccessor,
+	ConnectorRoomDirectory,
+	ConnectorRoomMemberRemover,
+	ConnectorRoomMemberBanner,
 	ConnectorRoomInviter,
 	ConnectorRoomRenamer,
+	ConnectorRoomTopicEditor,
 	ConnectorMessageReporter,
 	ConnectorUserIgnorer,
 	org.briarproject.briar.api.connector.ConnectorRoomNotifications,
@@ -96,6 +110,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorFileDownloader,
 	ConnectorReadMarker,
 	ConnectorUnreadMarker,
+	ConnectorRoomFavouriter,
 	ConnectorRoomLeaver,
 	ConnectorRoomInvitationAccepter,
 	ConnectorRoomInvitationDecliner,
@@ -105,6 +120,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 	ConnectorMessageEditor,
 	ConnectorReactionSender,
 	ConnectorReactionRemover,
+	org.briarproject.briar.api.connector.ConnectorPollResponder,
 	ConnectorRoomObserver,
 	ConnectorTypingObserver,
 	ConnectorThumbnailLoader,
@@ -144,6 +160,65 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		}
 	}
 
+	override fun preparePinnedMessages(threadId: String): ConnectorPinnedMessages.PreparedPinned? {
+		val reader = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorPinnedMessages
+		val prepared = reader?.preparePinnedMessages(threadId) ?: return null
+		return object : ConnectorPinnedMessages.PreparedPinned {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun pinnedMessageIds() =
+				prepared.takeIf { isCurrent() }?.pinnedMessageIds()?.takeIf { isCurrent() }
+			override fun pinState() = prepared.takeIf { isCurrent() }?.pinState()?.takeIf { isCurrent() }
+			override fun setPinned(messageId: String, pinned: Boolean) = if (isCurrent()) {
+				prepared.setPinned(messageId, pinned)
+			} else {
+				ConnectorPinnedMessages.PinResult.SESSION_LOST
+			}
+		}
+	}
+
+	override fun prepareRoomSuccessor(threadId: String): ConnectorRoomSuccessor.PreparedSuccessor? {
+		val reader = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorRoomSuccessor
+		val prepared = reader?.prepareRoomSuccessor(threadId) ?: return null
+		return object : ConnectorRoomSuccessor.PreparedSuccessor {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun successor() = prepared.takeIf { isCurrent() }?.successor()?.takeIf { isCurrent() }
+		}
+	}
+
+	override fun prepareDirectorySearch(): ConnectorRoomDirectory.PreparedSearch? {
+		val directory = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorRoomDirectory
+		val prepared = directory?.prepareDirectorySearch() ?: return null
+		return object : ConnectorRoomDirectory.PreparedSearch {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun search(query: String, limit: Int) =
+				prepared.takeIf { isCurrent() }?.search(query, limit)?.takeIf { isCurrent() }
+		}
+	}
+
+	override fun prepareMemberRemoval(threadId: String): ConnectorRoomMemberRemover.PreparedRemoval? {
+		val remover = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorRoomMemberRemover
+		val prepared = remover?.prepareMemberRemoval(threadId) ?: return null
+		return object : ConnectorRoomMemberRemover.PreparedRemoval {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun canRemove() = isCurrent() && prepared.canRemove()
+			override fun remove(userId: String) =
+				prepared.takeIf { isCurrent() }?.remove(userId)?.takeIf { isCurrent() }
+					?: RemoveResult.SESSION_LOST
+		}
+	}
+
+	override fun prepareMemberBan(threadId: String): ConnectorRoomMemberBanner.PreparedBan? {
+		val banner = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorRoomMemberBanner
+		val prepared = banner?.prepareMemberBan(threadId) ?: return null
+		return object : ConnectorRoomMemberBanner.PreparedBan {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun canBan() = isCurrent() && prepared.canBan()
+			override fun ban(userId: String) =
+				prepared.takeIf { isCurrent() }?.ban(userId)?.takeIf { isCurrent() }
+					?: RemoveResult.SESSION_LOST
+		}
+	}
+
 	override fun prepareRoomInvite(threadId: String): ConnectorRoomInviter.PreparedInvite? {
 		if (!isAuthorized()) return null
 		val inviter = (roomSnapshotClient as? ConnectorRoomInviter)
@@ -166,6 +241,18 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override fun currentName() = if (isCurrent()) prepared.currentName() else null
 			override fun rename(name: String) =
 				prepared.takeIf { isCurrent() }?.rename(name)?.takeIf { isCurrent() }
+					?: ConnectorRoomRenamer.RenameResult.SESSION_LOST
+		}
+	}
+
+	override fun prepareTopicEdit(threadId: String): ConnectorRoomTopicEditor.PreparedTopicEdit? {
+		val editor = roomSnapshotClient.takeIf { isAuthorized() } as? ConnectorRoomTopicEditor
+		val prepared = editor?.prepareTopicEdit(threadId) ?: return null
+		return object : ConnectorRoomTopicEditor.PreparedTopicEdit {
+			override fun isCurrent() = isAuthorized() && prepared.isCurrent()
+			override fun currentTopic() = if (isCurrent()) prepared.currentTopic() else null
+			override fun setTopic(topic: String) =
+				prepared.takeIf { isCurrent() }?.setTopic(topic)?.takeIf { isCurrent() }
 					?: ConnectorRoomRenamer.RenameResult.SESSION_LOST
 		}
 	}
@@ -266,6 +353,7 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			val latest = if (ignored != null && clock.currentTimeMillis() < deadlineMs) {
 				val window = if (ignored.isEmpty()) 1 else IGNORED_PREVIEW_WINDOW
 				messageSnapshotClient.getRecentMessages(snapshot.roomId, window)?.lastOrNull {
+					if (!it.type.isMessage) return@lastOrNull false
 					val id = it.senderId.trim()
 					val server = id.substringAfter(':', "")
 					id.removeSuffix(server) + server.lowercase(java.util.Locale.ROOT) !in ignored
@@ -293,6 +381,8 @@ class MatrixRoomConnector @JvmOverloads constructor(
 				isEncrypted = snapshot.isEncrypted,
 				memberCount = snapshot.memberCount,
 				canonicalAlias = snapshot.canonicalAlias,
+				isFavourite = snapshot.isFavourite,
+				unreadMentionCount = snapshot.unreadMentionCount,
 			)
 		}
 
@@ -380,7 +470,11 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			reactions = snapshot.reactions,
 			attachment = snapshot.attachment,
 			receiptState = snapshot.receiptState,
-			sender = if (snapshot.isOutgoing && !snapshot.isEmote) {
+			membershipChange = snapshot.membershipChange,
+			sender = if (snapshot.type == ConnectorMessageType.MEMBERSHIP ||
+				snapshot.isOutgoing &&
+				!snapshot.isEmote
+			) {
 				null
 			} else {
 				senderLabel(snapshot)
@@ -388,6 +482,10 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			isEmote = snapshot.isEmote,
 			isHighlighted = snapshot.isHighlighted,
 			isNotice = snapshot.isNotice,
+			isLocation = snapshot.isLocation,
+			locationUri = snapshot.locationUri,
+			poll = snapshot.poll,
+			threadRootId = snapshot.threadRootId,
 			senderId = snapshot.senderId.takeIf { !snapshot.isOutgoing && it.isNotBlank() },
 		)
 	}
@@ -443,6 +541,14 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		return messageSendClient.markRead(threadId)
 	}
 
+	override fun prepareMarkAllRead(): ConnectorReadMarker.PreparedMarkAllRead? {
+		if (!isAuthorized()) return null
+		val prepared = messageSendClient.prepareMarkAllRead() ?: return null
+		return ConnectorReadMarker.PreparedMarkAllRead { onRead ->
+			isAuthorized() && prepared.markAllRead(onRead)
+		}
+	}
+
 	override fun prepareMarkUnread(threadId: String): ConnectorUnreadMarker.PreparedMarkUnread? {
 		if (!isAuthorized()) return null
 		val prepared = messageSendClient.prepareMarkUnread(threadId) ?: return null
@@ -451,6 +557,9 @@ class MatrixRoomConnector @JvmOverloads constructor(
 			override fun markUnread() = isCurrent() && prepared.markUnread()
 		}
 	}
+
+	override fun prepareFavourite(threadId: String) =
+		if (isAuthorized()) messageSendClient.prepareFavourite(threadId) else null
 
 	override fun prepareAcceptInvitation(
 		threadId: String,
@@ -511,6 +620,9 @@ class MatrixRoomConnector @JvmOverloads constructor(
 		if (!isAuthorized() || reaction.isBlank()) return false
 		return messageSendClient.removeReaction(threadId, messageId, reaction)
 	}
+
+	override fun sendPollResponse(threadId: String, messageId: String, answerId: String): Boolean =
+		isAuthorized() && messageSendClient.sendPollResponse(threadId, messageId, answerId)
 
 	override fun observeRoom(
 		threadId: String,

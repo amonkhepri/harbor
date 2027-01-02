@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="connector_message_location">Location</string>
+	<string name="connector_message_location_row">Location: %1$s</string>
+	<string name="connector_message_open_in_maps">Open in maps</string>
+</resources>

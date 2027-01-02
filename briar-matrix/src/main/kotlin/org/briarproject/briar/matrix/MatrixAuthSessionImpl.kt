@@ -13,6 +13,12 @@ import org.briarproject.briar.api.matrix.MatrixVerificationState
 import org.briarproject.briar.matrix.MatrixLoginClient.RestoreResult
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Account profile writes of a signed-in login client. */
+interface MatrixProfileClient {
+	fun prepareDisplayNameChange(name: String): (() -> Boolean)?
+	fun prepareKeyRecovery(recoveryKey: String): (() -> Boolean)?
+}
+
 /**
  * Matrix password-auth state machine. When [storeConfigurationProvider] supplies a
  * [MatrixStoreConfiguration], a successful login persists to that store's directory so
@@ -27,6 +33,9 @@ class MatrixAuthSessionImpl(
 ) : MatrixAuthSession {
 
 	private var snapshot = CLOSED_SNAPSHOT
+
+	// Keep the previous identity across failed logins and homeserver changes.
+	private var expiredUserId: String? = null
 	private var isClosed = false
 	private var sessionGeneration = 0L
 
@@ -44,6 +53,7 @@ class MatrixAuthSessionImpl(
 	override fun getSnapshot(): Snapshot {
 		if (snapshot.authState == MatrixAuthState.READY && pendingExpiry.getAndSet(false)) {
 			sessionGeneration++
+			expiredUserId = snapshot.userId
 			snapshot = Snapshot(MatrixAuthState.RECOVERABLE_ERROR, SESSION_EXPIRED, snapshot.homeserverUrl)
 		}
 		return snapshot
@@ -74,7 +84,10 @@ class MatrixAuthSessionImpl(
 				)
 			}
 		}
-		if (snapshot.authState == MatrixAuthState.READY) sessionGeneration++
+		if (snapshot.authState == MatrixAuthState.READY) {
+			sessionGeneration++
+			snapshot.userId?.let { storeConfigurationProvider?.updateAccountMarker(it) }
+		}
 	}
 
 	@Synchronized
@@ -108,7 +121,11 @@ class MatrixAuthSessionImpl(
 		val result = loginClient.login(homeserverUrl, username, password, storeConfiguration)
 		snapshot = if (result == NONE) {
 			sessionGeneration++
-			Snapshot(MatrixAuthState.READY, NONE, homeserverUrl, loginClient.currentUserId())
+			val userId = loginClient.currentUserId()
+			val changed = userId?.let { storeConfigurationProvider?.updateAccountMarker(it) }
+			val replaced = changed == true || (expiredUserId != null && expiredUserId != userId)
+			expiredUserId = null
+			Snapshot(MatrixAuthState.READY, NONE, homeserverUrl, userId, replacedExpiredAccount = replaced)
 		} else {
 			if (result == MatrixAuthSession.RecoverableErrorDetail.RATE_LIMITED) {
 				storeConfigurationProvider?.restoreStoreSelection(previousStore)
@@ -157,6 +174,24 @@ class MatrixAuthSessionImpl(
 	}
 
 	@Synchronized
+	override fun prepareDisplayNameChange(name: String): (() -> Boolean)? {
+		if (getSnapshot().authState != MatrixAuthState.READY) return null
+		val change = (loginClient as? MatrixProfileClient)?.prepareDisplayNameChange(name)
+			?: return null
+		val generation = sessionGeneration
+		return { isCurrentSession(generation) && change() }
+	}
+
+	@Synchronized
+	override fun prepareKeyRecovery(recoveryKey: String): (() -> Boolean)? {
+		if (getSnapshot().authState != MatrixAuthState.READY) return null
+		val recover = (loginClient as? MatrixProfileClient)?.prepareKeyRecovery(recoveryKey)
+			?: return null
+		val generation = sessionGeneration
+		return { isCurrentSession(generation) && recover() && isCurrentSession(generation) }
+	}
+
+	@Synchronized
 	private fun isCurrentSession(generation: Long): Boolean =
 		getSnapshot().authState == MatrixAuthState.READY && sessionGeneration == generation
 
@@ -180,11 +215,13 @@ class MatrixAuthSessionImpl(
 	override fun logout() {
 		if (isClosed) return
 		sessionGeneration++
+		expiredUserId = null
 		try {
 			loginClient.logout()
 		} finally {
 			try {
 				storeConfigurationProvider?.invalidateStore()
+				storeConfigurationProvider?.updateAccountMarker(null)
 			} finally {
 				loginClient.close()
 				snapshot = HOMESERVER_SNAPSHOT
@@ -201,6 +238,7 @@ class MatrixAuthSessionImpl(
 	override fun close() {
 		if (isClosed) return
 		isClosed = true
+		expiredUserId = null
 		sessionGeneration++
 		loginClient.close()
 		snapshot = CLOSED_SNAPSHOT

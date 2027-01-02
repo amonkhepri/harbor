@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_inbox_favourite">Favourite</string>
+	<string name="matrix_inbox_remove_favourite">Remove favourite</string>
+	<string name="matrix_inbox_favourite_badge">%1$s · Favourite</string>
+	<string name="matrix_inbox_favourite_content_description">%1$s, favourite</string>
+	<string name="connector_favourite_failed">Could not change the favourite. Try again.</string>
+</resources>

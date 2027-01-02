@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="matrix_pinned_messages">Pinned messages</string>
+	<string name="matrix_pinned_none">No pinned messages</string>
+	<string name="matrix_pinned_unavailable">Couldn\'t read pinned messages</string>
+	<string name="matrix_pinned_gone">That message is no longer loaded</string>
+	<plurals name="matrix_pinned_not_loaded">
+		<item quantity="one">%d pinned message not loaded</item>
+		<item quantity="other">%d pinned messages not loaded</item>
+	</plurals>
+	<plurals name="matrix_pinned_not_listed">
+		<item quantity="one">%d more loaded pinned message not listed</item>
+		<item quantity="other">%d more loaded pinned messages not listed</item>
+	</plurals>
+</resources>

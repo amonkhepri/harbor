@@ -11,6 +11,10 @@ import org.briarproject.briar.api.matrix.MatrixDeviceTrustState
 import org.briarproject.briar.api.matrix.MatrixVerificationEmoji
 import org.briarproject.briar.api.matrix.MatrixVerificationSessionHandle
 import org.briarproject.briar.api.matrix.MatrixVerificationState
+import org.briarproject.briar.api.matrix.MatrixHomeserverDiscoveryClient
+import org.briarproject.briar.matrix.MatrixAuthSessionImpl
+import org.briarproject.briar.matrix.MatrixLoginClient
+import org.briarproject.briar.matrix.MatrixStoreConfiguration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.After
@@ -380,6 +384,51 @@ class MatrixSetupViewModelTest {
 		model.submitCredentials("user", "test password")
 		queue.runNext()
 		assertEquals(MatrixSetupStep.READY, setupStep(model.state.value!!.snapshot!!))
+	}
+
+	@Test fun reconnectKeepsDraftOnlyForSameMatrixAccount() {
+		for (sameAccount in listOf(true, false)) {
+			val discovery = object : MatrixHomeserverDiscoveryClient {
+				override fun discover(serverName: String) =
+					MatrixHomeserverDiscoveryClient.DiscoveryResult.Resolved("https://$serverName")
+			}
+			var userId = "@alice:example.org"
+			val client = object : MatrixLoginClient {
+				override fun currentUserId() = userId
+				override fun login(
+					homeserverUrl: String,
+					username: String,
+					password: String,
+					storeConfiguration: MatrixStoreConfiguration?,
+				) = if (password.isEmpty()) RecoverableErrorDetail.RATE_LIMITED else RecoverableErrorDetail.NONE
+				override fun restore(storeConfiguration: MatrixStoreConfiguration) = error("No store")
+				override fun logout() = Unit
+				override fun close() = Unit
+			}
+			val session = MatrixAuthSessionImpl(discovery, client)
+			session.start()
+			session.submitHomeserver("example.org")
+			session.submitCredentials("alice", "password")
+			session.expireSession()
+			val source = ConnectorSources.MATRIX_ID
+			ConnectorDraftStore.setDraft(source, "room", "draft")
+			var cleanups = 0
+			val model =
+				MatrixSetupViewModel(session, Executor { it.run() }, true, onSignOut = { cleanups++ })
+			model.start()
+			if (!sameAccount) {
+				model.changeHomeserver()
+				model.submitHomeserver("other.org")
+				userId = "@alice:other.org"
+			}
+			model.submitCredentials("alice", "")
+			assertEquals("draft", ConnectorDraftStore.getDraft(source, "room"))
+			assertEquals(0, cleanups)
+			model.submitCredentials("alice", "password")
+			assertEquals(userId, signedInUserId(model.state.value?.snapshot))
+			assertEquals(if (sameAccount) 0 else 1, cleanups)
+			assertEquals(if (sameAccount) "draft" else null, ConnectorDraftStore.getDraft(source, "room"))
+		}
 	}
 
 	@Test fun signOutRequiresConfirmationAndReconcilesLocalRemovalOnFailure() {

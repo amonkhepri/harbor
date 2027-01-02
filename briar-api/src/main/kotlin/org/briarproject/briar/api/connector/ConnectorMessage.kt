@@ -22,12 +22,37 @@ data class ConnectorMessage(
 	val decryptionSessionId: String? = null,
 	/** Network account ID of an incoming message's sender; private, never log it. */
 	val senderId: String? = null,
+	/** Set only on [ConnectorMessageType.MEMBERSHIP] rows, whose [text] names the member. */
+	val membershipChange: ConnectorMembershipChange? = null,
+	val isLocation: Boolean = false,
+	/** A location's URI as received, so unvalidated; private, never log it. */
+	val locationUri: String? = null,
+	/** Set only on [ConnectorMessageType.POLL] rows whose answers could be read. */
+	val poll: ConnectorPoll? = null,
+	/** The event that started the thread this message was written in; null outside a thread. */
+	val threadRootId: String? = null,
 ) {
 	val senderLabel: String?
 		get() = sender
 	val isAction: Boolean
 		get() = isEmote
 }
+
+data class ConnectorPoll(
+	val answers: List<ConnectorPollAnswer>,
+	val isEnded: Boolean,
+	val isSingleChoice: Boolean = false,
+) {
+	val canVote: Boolean get() = isSingleChoice && !isEnded
+}
+
+/** [votes] is null while results are hidden. Voter IDs are never carried here. */
+data class ConnectorPollAnswer(
+	val text: String,
+	val votes: Int?,
+	val id: String = "",
+	val isOwn: Boolean = false,
+)
 
 data class ConnectorReactionSummary(
 	val key: String,
@@ -49,6 +74,24 @@ enum class ConnectorMessageType {
 	UNDECRYPTABLE,
 	STICKER,
 	POLL,
+
+	/** A member joining or leaving; not a message, so it never alerts or previews. */
+	MEMBERSHIP,
+
+	/** A call invitation or notification; only a trace that it happened, with no call state. */
+	CALL,
+	;
+
+	/** False for timeline events, which never alert, preview, count as unread or take actions. */
+	val isMessage: Boolean
+		get() = this != MEMBERSHIP && this != CALL
+}
+
+enum class ConnectorMembershipChange {
+	JOINED,
+	LEFT,
+	INVITED,
+	REMOVED,
 }
 
 enum class ConnectorMessageReceiptState {

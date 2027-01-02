@@ -534,7 +534,10 @@ class MatrixAuthSessionImplTest {
 		override fun discover(serverName: String): DiscoveryResult = result.also { discoveryCount++ }
 	}
 
-	private class FakeLoginClient(private val result: RecoverableErrorDetail) :
+	internal class FakeLoginClient(
+		var result: RecoverableErrorDetail,
+		private val restoreResult: MatrixLoginClient.RestoreResult = MatrixLoginClient.RestoreResult.NotFound,
+	) :
 		MatrixLoginClient,
 		MatrixRoomSnapshotClient {
 		var joinCount = 0
@@ -576,8 +579,7 @@ class MatrixAuthSessionImplTest {
 			lastHomeserverUrl = homeserverUrl
 			lastUsername = username
 		}
-		override fun restore(storeConfiguration: MatrixStoreConfiguration) =
-			MatrixLoginClient.RestoreResult.NotFound
+		override fun restore(storeConfiguration: MatrixStoreConfiguration) = restoreResult
 		override fun currentUserId(): String? = lastUsername?.let { "@$it:matrix.example.org" }
 		override fun logout() = Unit
 		override fun close() {
